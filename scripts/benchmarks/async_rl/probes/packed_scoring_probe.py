@@ -5,7 +5,12 @@ whether a neighbour's tokens move a row, the attention kernels each path reached
 the rows and budgets below are fixed before any timing. stop criteria: mean |packed - per-row| over 1e-2 nats, or a
 neighbour moving another row's scores by more than 1e-6.
 
+--dtype float32 scores in fp32, where no kernel's rounding separates the two paths: the test of the packed forward
+itself. --save and --compare carry the per-row scores from one run to the next, to measure how far two per-row runs
+on different kernels sit apart (HALO_FLEX_SLIDING=0 on the second).
+
     torchrun --nproc_per_node=1 scripts/benchmarks/async_rl/probes/packed_scoring_probe.py [--model <hub id>]
+        [--dtype float32] [--save <file>] [--compare <file>]
 """
 
 import argparse
@@ -34,10 +39,14 @@ BUDGETS = (4096, 8192, 16384)
 VOCAB = 32_000
 PASSES = 2
 LOGP_MEAN_ABS_MAX = 1e-2
+FP32_LOGP_MEAN_ABS_MAX = 1e-3
 ISOLATED_LOGP_MAX = 1e-6
 
 _PARSER = argparse.ArgumentParser(description=__doc__)
 _PARSER.add_argument("--model", default="google/gemma-4-26B-A4B-it")
+_PARSER.add_argument("--dtype", default="bfloat16", choices=("bfloat16", "float32"))
+_PARSER.add_argument("--save", help="write the per-row scores here")
+_PARSER.add_argument("--compare", help="per-row scores of an earlier run to compare this run's with")
 ARGS = _PARSER.parse_args()
 
 
@@ -56,8 +65,9 @@ def _timed(score) -> tuple[torch.Tensor, list[float]]:
 
 @gpu_test_main(exact_world_size=1, prefix="packed_scoring_probe")
 def run(ctx) -> dict:
+    dtype = getattr(torch, ARGS.dtype)
     model, _ = load_distributed_model(
-        ARGS.model, ParallelismConfig(), torch.bfloat16, trust_remote_code=False, attn_implementation="sdpa"
+        ARGS.model, ParallelismConfig(), dtype, trust_remote_code=False, attn_implementation="sdpa"
     )
     model.train()
     attn = effective_attn_implementation(model.config)
@@ -66,7 +76,12 @@ def run(ctx) -> dict:
     ids, mask, keep = stacked(batch)
     real = mask[:, -keep:].bool()
     lengths = mask.sum(1).tolist()
-    checks, metrics = {}, {"attn": attn, "rows": len(lengths), "row_tokens": sum(lengths)}
+    checks, metrics = {}, {"attn": attn, "dtype": ARGS.dtype, "rows": len(lengths), "row_tokens": sum(lengths)}
+    # fp32 leaves accumulation order alone between the two paths
+    parity_bar = LOGP_MEAN_ABS_MAX if ARGS.dtype == "bfloat16" else FP32_LOGP_MEAN_ABS_MAX
+
+    def per_row_means(diff: torch.Tensor) -> list[float]:
+        return [round((diff[row] * real[row]).sum().item() / int(real[row].sum()), 6) for row in range(len(lengths))]
 
     def host(packed: bool):
         built = packed_host(model, slots=len(lengths), accelerator=world_accelerator())
@@ -75,7 +90,17 @@ def run(ctx) -> dict:
 
     per_row, per_row_seconds = _timed(lambda: host(False)._scored_rows(model, ids, mask, keep, None))
     metrics["per_row_seconds"] = per_row_seconds
-    log(f"  per-row: {len(lengths)} calls, {sum(lengths)} tokens, {per_row_seconds} s")
+    log(f"  per-row: {len(lengths)} calls, {sum(lengths)} tokens, {per_row_seconds} s, row lengths {lengths}")
+    if ARGS.save:
+        torch.save(per_row.float().cpu(), ARGS.save)
+    if ARGS.compare:
+        other = (per_row - torch.load(ARGS.compare).to(per_row)).abs()
+        metrics["per_row_vs_saved"] = {
+            "mean_abs_diff": other[real].mean().item(),
+            "max_abs_diff": other[real].max().item(),
+            "mean_abs_diff_per_row": per_row_means(other),
+        }
+        log(f"  per-row against the saved per-row scores: {metrics['per_row_vs_saved']}")
 
     for budget in BUDGETS:
         plan = agree_microbatch_geometry(lengths, budget, slots=len(lengths), ceiling=None, round_rows=len(lengths))
@@ -100,7 +125,8 @@ def run(ctx) -> dict:
             patch.object(sdpa_flex_sliding, "_varlen_causal_attention", count("per_document", varlen)),
         ):
             packed, seconds = _timed(lambda packed_scores=packed_scores: packed_scores(ids))
-        diff = (packed - per_row).abs()[real]
+        row_diff = (packed - per_row).abs()
+        diff = row_diff[real]
         changed = ids.clone()
         start = int(mask[0].nonzero()[0])
         changed[0, start:] = (changed[0, start:] + 7) % VOCAB
@@ -113,17 +139,19 @@ def run(ctx) -> dict:
             "speedup_second_pass": per_row_seconds[-1] / seconds[-1],
             "mean_abs_diff": diff.mean().item(),
             "max_abs_diff": diff.max().item(),
+            "mean_abs_diff_per_row": per_row_means(row_diff),
             "neighbour_drift": moved[1:].max().item(),
             "victim_drift": moved[0].max().item(),
             "kernel_calls": {**dict(calls), **counted},
         }
         metrics[f"budget_{budget}"] = result
         log(f"  budget {budget}: {result}")
-        checks[f"budget_{budget}_matches_per_row"] = result["mean_abs_diff"] <= LOGP_MEAN_ABS_MAX
+        checks[f"budget_{budget}_matches_per_row"] = result["mean_abs_diff"] <= parity_bar
         checks[f"budget_{budget}_isolates_rows"] = (
             result["neighbour_drift"] <= ISOLATED_LOGP_MAX and result["victim_drift"] > 1e-3
         )
-    record_check(checks, "a_bin_reached_the_per_document_path", lambda: _require_per_document(metrics))
+    if attn == sdpa_flex_sliding.SDPA_FLEX_SLIDING:
+        record_check(checks, "a_bin_reached_the_per_document_path", lambda: _require_per_document(metrics))
     return {"checks": checks, "metrics": metrics}
 
 
