@@ -1,0 +1,2588 @@
+name, memory.total [MiB]
+NVIDIA H200, 143771 MiB
+GPU_GATE_BEGIN 1 timeout 1500 torchrun --nproc_per_node=1 scripts/benchmarks/async_rl/probes/packed_scoring_probe.py --dtype float32 --save /tmp/per_row_fp32_flex.pt
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:55:18] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:96:96 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:55:18] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:96:96 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:55:18] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:96:96 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:55:18 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:55:18 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:55:18 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+12/03/2026 12:55:18 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+
+Downloading bytes:           |  0.00B            [A
+Reconstructing (incomplete total...): |          |  0.00B /  0.00B            [A
+Fetching 11 files:   0%|          | 0/11 [00:00<?, ?it/s][AWarning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+12/03/2026 12:55:18 - WARNING - huggingface_hub.utils._http - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+Reconstructing (incomplete total...):   0%|          |  0.00B / 28.0kB            [A
+Reconstructing (incomplete total...):  60%|█████▉    | 28.0kB / 46.7kB            [A
+Reconstructing (incomplete total...):  92%|█████████▏| 46.7kB / 50.5kB            [A
+Reconstructing (incomplete total...):  97%|█████████▋| 50.5kB / 52.2kB            [A
+Reconstructing (incomplete total...):  34%|███▎      | 52.2kB /  155kB            [A
+Reconstructing (incomplete total...):  34%|███▎      | 52.2kB /  156kB            [A
+Reconstructing (incomplete total...):   0%|          |  156kB / 1.70GB            [A
+Reconstructing (incomplete total...):   0%|          |  156kB / 51.6GB            [A
+Reconstructing (incomplete total...):   0%|          |  156kB / 51.6GB            [A
+Reconstructing (incomplete total...):   0%|          |  156kB / 51.6GB            [A
+Reconstructing (incomplete total...):   0%|          |  157kB / 51.6GB            [A
+Reconstructing (incomplete total...):   0%|          | 68.8MB / 51.6GB,   ???B/s  [A
+Downloading bytes:           |  531MB,   ???B/s  [A
+Reconstructing (incomplete total...):   4%|▍         | 2.04GB / 51.6GB, 68.3MB/s  [A
+Downloading bytes: ▍         | 2.24GB,  527MB/s  [A
+Downloading bytes: ▊         | 4.01GB, 1.22GB/s  [A
+Reconstructing (incomplete total...):   8%|▊         | 4.36GB / 51.6GB, 1.18GB/s  [A
+Fetching 11 files:  91%|█████████ | 10/11 [00:03<00:00,  2.79it/s][A
+Downloading bytes: █▏        | 6.22GB, 1.47GB/s  [A
+Reconstructing (incomplete total...):  13%|█▎        | 6.92GB / 51.6GB, 1.46GB/s  [A
+Downloading bytes: █▋        | 8.41GB, 1.72GB/s  [A
+Downloading bytes: ██        | 10.8GB, 1.88GB/s  [A
+Reconstructing (incomplete total...):  19%|█▉        | 10.0GB / 51.6GB, 1.48GB/s  [A
+Downloading bytes: ██▌       | 13.1GB, 2.05GB/s  [A
+Downloading bytes: ███       | 15.9GB, 2.14GB/s  [A
+Downloading bytes: ███▌      | 18.5GB, 2.31GB/s  [A
+Downloading bytes: ████      | 21.2GB, 2.41GB/s  [A
+Downloading bytes: ████▋     | 24.2GB, 2.50GB/s  [A
+Downloading bytes: █████▏    | 26.9GB, 2.63GB/s  [A
+Reconstructing (incomplete total...):  28%|██▊       | 14.5GB / 51.6GB, 1.61GB/s  [A
+Downloading bytes: █████▊    | 29.8GB, 2.65GB/s  [A
+Reconstructing (incomplete total...):  37%|███▋      | 18.9GB / 51.6GB,  670MB/s  [A
+Downloading bytes: ██████▍   | 33.1GB, 1.02GB/s  [A
+Fetching 11 files:  91%|█████████ | 10/11 [00:19<00:00,  2.79it/s][A
+Reconstructing (incomplete total...):  46%|████▌     | 23.7GB / 51.6GB, 1.01GB/s  [A
+Downloading bytes: ███████   | 36.6GB, 1.33GB/s  [A
+Reconstructing (incomplete total...):  54%|█████▍    | 28.0GB / 51.6GB, 1.39GB/s  [A
+Downloading bytes: ███████▋  | 39.9GB, 1.68GB/s  [A
+Reconstructing (incomplete total...):  63%|██████▎   | 32.6GB / 51.6GB, 1.77GB/s  [A
+Downloading bytes: ████████▍ | 43.6GB, 1.99GB/s  [A
+Reconstructing (incomplete total...):  71%|███████   | 36.7GB / 51.6GB, 2.18GB/s  [A
+Reconstructing (incomplete total...):  80%|████████  | 41.3GB / 51.6GB, 2.47GB/s  [A
+Reconstructing (incomplete total...):  88%|████████▊ | 45.5GB / 51.6GB, 2.76GB/s  [A
+Reconstructing (incomplete total...):  96%|█████████▌| 49.7GB / 51.6GB, 1.46GB/s  [A
+Fetching 11 files: 100%|██████████| 11/11 [00:37<00:00,  4.56s/it][AFetching 11 files: 100%|██████████| 11/11 [00:37<00:00,  3.41s/it]
+
+Downloading bytes: ██████████| 44.8GB, 2.32GB/s  [A
+Download complete: ██████████| 44.8GB, 2.32GB/s  [A
+Reconstruction complete: 100%|██████████| 51.6GB / 51.6GB, 1.76GB/s               [A[INFO|configuration_utils.py:1037] 2026-12-03 12:55:56,171 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:55:56,177 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+12/03/2026 12:55:56 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 12:55:56 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:55:56 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+12/03/2026 12:55:56 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1037] 2026-12-03 12:55:56,181 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:55:56,185 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+Download complete: ██████████| 44.8GB, 2.32GB/s  
+Reconstruction complete: 100%|██████████| 51.6GB / 51.6GB, 1.76GB/s  
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 12:55:58 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:764] 2026-12-03 12:55:58,580 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/model.safetensors.index.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:55:58,583 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+
+Loading weights:   0%|          | 0/1013 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 2/1013 [00:01<14:40,  1.15it/s][A
+Loading weights:   7%|▋         | 70/1013 [00:03<00:35, 26.83it/s][A
+Loading weights:  13%|█▎        | 134/1013 [00:04<00:22, 39.91it/s][A
+Loading weights:  18%|█▊        | 180/1013 [00:05<00:23, 35.46it/s][A
+Loading weights:  22%|██▏       | 223/1013 [00:06<00:22, 35.74it/s][A
+Loading weights:  28%|██▊       | 288/1013 [00:08<00:18, 38.30it/s][A
+Loading weights:  35%|███▍      | 354/1013 [00:09<00:15, 41.91it/s][A
+Loading weights:  39%|███▉      | 397/1013 [00:10<00:15, 40.34it/s][A
+Loading weights:  46%|████▌     | 463/1013 [00:12<00:13, 41.26it/s][A
+Loading weights:  52%|█████▏    | 527/1013 [00:13<00:10, 46.73it/s][A
+Loading weights:  57%|█████▋    | 576/1013 [00:14<00:10, 42.26it/s][A
+Loading weights:  61%|██████    | 620/1013 [00:16<00:09, 40.83it/s][ALoading weights: 100%|██████████| 1013/1013 [00:16<00:00, 61.32it/s]
+[INFO|configuration_utils.py:1110] 2026-12-03 12:56:15,504 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:56:15,505 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "do_sample": true,
+  "eos_token_id": [
+    1,
+    106,
+    50
+  ],
+  "pad_token_id": 0,
+  "temperature": 1.0,
+  "top_k": 64,
+  "top_p": 0.95
+}
+
+12/03/2026 12:56:15 - INFO - halo.model_loading.buffer_repair - Fixed 3 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:56:15 - INFO - halo.model_loading.buffer_repair - Fixed 1 non-persistent buffer(s)
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 128 experts
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 128 experts (indices 0-127)
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.2.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.3.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.4.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.5.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.6.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.7.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.8.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.9.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.10.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.11.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.12.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.13.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.14.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.15.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.16.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.17.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.18.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.19.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.20.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.21.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.22.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.23.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.24.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.25.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.26.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.27.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.28.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.29.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:56:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched 30 MoE layers for EP with DeepEP
+12/03/2026 12:56:15 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:56:15,725 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:56:50,929 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   per-row: 16 calls, 24728 tokens, [35.199689764063805, 21.038522868882865] s, row lengths [96, 256, 512, 900, 1400, 2200, 3000, 4000, 96, 256, 512, 900, 1400, 2200, 3000, 4000]
+[INFO|configuration_utils.py:1154] 2026-12-03 12:57:12,022 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:57:33,382 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:57:54,776 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 4096: {'bins': 7, 'bin_tokens': [4000, 4000, 3512, 3356, 3312, 3292, 3256], 'seconds': [21.36066794092767, 21.36040916503407], 'speedup_second_pass': 0.9849307055092317, 'mean_abs_diff': 0.020180054008960724, 'max_abs_diff': 2.3532485961914062, 'mean_abs_diff_per_row': [0.000178, 0.000161, 0.000289, 0.0478, 0.015159, 0.001988, 0.008895, 0.0, 3.8e-05, 0.000223, 0.000146, 0.066259, 0.01423, 0.044504, 0.075301, 0.0], 'per_token': {'median': 0.00058746337890625, 'p90': 0.03924177587032318, 'p99': 0.3489341735839844, 'share_over_1e-3': 0.46328049898147583, 'share_over_1e-1': 0.04642510414123535}, 'neighbour_drift': 0.9334716796875, 'victim_drift': 17.87545394897461, 'kernel_calls': {'sdpa_flex_sliding': 350, 'matmul': 70, 'per_document': 0}}
+[INFO|configuration_utils.py:1154] 2026-12-03 12:58:16,150 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:58:37,015 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:58:57,870 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 8192: {'bins': 4, 'bin_tokens': [6196, 6196, 6168, 6168], 'seconds': [20.865580247016624, 20.855072393082082], 'speedup_second_pass': 1.0087964439702273, 'mean_abs_diff': 0.04309982433915138, 'max_abs_diff': 3.165914535522461, 'mean_abs_diff_per_row': [0.000125, 0.002104, 0.018472, 0.047786, 0.042914, 0.001627, 0.005441, 0.097553, 3.5e-05, 0.004767, 0.005559, 0.110045, 0.014845, 0.014644, 0.011105, 0.088283], 'per_token': {'median': 0.00618743896484375, 'p90': 0.11059367656707764, 'p99': 0.5610554814338684, 'share_over_1e-3': 0.7745066285133362, 'share_over_1e-1': 0.11072468757629395}, 'neighbour_drift': 0.30969810485839844, 'victim_drift': 17.87577247619629, 'kernel_calls': {'sdpa_flex_sliding': 200, 'matmul': 0, 'per_document': 40}}
+[INFO|configuration_utils.py:1154] 2026-12-03 12:59:18,732 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:59:39,154 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:59:59,581 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 16384: {'bins': 2, 'bin_tokens': [12364, 12364], 'seconds': [20.423310311045498, 20.427171438001096], 'speedup_second_pass': 1.029928344838995, 'mean_abs_diff': 0.020649416372179985, 'max_abs_diff': 3.179971694946289, 'mean_abs_diff_per_row': [0.000105, 0.002086, 0.007661, 0.047814, 0.014837, 0.002293, 0.010162, 0.001325, 6.1e-05, 0.025366, 0.001226, 0.111314, 0.021006, 0.02085, 0.015516, 0.043094], 'per_token': {'median': 0.0020933151245117188, 'p90': 0.033995620906353, 'p99': 0.37306615710258484, 'share_over_1e-3': 0.5995632410049438, 'share_over_1e-1': 0.04505014419555664}, 'neighbour_drift': 1.153498649597168, 'victim_drift': 17.876018524169922, 'kernel_calls': {'sdpa_flex_sliding': 100, 'matmul': 0, 'per_document': 20}}
+[Rank 0]   PASS: a_bin_reached_the_per_document_path
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   budget_4096_matches_per_row: FAIL
+[Rank 0]   budget_4096_isolates_rows: FAIL
+[Rank 0]   budget_8192_matches_per_row: FAIL
+[Rank 0]   budget_8192_isolates_rows: FAIL
+[Rank 0]   budget_16384_matches_per_row: FAIL
+[Rank 0]   budget_16384_isolates_rows: FAIL
+[Rank 0]   a_bin_reached_the_per_document_path: PASS
+[Rank 0] 
+RESULT: FAIL (failed: ['budget_4096_matches_per_row', 'budget_4096_isolates_rows', 'budget_8192_matches_per_row', 'budget_8192_isolates_rows', 'budget_16384_matches_per_row', 'budget_16384_isolates_rows'])
+__HALO_TEST_RESULT__ {"status": "fail", "checks": {"budget_4096_matches_per_row": false, "budget_4096_isolates_rows": false, "budget_8192_matches_per_row": false, "budget_8192_isolates_rows": false, "budget_16384_matches_per_row": false, "budget_16384_isolates_rows": false, "a_bin_reached_the_per_document_path": true}, "metrics": {"attn": "sdpa_flex_sliding", "dtype": "float32", "rows": 16, "row_tokens": 24728, "per_row_seconds": [35.199689764063805, 21.038522868882865], "budget_4096": {"bins": 7, "bin_tokens": [4000, 4000, 3512, 3356, 3312, 3292, 3256], "seconds": [21.36066794092767, 21.36040916503407], "speedup_second_pass": 0.9849307055092317, "mean_abs_diff": 0.020180054008960724, "max_abs_diff": 2.3532485961914062, "mean_abs_diff_per_row": [0.000178, 0.000161, 0.000289, 0.0478, 0.015159, 0.001988, 0.008895, 0.0, 3.8e-05, 0.000223, 0.000146, 0.066259, 0.01423, 0.044504, 0.075301, 0.0], "per_token": {"median": 0.00058746337890625, "p90": 0.03924177587032318, "p99": 0.3489341735839844, "share_over_1e-3": 0.46328049898147583, "share_over_1e-1": 0.04642510414123535}, "neighbour_drift": 0.9334716796875, "victim_drift": 17.87545394897461, "kernel_calls": {"sdpa_flex_sliding": 350, "matmul": 70, "per_document": 0}}, "budget_8192": {"bins": 4, "bin_tokens": [6196, 6196, 6168, 6168], "seconds": [20.865580247016624, 20.855072393082082], "speedup_second_pass": 1.0087964439702273, "mean_abs_diff": 0.04309982433915138, "max_abs_diff": 3.165914535522461, "mean_abs_diff_per_row": [0.000125, 0.002104, 0.018472, 0.047786, 0.042914, 0.001627, 0.005441, 0.097553, 3.5e-05, 0.004767, 0.005559, 0.110045, 0.014845, 0.014644, 0.011105, 0.088283], "per_token": {"median": 0.00618743896484375, "p90": 0.11059367656707764, "p99": 0.5610554814338684, "share_over_1e-3": 0.7745066285133362, "share_over_1e-1": 0.11072468757629395}, "neighbour_drift": 0.30969810485839844, "victim_drift": 17.87577247619629, "kernel_calls": {"sdpa_flex_sliding": 200, "matmul": 0, "per_document": 40}}, "budget_16384": {"bins": 2, "bin_tokens": [12364, 12364], "seconds": [20.423310311045498, 20.427171438001096], "speedup_second_pass": 1.029928344838995, "mean_abs_diff": 0.020649416372179985, "max_abs_diff": 3.179971694946289, "mean_abs_diff_per_row": [0.000105, 0.002086, 0.007661, 0.047814, 0.014837, 0.002293, 0.010162, 0.001325, 6.1e-05, 0.025366, 0.001226, 0.111314, 0.021006, 0.02085, 0.015516, 0.043094], "per_token": {"median": 0.0020933151245117188, "p90": 0.033995620906353, "p99": 0.37306615710258484, "share_over_1e-3": 0.5995632410049438, "share_over_1e-1": 0.04505014419555664}, "neighbour_drift": 1.153498649597168, "victim_drift": 17.876018524169922, "kernel_calls": {"sdpa_flex_sliding": 100, "matmul": 0, "per_document": 20}}}}
+E1203 13:00:24.192000 86 torch/distributed/elastic/multiprocessing/api.py:986] failed (exitcode: 1) local_rank: 0 (pid: 96) of binary: /usr/bin/python3
+Traceback (most recent call last):
+  File "/usr/local/bin/torchrun", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 362, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 990, in main
+    run(args)
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 981, in run
+    elastic_launch(
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 170, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 317, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+scripts/benchmarks/async_rl/probes/packed_scoring_probe.py FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-03_13:00:24
+  host      : j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 96)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
+GPU_GATE 1 exit 1
+GPU_GATE_BEGIN 2 HALO_FLEX_SLIDING=0 timeout 1500 torchrun --nproc_per_node=1 scripts/benchmarks/async_rl/probes/packed_scoring_probe.py --dtype float32 --compare /tmp/per_row_fp32_flex.pt
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 13:00:42] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:354:354 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 13:00:42] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:354:354 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 13:00:42] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:354:354 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 13:00:42 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 13:00:42 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 13:00:42 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+12/03/2026 13:00:42 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+
+Downloading bytes:           |  0.00B            [A
+Reconstructing (incomplete total...): |          |  0.00B /  0.00B            [A
+Fetching 11 files:   0%|          | 0/11 [00:00<?, ?it/s][AFetching 11 files: 100%|██████████| 11/11 [00:00<00:00, 3028.38it/s]
+
+Download complete:           |  0.00B            [A
+Reconstruction complete: |          |  0.00B /  0.00B                         [A[INFO|configuration_utils.py:1037] 2026-12-03 13:00:42,611 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 13:00:42,617 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+12/03/2026 13:00:42 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 13:00:42 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 13:00:42 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1037] 2026-12-03 13:00:42,621 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 13:00:42,629 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+Reconstruction complete: |          |  0.00B /  0.00B            
+Download complete:           |  0.00B            
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 13:00:44 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:764] 2026-12-03 13:00:44,770 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/model.safetensors.index.json
+[INFO|configuration_utils.py:1154] 2026-12-03 13:00:44,773 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+
+Loading weights:   0%|          | 0/1013 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 2/1013 [00:01<14:23,  1.17it/s][A
+Loading weights:   7%|▋         | 70/1013 [00:03<00:37, 25.32it/s][A
+Loading weights:  13%|█▎        | 135/1013 [00:04<00:26, 32.72it/s][A
+Loading weights:  20%|█▉        | 201/1013 [00:06<00:22, 35.31it/s][A
+Loading weights:  26%|██▋       | 266/1013 [00:08<00:19, 37.45it/s][A
+Loading weights:  33%|███▎      | 332/1013 [00:09<00:16, 41.93it/s][A
+Loading weights:  37%|███▋      | 376/1013 [00:10<00:15, 40.52it/s][A
+Loading weights:  44%|████▎     | 441/1013 [00:12<00:13, 41.30it/s][A
+Loading weights:  50%|█████     | 507/1013 [00:13<00:11, 44.31it/s][A
+Loading weights:  54%|█████▍    | 552/1013 [00:14<00:11, 40.48it/s][A
+Loading weights:  59%|█████▊    | 594/1013 [00:15<00:10, 38.17it/s][ALoading weights: 100%|██████████| 1013/1013 [00:16<00:00, 59.88it/s]
+[INFO|configuration_utils.py:1110] 2026-12-03 13:01:02,121 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:02,122 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "do_sample": true,
+  "eos_token_id": [
+    1,
+    106,
+    50
+  ],
+  "pad_token_id": 0,
+  "temperature": 1.0,
+  "top_k": 64,
+  "top_p": 0.95
+}
+
+12/03/2026 13:01:02 - INFO - halo.model_loading.buffer_repair - Fixed 3 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 13:01:02 - INFO - halo.model_loading.buffer_repair - Fixed 1 non-persistent buffer(s)
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 128 experts
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 128 experts (indices 0-127)
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.2.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.3.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.4.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.5.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.6.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.7.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.8.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.9.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.10.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.11.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.12.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.13.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.14.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.15.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.16.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.17.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.18.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.19.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.20.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.21.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.22.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.23.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.24.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.25.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.26.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.27.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.28.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.29.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:01:02 - INFO - halo.distributed.expert_parallel.parallelize - Patched 30 MoE layers for EP with DeepEP
+12/03/2026 13:01:02 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:02,339 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:11,432 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   per-row: 16 calls, 24728 tokens, [9.091115429066122, 6.7586805378086865] s, row lengths [96, 256, 512, 900, 1400, 2200, 3000, 4000, 96, 256, 512, 900, 1400, 2200, 3000, 4000]
+[Rank 0]   per-row against the saved per-row scores: {'mean_abs_diff': 0.021747207269072533, 'max_abs_diff': 2.1685256958007812, 'mean_abs_diff_per_row': [3e-05, 3.2e-05, 2.8e-05, 3.4e-05, 0.00062, 0.072326, 0.007889, 0.001076, 1.3e-05, 5.8e-05, 0.000114, 0.097397, 0.01511, 0.00713, 0.016451, 0.043957], 'per_token': {'median': 0.001468658447265625, 'p90': 0.04366473853588104, 'p99': 0.3665405511856079, 'share_over_1e-3': 0.5477191805839539, 'share_over_1e-1': 0.050064705312252045}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:18,245 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:24,497 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:30,775 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 4096: {'bins': 7, 'bin_tokens': [4000, 4000, 3512, 3356, 3312, 3292, 3256], 'seconds': [6.2532076828647405, 6.255471972981468], 'speedup_second_pass': 1.0804429413161258, 'mean_abs_diff': 0.013709844090044498, 'max_abs_diff': 1.8149662017822266, 'mean_abs_diff_per_row': [5.1e-05, 0.000266, 0.007704, 0.047802, 0.001331, 0.072986, 0.002485, 0.0, 4.1e-05, 0.000262, 0.000732, 0.081817, 0.003458, 0.005253, 0.010537, 0.0], 'per_token': {'median': 0.00042629241943359375, 'p90': 0.022813379764556885, 'p99': 0.265212744474411, 'share_over_1e-3': 0.4170980155467987, 'share_over_1e-1': 0.03057263046503067}, 'neighbour_drift': 0.7117557525634766, 'victim_drift': 17.875974655151367, 'kernel_calls': {'sdpa': 420, 'matmul': 0, 'per_document': 0}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:37,043 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:44,029 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:51,016 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 8192: {'bins': 4, 'bin_tokens': [6196, 6196, 6168, 6168], 'seconds': [6.98480844986625, 6.985562275862321], 'speedup_second_pass': 0.9675213348483637, 'mean_abs_diff': 0.04784126579761505, 'max_abs_diff': 2.9271926879882812, 'mean_abs_diff_per_row': [8.5e-05, 0.001989, 0.007739, 0.047787, 0.042934, 0.056942, 0.002641, 0.009927, 4.8e-05, 0.000312, 0.000766, 0.072662, 0.003249, 0.00466, 0.011258, 0.197019], 'per_token': {'median': 0.004183769226074219, 'p90': 0.12423311173915863, 'p99': 0.6822885870933533, 'share_over_1e-3': 0.7478971481323242, 'share_over_1e-1': 0.11719508469104767}, 'neighbour_drift': 1.2097301483154297, 'victim_drift': 17.876773834228516, 'kernel_calls': {'sdpa': 240, 'matmul': 0, 'per_document': 0}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:01:57,998 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:02:06,866 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:02:15,736 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 16384: {'bins': 2, 'bin_tokens': [12364, 12364], 'seconds': [8.864646293921396, 8.871461449889466], 'speedup_second_pass': 0.7618452242604172, 'mean_abs_diff': 0.031808119267225266, 'max_abs_diff': 1.8159847259521484, 'mean_abs_diff_per_row': [3.9e-05, 0.00201, 0.007716, 0.047811, 0.003297, 0.073085, 0.004682, 0.006893, 4.5e-05, 0.000299, 0.006214, 0.082006, 0.013506, 0.042615, 0.015611, 0.073867], 'per_token': {'median': 0.004260063171386719, 'p90': 0.0786702036857605, 'p99': 0.4504544734954834, 'share_over_1e-3': 0.7271918654441833, 'share_over_1e-1': 0.07780653238296509}, 'neighbour_drift': 1.3031444549560547, 'victim_drift': 17.876850128173828, 'kernel_calls': {'sdpa': 120, 'matmul': 0, 'per_document': 0}}
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   budget_4096_matches_per_row: FAIL
+[Rank 0]   budget_4096_isolates_rows: FAIL
+[Rank 0]   budget_8192_matches_per_row: FAIL
+[Rank 0]   budget_8192_isolates_rows: FAIL
+[Rank 0]   budget_16384_matches_per_row: FAIL
+[Rank 0]   budget_16384_isolates_rows: FAIL
+[Rank 0] 
+RESULT: FAIL (failed: ['budget_4096_matches_per_row', 'budget_4096_isolates_rows', 'budget_8192_matches_per_row', 'budget_8192_isolates_rows', 'budget_16384_matches_per_row', 'budget_16384_isolates_rows'])
+__HALO_TEST_RESULT__ {"status": "fail", "checks": {"budget_4096_matches_per_row": false, "budget_4096_isolates_rows": false, "budget_8192_matches_per_row": false, "budget_8192_isolates_rows": false, "budget_16384_matches_per_row": false, "budget_16384_isolates_rows": false}, "metrics": {"attn": "sdpa", "dtype": "float32", "rows": 16, "row_tokens": 24728, "per_row_seconds": [9.091115429066122, 6.7586805378086865], "per_row_vs_saved": {"mean_abs_diff": 0.021747207269072533, "max_abs_diff": 2.1685256958007812, "mean_abs_diff_per_row": [3e-05, 3.2e-05, 2.8e-05, 3.4e-05, 0.00062, 0.072326, 0.007889, 0.001076, 1.3e-05, 5.8e-05, 0.000114, 0.097397, 0.01511, 0.00713, 0.016451, 0.043957], "per_token": {"median": 0.001468658447265625, "p90": 0.04366473853588104, "p99": 0.3665405511856079, "share_over_1e-3": 0.5477191805839539, "share_over_1e-1": 0.050064705312252045}}, "budget_4096": {"bins": 7, "bin_tokens": [4000, 4000, 3512, 3356, 3312, 3292, 3256], "seconds": [6.2532076828647405, 6.255471972981468], "speedup_second_pass": 1.0804429413161258, "mean_abs_diff": 0.013709844090044498, "max_abs_diff": 1.8149662017822266, "mean_abs_diff_per_row": [5.1e-05, 0.000266, 0.007704, 0.047802, 0.001331, 0.072986, 0.002485, 0.0, 4.1e-05, 0.000262, 0.000732, 0.081817, 0.003458, 0.005253, 0.010537, 0.0], "per_token": {"median": 0.00042629241943359375, "p90": 0.022813379764556885, "p99": 0.265212744474411, "share_over_1e-3": 0.4170980155467987, "share_over_1e-1": 0.03057263046503067}, "neighbour_drift": 0.7117557525634766, "victim_drift": 17.875974655151367, "kernel_calls": {"sdpa": 420, "matmul": 0, "per_document": 0}}, "budget_8192": {"bins": 4, "bin_tokens": [6196, 6196, 6168, 6168], "seconds": [6.98480844986625, 6.985562275862321], "speedup_second_pass": 0.9675213348483637, "mean_abs_diff": 0.04784126579761505, "max_abs_diff": 2.9271926879882812, "mean_abs_diff_per_row": [8.5e-05, 0.001989, 0.007739, 0.047787, 0.042934, 0.056942, 0.002641, 0.009927, 4.8e-05, 0.000312, 0.000766, 0.072662, 0.003249, 0.00466, 0.011258, 0.197019], "per_token": {"median": 0.004183769226074219, "p90": 0.12423311173915863, "p99": 0.6822885870933533, "share_over_1e-3": 0.7478971481323242, "share_over_1e-1": 0.11719508469104767}, "neighbour_drift": 1.2097301483154297, "victim_drift": 17.876773834228516, "kernel_calls": {"sdpa": 240, "matmul": 0, "per_document": 0}}, "budget_16384": {"bins": 2, "bin_tokens": [12364, 12364], "seconds": [8.864646293921396, 8.871461449889466], "speedup_second_pass": 0.7618452242604172, "mean_abs_diff": 0.031808119267225266, "max_abs_diff": 1.8159847259521484, "mean_abs_diff_per_row": [3.9e-05, 0.00201, 0.007716, 0.047811, 0.003297, 0.073085, 0.004682, 0.006893, 4.5e-05, 0.000299, 0.006214, 0.082006, 0.013506, 0.042615, 0.015611, 0.073867], "per_token": {"median": 0.004260063171386719, "p90": 0.0786702036857605, "p99": 0.4504544734954834, "share_over_1e-3": 0.7271918654441833, "share_over_1e-1": 0.07780653238296509}, "neighbour_drift": 1.3031444549560547, "victim_drift": 17.876850128173828, "kernel_calls": {"sdpa": 120, "matmul": 0, "per_document": 0}}}}
+E1203 13:02:27.302000 344 torch/distributed/elastic/multiprocessing/api.py:986] failed (exitcode: 1) local_rank: 0 (pid: 354) of binary: /usr/bin/python3
+Traceback (most recent call last):
+  File "/usr/local/bin/torchrun", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 362, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 990, in main
+    run(args)
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 981, in run
+    elastic_launch(
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 170, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 317, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+scripts/benchmarks/async_rl/probes/packed_scoring_probe.py FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-03_13:02:27
+  host      : j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 354)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
+GPU_GATE 2 exit 1
+GPU_GATE_BEGIN 3 timeout 1200 torchrun --nproc_per_node=1 scripts/benchmarks/async_rl/probes/packed_scoring_probe.py --save /tmp/per_row_bf16_flex.pt
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 13:02:45] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:413:413 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 13:02:45] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:413:413 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 13:02:45] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:413:413 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 13:02:45 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 13:02:45 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 13:02:45 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+12/03/2026 13:02:45 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+
+Downloading bytes:           |  0.00B            [A
+Reconstructing (incomplete total...): |          |  0.00B /  0.00B            [A
+Fetching 11 files:   0%|          | 0/11 [00:00<?, ?it/s][AFetching 11 files: 100%|██████████| 11/11 [00:00<00:00, 2721.65it/s]
+
+Download complete:           |  0.00B            [A
+Reconstruction complete: |          |  0.00B /  0.00B                         [A[INFO|configuration_utils.py:1037] 2026-12-03 13:02:45,571 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 13:02:45,576 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+12/03/2026 13:02:45 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 13:02:45 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 13:02:45 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+12/03/2026 13:02:45 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1037] 2026-12-03 13:02:45,580 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 13:02:45,585 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+Reconstruction complete: |          |  0.00B /  0.00B            
+Download complete:           |  0.00B            
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 13:02:47 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:764] 2026-12-03 13:02:47,848 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/model.safetensors.index.json
+[INFO|configuration_utils.py:1154] 2026-12-03 13:02:47,851 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+
+Loading weights:   0%|          | 0/1013 [00:00<?, ?it/s][A
+Loading weights:   8%|▊         | 81/1013 [00:01<00:11, 80.98it/s][A
+Loading weights:  18%|█▊        | 178/1013 [00:02<00:09, 87.37it/s][A
+Loading weights:  26%|██▋       | 266/1013 [00:03<00:08, 83.63it/s][A
+Loading weights:  37%|███▋      | 375/1013 [00:04<00:06, 91.51it/s][A
+Loading weights:  46%|████▌     | 467/1013 [00:05<00:06, 90.51it/s][A
+Loading weights:  55%|█████▌    | 558/1013 [00:06<00:05, 90.31it/s][A
+Loading weights:  82%|████████▏ | 830/1013 [00:07<00:01, 148.06it/s][ALoading weights: 100%|██████████| 1013/1013 [00:07<00:00, 137.69it/s]
+[INFO|configuration_utils.py:1110] 2026-12-03 13:02:55,600 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 13:02:55,600 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "do_sample": true,
+  "eos_token_id": [
+    1,
+    106,
+    50
+  ],
+  "pad_token_id": 0,
+  "temperature": 1.0,
+  "top_k": 64,
+  "top_p": 0.95
+}
+
+12/03/2026 13:02:55 - INFO - halo.model_loading.buffer_repair - Fixed 3 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 13:02:55 - INFO - halo.model_loading.buffer_repair - Fixed 1 non-persistent buffer(s)
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 128 experts
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 128 experts (indices 0-127)
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.2.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.3.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.4.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.5.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.6.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.7.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.8.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.9.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.10.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.11.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.12.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.13.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.14.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.15.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.16.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.17.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.18.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.19.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.20.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.21.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.22.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.23.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.24.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.25.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.26.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.27.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.28.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.29.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:02:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched 30 MoE layers for EP with DeepEP
+12/03/2026 13:02:55 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[INFO|configuration_utils.py:1154] 2026-12-03 13:02:55,812 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:01,852 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   per-row: 16 calls, 24728 tokens, [6.040297486120835, 1.7019738648086786] s, row lengths [96, 256, 512, 900, 1400, 2200, 3000, 4000, 96, 256, 512, 900, 1400, 2200, 3000, 4000]
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:03,616 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:04,902 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:06,188 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 4096: {'bins': 7, 'bin_tokens': [4000, 4000, 3512, 3356, 3312, 3292, 3256], 'seconds': [1.2899562790989876, 1.2588498261757195], 'speedup_second_pass': 1.3520070698020692, 'mean_abs_diff': 0.4424342215061188, 'max_abs_diff': 12.654318809509277, 'mean_abs_diff_per_row': [2.818481, 1.557813, 1.043007, 0.997001, 0.417978, 1.224079, 0.0, 0.0, 1.501809, 0.988094, 0.894664, 1.097048, 0.83614, 1.158428, 0.0, 0.0], 'per_token': {'median': 0.0, 'p90': 1.4736870527267456, 'p99': 3.647284746170044, 'share_over_1e-3': 0.4334357678890228, 'share_over_1e-1': 0.39914268255233765}, 'neighbour_drift': 0.0, 'victim_drift': 20.21015167236328, 'kernel_calls': {'sdpa_flex_sliding': 350, 'matmul': 70, 'per_document': 0}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:07,445 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:08,550 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:09,665 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 8192: {'bins': 4, 'bin_tokens': [6196, 6196, 6168, 6168], 'seconds': [1.1054742450360209, 1.1111669950187206], 'speedup_second_pass': 1.5316994407127835, 'mean_abs_diff': 1.0773485898971558, 'max_abs_diff': 12.16250228881836, 'mean_abs_diff_per_row': [3.15143, 1.452378, 1.03189, 1.087882, 2.05353, 1.811578, 1.38589, 0.698426, 1.641276, 1.5976, 0.843756, 1.094299, 0.538396, 1.009012, 0.70779, 0.891689], 'per_token': {'median': 0.7438173294067383, 'p90': 2.429971218109131, 'p99': 5.250340461730957, 'share_over_1e-3': 0.9994338154792786, 'share_over_1e-1': 0.9230831265449524}, 'neighbour_drift': 0.0, 'victim_drift': 20.604204177856445, 'kernel_calls': {'sdpa_flex_sliding': 200, 'matmul': 0, 'per_document': 40}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:10,777 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:11,809 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:12,822 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 16384: {'bins': 2, 'bin_tokens': [12364, 12364], 'seconds': [1.0310362780001014, 1.0142666259780526], 'speedup_second_pass': 1.6780339816145218, 'mean_abs_diff': 0.9992476105690002, 'max_abs_diff': 14.133882522583008, 'mean_abs_diff_per_row': [3.15143, 1.399994, 1.050924, 1.087882, 2.107409, 0.897365, 1.330876, 0.690295, 1.641276, 1.55562, 0.859863, 1.094299, 0.838138, 0.865063, 0.754326, 0.883118], 'per_token': {'median': 0.7225122451782227, 'p90': 2.1463940143585205, 'p99': 4.8489089012146, 'share_over_1e-3': 0.9988676905632019, 'share_over_1e-1': 0.9187964797019958}, 'neighbour_drift': 0.0, 'victim_drift': 20.604204177856445, 'kernel_calls': {'sdpa_flex_sliding': 100, 'matmul': 0, 'per_document': 20}}
+[Rank 0]   PASS: a_bin_reached_the_per_document_path
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   budget_4096_matches_per_row: FAIL
+[Rank 0]   budget_4096_isolates_rows: PASS
+[Rank 0]   budget_8192_matches_per_row: FAIL
+[Rank 0]   budget_8192_isolates_rows: PASS
+[Rank 0]   budget_16384_matches_per_row: FAIL
+[Rank 0]   budget_16384_isolates_rows: PASS
+[Rank 0]   a_bin_reached_the_per_document_path: PASS
+[Rank 0] 
+RESULT: FAIL (failed: ['budget_4096_matches_per_row', 'budget_8192_matches_per_row', 'budget_16384_matches_per_row'])
+__HALO_TEST_RESULT__ {"status": "fail", "checks": {"budget_4096_matches_per_row": false, "budget_4096_isolates_rows": true, "budget_8192_matches_per_row": false, "budget_8192_isolates_rows": true, "budget_16384_matches_per_row": false, "budget_16384_isolates_rows": true, "a_bin_reached_the_per_document_path": true}, "metrics": {"attn": "sdpa_flex_sliding", "dtype": "bfloat16", "rows": 16, "row_tokens": 24728, "per_row_seconds": [6.040297486120835, 1.7019738648086786], "budget_4096": {"bins": 7, "bin_tokens": [4000, 4000, 3512, 3356, 3312, 3292, 3256], "seconds": [1.2899562790989876, 1.2588498261757195], "speedup_second_pass": 1.3520070698020692, "mean_abs_diff": 0.4424342215061188, "max_abs_diff": 12.654318809509277, "mean_abs_diff_per_row": [2.818481, 1.557813, 1.043007, 0.997001, 0.417978, 1.224079, 0.0, 0.0, 1.501809, 0.988094, 0.894664, 1.097048, 0.83614, 1.158428, 0.0, 0.0], "per_token": {"median": 0.0, "p90": 1.4736870527267456, "p99": 3.647284746170044, "share_over_1e-3": 0.4334357678890228, "share_over_1e-1": 0.39914268255233765}, "neighbour_drift": 0.0, "victim_drift": 20.21015167236328, "kernel_calls": {"sdpa_flex_sliding": 350, "matmul": 70, "per_document": 0}}, "budget_8192": {"bins": 4, "bin_tokens": [6196, 6196, 6168, 6168], "seconds": [1.1054742450360209, 1.1111669950187206], "speedup_second_pass": 1.5316994407127835, "mean_abs_diff": 1.0773485898971558, "max_abs_diff": 12.16250228881836, "mean_abs_diff_per_row": [3.15143, 1.452378, 1.03189, 1.087882, 2.05353, 1.811578, 1.38589, 0.698426, 1.641276, 1.5976, 0.843756, 1.094299, 0.538396, 1.009012, 0.70779, 0.891689], "per_token": {"median": 0.7438173294067383, "p90": 2.429971218109131, "p99": 5.250340461730957, "share_over_1e-3": 0.9994338154792786, "share_over_1e-1": 0.9230831265449524}, "neighbour_drift": 0.0, "victim_drift": 20.604204177856445, "kernel_calls": {"sdpa_flex_sliding": 200, "matmul": 0, "per_document": 40}}, "budget_16384": {"bins": 2, "bin_tokens": [12364, 12364], "seconds": [1.0310362780001014, 1.0142666259780526], "speedup_second_pass": 1.6780339816145218, "mean_abs_diff": 0.9992476105690002, "max_abs_diff": 14.133882522583008, "mean_abs_diff_per_row": [3.15143, 1.399994, 1.050924, 1.087882, 2.107409, 0.897365, 1.330876, 0.690295, 1.641276, 1.55562, 0.859863, 1.094299, 0.838138, 0.865063, 0.754326, 0.883118], "per_token": {"median": 0.7225122451782227, "p90": 2.1463940143585205, "p99": 4.8489089012146, "share_over_1e-3": 0.9988676905632019, "share_over_1e-1": 0.9187964797019958}, "neighbour_drift": 0.0, "victim_drift": 20.604204177856445, "kernel_calls": {"sdpa_flex_sliding": 100, "matmul": 0, "per_document": 20}}}}
+E1203 13:03:17.403000 403 torch/distributed/elastic/multiprocessing/api.py:986] failed (exitcode: 1) local_rank: 0 (pid: 413) of binary: /usr/bin/python3
+Traceback (most recent call last):
+  File "/usr/local/bin/torchrun", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 362, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 990, in main
+    run(args)
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 981, in run
+    elastic_launch(
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 170, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 317, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+scripts/benchmarks/async_rl/probes/packed_scoring_probe.py FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-03_13:03:17
+  host      : j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 413)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
+GPU_GATE 3 exit 1
+GPU_GATE_BEGIN 4 HALO_FLEX_SLIDING=0 timeout 1200 torchrun --nproc_per_node=1 scripts/benchmarks/async_rl/probes/packed_scoring_probe.py --compare /tmp/per_row_bf16_flex.pt
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 13:03:36] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:559:559 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 13:03:36] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:559:559 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 13:03:36] j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7:559:559 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 13:03:36 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 13:03:36 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 13:03:36 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+12/03/2026 13:03:36 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+
+Downloading bytes:           |  0.00B            [A
+Reconstructing (incomplete total...): |          |  0.00B /  0.00B            [A
+Fetching 11 files:   0%|          | 0/11 [00:00<?, ?it/s][AFetching 11 files: 100%|██████████| 11/11 [00:00<00:00, 2167.60it/s]
+
+Download complete:           |  0.00B            [A
+Reconstruction complete: |          |  0.00B /  0.00B                         [A[INFO|configuration_utils.py:1037] 2026-12-03 13:03:36,429 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 13:03:36,435 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+12/03/2026 13:03:36 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 13:03:36 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 13:03:36 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1037] 2026-12-03 13:03:36,438 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 13:03:36,443 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_id": 258883,
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "dtype": "bfloat16",
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": 30.0,
+    "head_dim": 256,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 2816,
+    "hidden_size_per_layer_input": 0,
+    "initializer_range": 0.02,
+    "intermediate_size": 2112,
+    "layer_types": [
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 262144,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 704,
+    "num_attention_heads": 16,
+    "num_experts": 128,
+    "num_hidden_layers": 30,
+    "num_key_value_heads": 8,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 0,
+    "per_layer_config": {
+      "05": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "11": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "17": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "23": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      },
+      "29": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 1024,
+    "tie_word_embeddings": true,
+    "top_k_experts": 8,
+    "use_bidirectional_attention": "vision",
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 262144,
+    "vocab_size_per_layer_input": 262144
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "default_output_length": 280,
+    "dtype": "bfloat16",
+    "global_head_dim": 72,
+    "head_dim": 72,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 1152,
+    "initializer_range": 0.02,
+    "intermediate_size": 4304,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 16,
+    "num_hidden_layers": 27,
+    "num_key_value_heads": 16,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": true,
+    "use_clipped_linears": false
+  },
+  "vision_soft_tokens_per_image": 280
+}
+
+Reconstruction complete: |          |  0.00B /  0.00B            
+Download complete:           |  0.00B            
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 13:03:38 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:764] 2026-12-03 13:03:38,675 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/model.safetensors.index.json
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:38,677 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+
+Loading weights:   0%|          | 0/1013 [00:00<?, ?it/s][A
+Loading weights:   7%|▋         | 69/1013 [00:01<00:15, 60.60it/s][A
+Loading weights:  15%|█▌        | 157/1013 [00:02<00:11, 75.65it/s][A
+Loading weights:  24%|██▍       | 245/1013 [00:03<00:09, 79.39it/s][A
+Loading weights:  33%|███▎      | 332/1013 [00:04<00:08, 79.95it/s][A
+Loading weights:  41%|████      | 417/1013 [00:05<00:07, 81.33it/s][A
+Loading weights:  50%|█████     | 507/1013 [00:06<00:06, 83.88it/s][A
+Loading weights:  60%|█████▉    | 607/1013 [00:07<00:04, 89.03it/s][ALoading weights: 100%|██████████| 1013/1013 [00:08<00:00, 126.20it/s]
+[INFO|configuration_utils.py:1110] 2026-12-03 13:03:47,136 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--google--gemma-4-26B-A4B-it/snapshots/4d7ae4984b7db7de8f8457170b3f1a419ee76d52/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:47,136 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "do_sample": true,
+  "eos_token_id": [
+    1,
+    106,
+    50
+  ],
+  "pad_token_id": 0,
+  "temperature": 1.0,
+  "top_k": 64,
+  "top_p": 0.95
+}
+
+12/03/2026 13:03:47 - INFO - halo.model_loading.buffer_repair - Fixed 3 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 13:03:47 - INFO - halo.model_loading.buffer_repair - Fixed 1 non-persistent buffer(s)
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 128 experts
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 128 experts (indices 0-127)
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.2.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.3.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.4.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.5.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.6.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.7.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.8.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.9.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.10.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.11.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.12.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.13.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.14.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.15.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.16.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.17.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.18.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.19.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.20.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.21.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.22.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.23.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.24.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.25.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.26.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.27.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.28.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.29.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 128/128 experts per EP rank, wire_width=2816, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 13:03:47 - INFO - halo.distributed.expert_parallel.parallelize - Patched 30 MoE layers for EP with DeepEP
+12/03/2026 13:03:47 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:47,355 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:50,630 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   per-row: 16 calls, 24728 tokens, [3.2765072458423674, 1.7502727250102907] s, row lengths [96, 256, 512, 900, 1400, 2200, 3000, 4000, 96, 256, 512, 900, 1400, 2200, 3000, 4000]
+[Rank 0]   per-row against the saved per-row scores: {'mean_abs_diff': 1.0860953330993652, 'max_abs_diff': 12.730794906616211, 'mean_abs_diff_per_row': [3.014071, 0.843823, 0.935261, 2.044858, 2.220816, 1.451625, 1.422282, 0.759075, 1.062864, 1.016888, 0.546706, 0.89002, 0.915722, 0.860372, 0.745815, 0.892736], 'per_token': {'median': 0.7657690048217773, 'p90': 2.3680355548858643, 'p99': 5.361042022705078, 'share_over_1e-3': 0.999595582485199, 'share_over_1e-1': 0.9290682673454285}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:52,433 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:53,889 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:55,346 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 4096: {'bins': 7, 'bin_tokens': [4000, 4000, 3512, 3356, 3312, 3292, 3256], 'seconds': [1.457156325224787, 1.438974553020671], 'speedup_second_pass': 1.2163333405279113, 'mean_abs_diff': 0.6392011642456055, 'max_abs_diff': 11.80263900756836, 'mean_abs_diff_per_row': [1.593427, 1.039307, 0.825494, 1.98082, 0.410948, 1.570426, 1.011165, 0.0, 1.410244, 1.167533, 0.769607, 0.895737, 0.829749, 0.720023, 0.57927, 0.0], 'per_token': {'median': 0.28879451751708984, 'p90': 1.7542582750320435, 'p99': 4.362494468688965, 'share_over_1e-3': 0.6761565804481506, 'share_over_1e-1': 0.6134746074676514}, 'neighbour_drift': 0.0, 'victim_drift': 17.908031463623047, 'kernel_calls': {'sdpa': 420, 'matmul': 0, 'per_document': 0}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:56,796 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:03:58,461 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:04:00,122 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 8192: {'bins': 4, 'bin_tokens': [6196, 6196, 6168, 6168], 'seconds': [1.6658164320979267, 1.6626142850145698], 'speedup_second_pass': 1.0527232568526577, 'mean_abs_diff': 0.8701211214065552, 'max_abs_diff': 11.80263900756836, 'mean_abs_diff_per_row': [1.593427, 1.039307, 0.825494, 1.436954, 0.410948, 0.804349, 1.571882, 0.711505, 1.241091, 0.696736, 0.814671, 0.895873, 0.39129, 0.770657, 0.748004, 0.866671], 'per_token': {'median': 0.6083803176879883, 'p90': 1.9399784803390503, 'p99': 4.192548751831055, 'share_over_1e-3': 0.9989485740661621, 'share_over_1e-1': 0.9054512977600098}, 'neighbour_drift': 0.0, 'victim_drift': 17.908031463623047, 'kernel_calls': {'sdpa': 240, 'matmul': 0, 'per_document': 0}}
+[INFO|configuration_utils.py:1154] 2026-12-03 13:04:01,800 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:04:04,124 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 13:04:06,441 >> Generate config GenerationConfig {
+  "eos_token_id": [
+    1,
+    106
+  ],
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   budget 16384: {'bins': 2, 'bin_tokens': [12364, 12364], 'seconds': [2.322550834156573, 2.3169099939987063], 'speedup_second_pass': 0.7554340606859448, 'mean_abs_diff': 0.9427031874656677, 'max_abs_diff': 10.430269241333008, 'mean_abs_diff_per_row': [1.593427, 1.10787, 0.855991, 1.436954, 2.159439, 0.903354, 1.149556, 0.639033, 1.241091, 0.80986, 0.767519, 0.895873, 0.913958, 0.771024, 0.734257, 0.855844], 'per_token': {'median': 0.6753273010253906, 'p90': 2.0613040924072266, 'p99': 4.673466682434082, 'share_over_1e-3': 0.9991103410720825, 'share_over_1e-1': 0.9127305150032043}, 'neighbour_drift': 0.0, 'victim_drift': 17.908031463623047, 'kernel_calls': {'sdpa': 120, 'matmul': 0, 'per_document': 0}}
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   budget_4096_matches_per_row: FAIL
+[Rank 0]   budget_4096_isolates_rows: PASS
+[Rank 0]   budget_8192_matches_per_row: FAIL
+[Rank 0]   budget_8192_isolates_rows: PASS
+[Rank 0]   budget_16384_matches_per_row: FAIL
+[Rank 0]   budget_16384_isolates_rows: PASS
+[Rank 0] 
+RESULT: FAIL (failed: ['budget_4096_matches_per_row', 'budget_8192_matches_per_row', 'budget_16384_matches_per_row'])
+__HALO_TEST_RESULT__ {"status": "fail", "checks": {"budget_4096_matches_per_row": false, "budget_4096_isolates_rows": true, "budget_8192_matches_per_row": false, "budget_8192_isolates_rows": true, "budget_16384_matches_per_row": false, "budget_16384_isolates_rows": true}, "metrics": {"attn": "sdpa", "dtype": "bfloat16", "rows": 16, "row_tokens": 24728, "per_row_seconds": [3.2765072458423674, 1.7502727250102907], "per_row_vs_saved": {"mean_abs_diff": 1.0860953330993652, "max_abs_diff": 12.730794906616211, "mean_abs_diff_per_row": [3.014071, 0.843823, 0.935261, 2.044858, 2.220816, 1.451625, 1.422282, 0.759075, 1.062864, 1.016888, 0.546706, 0.89002, 0.915722, 0.860372, 0.745815, 0.892736], "per_token": {"median": 0.7657690048217773, "p90": 2.3680355548858643, "p99": 5.361042022705078, "share_over_1e-3": 0.999595582485199, "share_over_1e-1": 0.9290682673454285}}, "budget_4096": {"bins": 7, "bin_tokens": [4000, 4000, 3512, 3356, 3312, 3292, 3256], "seconds": [1.457156325224787, 1.438974553020671], "speedup_second_pass": 1.2163333405279113, "mean_abs_diff": 0.6392011642456055, "max_abs_diff": 11.80263900756836, "mean_abs_diff_per_row": [1.593427, 1.039307, 0.825494, 1.98082, 0.410948, 1.570426, 1.011165, 0.0, 1.410244, 1.167533, 0.769607, 0.895737, 0.829749, 0.720023, 0.57927, 0.0], "per_token": {"median": 0.28879451751708984, "p90": 1.7542582750320435, "p99": 4.362494468688965, "share_over_1e-3": 0.6761565804481506, "share_over_1e-1": 0.6134746074676514}, "neighbour_drift": 0.0, "victim_drift": 17.908031463623047, "kernel_calls": {"sdpa": 420, "matmul": 0, "per_document": 0}}, "budget_8192": {"bins": 4, "bin_tokens": [6196, 6196, 6168, 6168], "seconds": [1.6658164320979267, 1.6626142850145698], "speedup_second_pass": 1.0527232568526577, "mean_abs_diff": 0.8701211214065552, "max_abs_diff": 11.80263900756836, "mean_abs_diff_per_row": [1.593427, 1.039307, 0.825494, 1.436954, 0.410948, 0.804349, 1.571882, 0.711505, 1.241091, 0.696736, 0.814671, 0.895873, 0.39129, 0.770657, 0.748004, 0.866671], "per_token": {"median": 0.6083803176879883, "p90": 1.9399784803390503, "p99": 4.192548751831055, "share_over_1e-3": 0.9989485740661621, "share_over_1e-1": 0.9054512977600098}, "neighbour_drift": 0.0, "victim_drift": 17.908031463623047, "kernel_calls": {"sdpa": 240, "matmul": 0, "per_document": 0}}, "budget_16384": {"bins": 2, "bin_tokens": [12364, 12364], "seconds": [2.322550834156573, 2.3169099939987063], "speedup_second_pass": 0.7554340606859448, "mean_abs_diff": 0.9427031874656677, "max_abs_diff": 10.430269241333008, "mean_abs_diff_per_row": [1.593427, 1.10787, 0.855991, 1.436954, 2.159439, 0.903354, 1.149556, 0.639033, 1.241091, 0.80986, 0.767519, 0.895873, 0.913958, 0.771024, 0.734257, 0.855844], "per_token": {"median": 0.6753273010253906, "p90": 2.0613040924072266, "p99": 4.673466682434082, "share_over_1e-3": 0.9991103410720825, "share_over_1e-1": 0.9127305150032043}, "neighbour_drift": 0.0, "victim_drift": 17.908031463623047, "kernel_calls": {"sdpa": 120, "matmul": 0, "per_document": 0}}}}
+E1203 13:04:11.657000 549 torch/distributed/elastic/multiprocessing/api.py:986] failed (exitcode: 1) local_rank: 0 (pid: 559) of binary: /usr/bin/python3
+Traceback (most recent call last):
+  File "/usr/local/bin/torchrun", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 362, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 990, in main
+    run(args)
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 981, in run
+    elastic_launch(
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 170, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 317, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+scripts/benchmarks/async_rl/probes/packed_scoring_probe.py FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-03_13:04:11
+  host      : j-4yk-6b116685cffacbec9ab48b90-wolcmb1a-2bd7b-xmrq7
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 559)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
+GPU_GATE 4 exit 1
+Hint: If the job is still running, use `hf jobs logs -f 6b116685cffacbec9ab48b90` to stream new logs until it completes.
