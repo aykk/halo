@@ -29,8 +29,9 @@ model the loader builds (grouped-GEMM expert layers at ``ep_size = 1``) takes ch
    nothing compiles after the construction warm-up;
 8. changing one row's tokens moves that row's packed scores and no other row's.
 
-Checks 2 to 4 run on the same checkpoint as transformers loads it, under FSDP2 against its fp32 per-row window: the
-loader's expert layers hold a process group, which no fp32 copy can be made of.
+Checks 2 to 4 run on the same tower with its MoE block off, as transformers loads it, under FSDP2 against its fp32
+per-row window. A random router's near-ties flip between bf16 and fp32, which leaves the fp32 window of the MoE no
+reference, and the loader's expert layers hold a process group no copy can be made of.
 
     torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py [--moe | --gemma]
 """
@@ -91,6 +92,7 @@ MOE_FAMILY, MOE_WORDS, MOE_SEED = "qwen3_moe", 500, 0
 MOE_ROW_TOKENS, MOE_BUDGET = PACKED_MOE_ROW_TOKENS, PACKED_MOE_BUDGET
 # Sliding heads FlexAttention takes and global heads past flash's width, as the release's 256 and 512.
 GEMMA_FAMILY, GEMMA_HEADS = "gemma4_text", {"head_dim": 64, "global_head_dim": 512}
+GEMMA_DENSE = {**GEMMA_HEADS, "enable_moe_block": False}
 ISOLATED_LOGP_MAX = 1e-6
 
 _PARSER = argparse.ArgumentParser(description=__doc__)
@@ -301,11 +303,14 @@ def _load_gemma_policy(ctx):
     )
     ep_params = [param for _, layer in named_ep_layers(model) for param in layer.parameters()]
     apply_fsdp2_for_dp(model, ctx.world_size, compute_dtype=torch.bfloat16, fp32_reduce=True, ignored_params=ep_params)
-    return model.train(), len(tokenizer), checkpoint
+    return model.train(), tokenizer
 
 
-def _load_gemma_with_fp32_reference(ctx, checkpoint: str, attn: str):
-    """The checkpoint as transformers loads it, on the backend the loader resolved, and its fp32 copy."""
+def _load_dense_gemma_with_fp32_reference(ctx, tokenizer, attn: str):
+    """The tower with its MoE block off as transformers loads it, on the backend the loader resolved, and its fp32
+    copy."""
+    family, name = TINY_MOE_FAMILIES[GEMMA_FAMILY], "packed_microbatch_gemma4_dense"
+    checkpoint = shared_tiny_family_checkpoint(ctx, family, name, tokenizer, MOE_SEED, overrides=GEMMA_DENSE)
     model = AutoModelForCausalLM.from_pretrained(checkpoint, dtype=torch.bfloat16, attn_implementation="sdpa")
     model = model.to(ctx.device)
     reference_model = build_fp32_reference(model, world_size=ctx.world_size)
@@ -318,14 +323,21 @@ def _load_gemma_with_fp32_reference(ctx, checkpoint: str, attn: str):
 
 
 def run_gemma(ctx) -> dict:
-    model, vocab, checkpoint = _load_gemma_policy(ctx)
+    model, tokenizer = _load_gemma_policy(ctx)
+    vocab = len(tokenizer)
     attn = effective_attn_implementation(model.config)
     assert uses_mask_isolated_rows(model.config, attn), f"the load resolved {attn!r}, where the family does not pack"
     reject_unpackable_model(model, attn)
-    plain_model, reference_model = _load_gemma_with_fp32_reference(ctx, checkpoint, attn)
+    dense_model, reference_model = _load_dense_gemma_with_fp32_reference(ctx, tokenizer, attn)
     batch = reversed_order_round(ctx, MOE_ROW_TOKENS, vocab)
     ids, mask, keep = stacked(batch)
     checks, metrics = {}, {}
+
+    def graphs(phase: str) -> int:
+        metrics[f"graphs_after_{phase}"] = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+        return metrics[f"graphs_after_{phase}"]
+
+    graphs("load")
     plan = _plan(batch, MOE_BUDGET)
     order = torch.tensor(plan.order, device=ctx.device)
 
@@ -343,7 +355,7 @@ def run_gemma(ctx) -> dict:
     # FSDP2's own hooks finish each backward here, as in every window below.
     warmed._finish_fsdp2_backward = lambda _model: None
     warmed._warm_packed_row_kernels(full_bin=True)
-    compiled = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+    compiled = graphs("warm_up")
 
     def recompute_matches_per_row_on_the_family_kernels():
         per_row_host = host()
@@ -352,6 +364,7 @@ def run_gemma(ctx) -> dict:
         matmul = sdpa_flex_sliding._matmul_global_attention
         with torch.no_grad():
             per_row = per_row_host._scored_rows(model, ids, mask, keep, None)
+        graphs("per_row_recompute")
         with (
             kernel_calls() as calls,
             patch.object(
@@ -361,6 +374,7 @@ def run_gemma(ctx) -> dict:
             ),
         ):
             packed = packed_scores(ids)
+        graphs("packed_recompute")
         real = mask[:, -keep:].bool()
         diff = (packed - per_row).abs()[real].mean().item()
         metrics.update(recompute_mean_abs_diff=diff, flex_calls=calls[attn], matmul_calls=len(matmul_calls))
@@ -385,13 +399,13 @@ def run_gemma(ctx) -> dict:
         assert metrics["victim_drift"] > 1e-3, "the edit must reach the row it changed"
 
     def nothing_compiles_after_the_warm_up():
-        graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
-        metrics.update(graphs_at_warm_up=compiled, graphs_after=graphs)
-        assert graphs == compiled, f"{graphs} compiled graphs after the warm-up's {compiled}"
+        compiled_by_the_end = graphs("windows")
+        assert compiled_by_the_end == compiled, f"{compiled_by_the_end} compiled graphs after the warm-up's {compiled}"
 
     record_check(checks, "recompute_matches_per_row", recompute_matches_per_row_on_the_family_kernels)
     record_check(checks, "changing_one_row_moves_no_other", changing_one_row_moves_no_other)
-    _check_window(plain_model, reference_model, batch, MOE_BUDGET, checks, metrics)
+    graphs("isolation")
+    _check_window(dense_model, reference_model, batch, MOE_BUDGET, checks, metrics)
     record_check(checks, "nothing_compiles_after_the_warm_up", nothing_compiles_after_the_warm_up)
     return {"checks": checks, "metrics": metrics}
 
