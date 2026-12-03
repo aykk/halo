@@ -1,0 +1,65 @@
+AA_HEAD_DIFF  6 files changed, 69 insertions(+), 11 deletions(-)
+AA_SERVERS_READY 1 331
+AA_LAUNCH 1 base commit db5cca3f2f529557a50dc9c76d116469dfbbdb32 imports /tmp/base/halo/__init__.py
+client_session: <aiohttp.client.ClientSession object at 0x7fa382261ca0>
+12/03/2026 17:22:12 - ERROR - asyncio - Unclosed client session
+client_session: <aiohttp.client.ClientSession object at 0x7f47b1f86270>
+[rank0]:[W1203 17:22:12.344969800 ProcessGroupNCCL.cpp:1575] Warning: WARNING: destroy_process_group() was not called before program exit, which can leak resources. For more info, please see https://pytorch.org/docs/stable/distributed.html#shutdown (function operator())
+W1203 17:22:14.532000 1000 torch/distributed/elastic/multiprocessing/api.py:1012] Sending process 1010 closing signal SIGTERM
+W1203 17:22:14.533000 1000 torch/distributed/elastic/multiprocessing/api.py:1012] Sending process 1011 closing signal SIGTERM
+W1203 17:22:14.533000 1000 torch/distributed/elastic/multiprocessing/api.py:1012] Sending process 1013 closing signal SIGTERM
+E1203 17:22:15.200000 1000 torch/distributed/elastic/multiprocessing/api.py:986] failed (exitcode: 1) local_rank: 2 (pid: 1012) of binary: /usr/bin/python3
+Traceback (most recent call last):
+  File "/usr/local/bin/torchrun", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 362, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 990, in main
+    run(args)
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 981, in run
+    elastic_launch(
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 170, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 317, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+scripts/training/grpo/environmental.py FAILED
+------------------------------------------------------------
+Failures:
+[1]:
+  time      : 2026-12-03_17:22:15
+  host      : j-4yk-6b11a2159a452457e185f79c-60ibt10y-57f00-gmlr8
+  rank      : 0 (local_rank: 0)
+  exitcode  : -15 (pid: 1010)
+  error_file: <N/A>
+  traceback : Signal 15 (SIGTERM) received by PID 1010
+[2]:
+  time      : 2026-12-03_17:22:15
+  host      : j-4yk-6b11a2159a452457e185f79c-60ibt10y-57f00-gmlr8
+  rank      : 1 (local_rank: 1)
+  exitcode  : 1 (pid: 1011)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+[3]:
+  time      : 2026-12-03_17:22:15
+  host      : j-4yk-6b11a2159a452457e185f79c-60ibt10y-57f00-gmlr8
+  rank      : 3 (local_rank: 3)
+  exitcode  : 1 (pid: 1013)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-03_17:22:14
+  host      : j-4yk-6b11a2159a452457e185f79c-60ibt10y-57f00-gmlr8
+  rank      : 2 (local_rank: 2)
+  exitcode  : 1 (pid: 1012)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
+AA_FAILED launch 1 (base) exited non-zero
+Hint: If the job is still running, use `hf jobs logs -f 6b11a2159a452457e185f79c` to stream new logs until it completes.

@@ -41,8 +41,9 @@ environment_kwargs:
 rewards:
   - source: environment
 
-# one actor per episode of a rank's round (the recipe's 128 gives 32 a rank on a larger host)
-rollout_actor_budget: 96
+# 8 actors a rank: the job sees every core of its host, ray sizes its pools by that, and a launch at 96 died
+# before its first round
+rollout_actor_budget: 32
 max_concurrent_rollouts: 50
 
 rollout_connection_timeout: 180.0

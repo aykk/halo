@@ -23,6 +23,14 @@ export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 NUMEXPR_NUM_TH
 
 fail() { echo "AA_FAILED $1"; curl -s -m 20 "$CONTROL/stop" >/dev/null; exit 1; }
 
+# the log's tail holds torchrun's summary of the ranks it killed, not the error that stopped the first one
+first_error() {
+  echo "AA_ERROR_LINES"
+  grep -a -E "Error|Exception|CUDA out of memory|Killed" "$1" | cut -c1-300 | sort | uniq -c | sort -rn | head -n 15
+  echo "AA_FIRST_TRACEBACK"
+  grep -a -m1 -B3 -A45 "Traceback (most recent call last)" "$1" | cut -c1-500
+}
+
 git clone --quiet https://github.com/whitecircle/halo.git /tmp/base || fail "clone"
 cp -r /tmp/base /tmp/head
 git -C /tmp/base checkout --quiet "$BASE_COMMIT" || fail "base checkout"
@@ -79,7 +87,7 @@ for side in $ORDER; do
     | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
   PYTHONPATH=$tree taskset -c 0-$((CORES - 1)) torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
     "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
-    || { tail -n 60 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
+    || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
   echo "AA_LAUNCH_WALL $i $side $(( $(date +%s) - start ))"
   echo "AA_PACKED $i $side $(grep -a -m1 -o 'Packed micro-batches.*' "$log" | cut -c1-200 || true)"
