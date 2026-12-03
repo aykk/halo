@@ -301,7 +301,7 @@ def _load_gemma_policy(ctx):
 def run_gemma(ctx) -> dict:
     model, vocab = _load_gemma_policy(ctx)
     attn = effective_attn_implementation(model.config)
-    assert uses_mask_isolated_rows(model.config, attn), f"the load resolved {attn!r}, which the family does not pack on"
+    assert uses_mask_isolated_rows(model.config, attn), f"the load resolved {attn!r}, where the family does not pack"
     reject_unpackable_model(model, attn)
     reference_model = build_fp32_reference(model, world_size=ctx.world_size)
     apply_fsdp2_for_dp(

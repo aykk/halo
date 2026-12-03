@@ -61,7 +61,7 @@ def cpu_gates(files: list[str], pytest_args: list[str]) -> str:
     python_files = " ".join(path for path in files if path.endswith(".py"))
     lint = (
         f"ruff check {python_files}; echo CPU_GATE ruff check exit $?; "
-        f"ruff format --check {python_files}; echo CPU_GATE ruff format exit $?; "
+        f"ruff format --diff {python_files}; echo CPU_GATE ruff format exit $?; "
     )
     pytest = f"pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(pytest_args)}; echo CPU_GATE pytest exit $?"
     return (lint if python_files else "") + pytest
