@@ -132,3 +132,7 @@ def test_negative_control_positions_that_do_not_restart_leak_the_first_row_into_
     leaked = (hidden(changed, running) - hidden(rows.input_ids, running)).abs().max()
     assert restarted == 0, f"restarting positions must keep row 1 apart from row 0, moved {restarted:.3e}"
     assert leaked > 1e-3, f"positions that run on must leak row 0 into row 1, moved {leaked:.3e}"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
