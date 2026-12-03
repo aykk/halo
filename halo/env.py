@@ -123,10 +123,10 @@ def weight_sync_gather_ahead() -> int:
     return env_non_negative_int("HALO_WEIGHT_SYNC_GATHER_AHEAD", 1)
 
 
-def default_packed_microbatch_tokens() -> int | None:
+def default_packed_microbatch_tokens() -> int:
     """``packed_microbatch_tokens`` of an on-policy GRPO config that declares none, so one config runs per row and
-    packed; ``0`` or unset leaves it per row."""
-    return env_non_negative_int("HALO_PACKED_MICROBATCH_TOKENS", 0) or None
+    packed; ``0``, as unset, leaves it per row."""
+    return env_non_negative_int("HALO_PACKED_MICROBATCH_TOKENS", 0)
 
 
 def watchdog_bounded_seconds() -> float:

@@ -105,7 +105,7 @@ def test_ranks_holding_different_packed_budgets_are_refused(monkeypatch):
     for budget in ("0", "4096"):
         monkeypatch.setenv("HALO_PACKED_MICROBATCH_TOKENS", budget)
         per_rank.append(rank_uniform_env.rank_uniform_settings())
-    assert divergent_settings(per_rank) == {"HALO_PACKED_MICROBATCH_TOKENS": ["4096", "None"]}
+    assert divergent_settings(per_rank) == {"HALO_PACKED_MICROBATCH_TOKENS": ["0", "4096"]}
 
 
 def _count_joins(monkeypatch) -> list:

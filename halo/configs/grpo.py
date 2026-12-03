@@ -383,7 +383,7 @@ class PackedMicrobatchArguments(ValidatedConfig):
 
     def __post_init__(self) -> None:
         if self.packed_microbatch_tokens is None:
-            self.packed_microbatch_tokens = default_packed_microbatch_tokens()
+            self.packed_microbatch_tokens = default_packed_microbatch_tokens() or None
         super().__post_init__()
 
     def _validate_fields(self) -> None:
