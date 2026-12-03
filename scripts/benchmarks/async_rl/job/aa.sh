@@ -71,6 +71,7 @@ fresh_servers() {
 # the server job answers on the control port once its payload is unpacked
 for _ in $(seq 1 120); do curl -s -m 5 "$CONTROL/" >/dev/null && break; sleep 5; done
 
+job_start=$(date +%s)
 i=0
 for side in $ORDER; do
   i=$((i + 1))
@@ -83,6 +84,9 @@ for side in $ORDER; do
   cd "$tree"
   echo "AA_LAUNCH $i $side commit $(git rev-parse HEAD) imports $(PYTHONPATH=$tree python -c 'import halo; print(halo.__file__)')"
   start=$(date +%s)
+  # the gpus' peak memory over the launch, sampled: the trainer's are the first RANKS
+  nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 5 > "/tmp/logs/$i-$side.mem" 2>/dev/null &
+  memory_sampler=$!
   # a launch the job's timeout cuts still leaves its finished steps in the job log
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
@@ -91,6 +95,9 @@ for side in $ORDER; do
     "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
     || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
+  kill "$memory_sampler" 2>/dev/null
+  peaks=$(awk -F', ' '$2 > peak[$1] { peak[$1] = $2 } END { for (gpu in peak) print gpu ":" peak[gpu] }' "/tmp/logs/$i-$side.mem" | sort -n)
+  echo "AA_PEAK_MIB $i $side" $peaks
   echo "AA_LAUNCH_WALL $i $side $(( $(date +%s) - start ))"
   echo "AA_PACKED $i $side $(grep -a -m1 -o 'Packed micro-batches.*' "$log" | cut -c1-200 || true)"
   # the base's scorer scores both sides, so the head's own copy never scores the head
@@ -99,6 +106,7 @@ for side in $ORDER; do
   python /tmp/payload/job/dump_scalars.py "$out" | sed "s/^BASELINE_STEP /AA_STEP $i-$side /"
   # launch 1 fetched the model and the dataset; every later launch reads the same cached copies
   export HF_HUB_OFFLINE=1
+  echo "AA_ELAPSED $i $(( $(date +%s) - job_start ))"
 done
 
 curl -s -m 60 "$CONTROL/stop" >/dev/null
