@@ -22,12 +22,15 @@ shuffle: no fp32 copy of an EP model):
 6. the packed recompute replays each row its own engine routing, and the window's gradient forwards consume each armed
    mask whole.
 
-``--gemma`` runs a tiny Gemma 4 text tower under FSDP2 on ``sdpa_flex_sliding``, the mask-built backend its family
-packs on, against its own fp32 per-row window:
+``--gemma`` runs a tiny Gemma 4 text tower on ``sdpa_flex_sliding``, the mask-built backend its family packs on. The
+model the loader builds (grouped-GEMM expert layers at ``ep_size = 1``) takes check 1 and:
 
 7. the packed bins reach FlexAttention on the sliding layers and matmul attention on the wide-head global ones, and
    nothing compiles after the construction warm-up;
 8. changing one row's tokens moves that row's packed scores and no other row's.
+
+Checks 2 to 4 run on the same checkpoint as transformers loads it, under FSDP2 against its fp32 per-row window: the
+loader's expert layers hold a process group, which no fp32 copy can be made of.
 
     torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py [--moe | --gemma]
 """
@@ -44,6 +47,7 @@ from halo.distributed.fsdp import apply_fsdp2_for_dp
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.model_loading.parallel.loader import load_distributed_model
 from halo.models.attention import sdpa_flex_sliding
+from halo.models.attention.sdpa_flex_sliding import warm_flex_sliding_kernels
 from halo.models.attention.selection import effective_attn_implementation
 from halo.trainers.grpo.environmental.routing_replay import build_routing_replay_injector
 from halo.trainers.grpo.environmental.step_batch import ROUTING_ROWS_KEY
@@ -295,19 +299,30 @@ def _load_gemma_policy(ctx):
     model, _ = load_distributed_model(
         checkpoint, ParallelismConfig(), torch.bfloat16, trust_remote_code=False, attn_implementation="sdpa"
     )
-    return model, len(tokenizer)
+    ep_params = [param for _, layer in named_ep_layers(model) for param in layer.parameters()]
+    apply_fsdp2_for_dp(model, ctx.world_size, compute_dtype=torch.bfloat16, fp32_reduce=True, ignored_params=ep_params)
+    return model.train(), len(tokenizer), checkpoint
 
 
-def run_gemma(ctx) -> dict:
-    model, vocab = _load_gemma_policy(ctx)
-    attn = effective_attn_implementation(model.config)
-    assert uses_mask_isolated_rows(model.config, attn), f"the load resolved {attn!r}, where the family does not pack"
-    reject_unpackable_model(model, attn)
+def _load_gemma_with_fp32_reference(ctx, checkpoint: str, attn: str):
+    """The checkpoint as transformers loads it, on the backend the loader resolved, and its fp32 copy."""
+    model = AutoModelForCausalLM.from_pretrained(checkpoint, dtype=torch.bfloat16, attn_implementation="sdpa")
+    model = model.to(ctx.device)
     reference_model = build_fp32_reference(model, world_size=ctx.world_size)
+    model.config._attn_implementation = attn
     apply_fsdp2_for_dp(
         model, ctx.world_size, compute_dtype=torch.bfloat16, fp32_reduce=True, reshard_after_forward=True
     )
-    model.train()
+    warm_flex_sliding_kernels(model, dtype=torch.bfloat16)
+    return model.train(), reference_model
+
+
+def run_gemma(ctx) -> dict:
+    model, vocab, checkpoint = _load_gemma_policy(ctx)
+    attn = effective_attn_implementation(model.config)
+    assert uses_mask_isolated_rows(model.config, attn), f"the load resolved {attn!r}, where the family does not pack"
+    reject_unpackable_model(model, attn)
+    plain_model, reference_model = _load_gemma_with_fp32_reference(ctx, checkpoint, attn)
     batch = reversed_order_round(ctx, MOE_ROW_TOKENS, vocab)
     ids, mask, keep = stacked(batch)
     checks, metrics = {}, {}
@@ -376,7 +391,7 @@ def run_gemma(ctx) -> dict:
 
     record_check(checks, "recompute_matches_per_row", recompute_matches_per_row_on_the_family_kernels)
     record_check(checks, "changing_one_row_moves_no_other", changing_one_row_moves_no_other)
-    _check_window(model, reference_model, batch, MOE_BUDGET, checks, metrics)
+    _check_window(plain_model, reference_model, batch, MOE_BUDGET, checks, metrics)
     record_check(checks, "nothing_compiles_after_the_warm_up", nothing_compiles_after_the_warm_up)
     return {"checks": checks, "metrics": metrics}
 
