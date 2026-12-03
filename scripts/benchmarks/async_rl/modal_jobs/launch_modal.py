@@ -3,9 +3,10 @@ job/one_node.sh, then job/aa.sh as on hf jobs. the job's output streams to the t
 
     MODAL_IMAGE_BUILDER_VERSION=2025.06 modal run scripts/benchmarks/async_rl/modal_jobs/launch_modal.py \
         --model gemma --config gemma4-26b-codeforces-rerun.yaml --order "base base head head" --from-step 2 \
-        --head-diff --packed-tokens 16384 | tee <dir>/job.log
+        --head-diff --env HALO_PACKED_MICROBATCH_TOKENS=16384 | tee <dir>/job.log
 
 --head-diff makes head the base plus this checkout's diff under halo/; without it head is the base (an a/a run).
+--env takes KEY=VALUE pairs, comma-separated, set for the whole job so both sides inherit them.
 the image builder version keeps modal's runtime apart from the image's python packages, so the trainer's stay as
 published.
 """
@@ -49,7 +50,7 @@ def main(
     order: str = "base head head base",
     from_step: int = 3,
     ranks: int = GPUS // 2,
-    packed_tokens: int = 0,
+    env: str = "",
     head_diff: bool = False,
 ) -> None:
     spec = MODELS[model]
@@ -76,9 +77,9 @@ def main(
         # the container is granted the cores it asks for: no pinning
         "CORES": "0",
         "SERVER_IMAGE": SERVER_IMAGE,
+        # variables for the whole job, so both sides inherit them
+        **dict(pair.split("=", 1) for pair in env.split(",") if pair),
     }
-    if packed_tokens:
-        job_env["HALO_PACKED_MICROBATCH_TOKENS"] = str(packed_tokens)
     print(f"one modal job on {GPUS} H200: {ranks} ranks, {spec['servers']} servers, {job_env}")
     code = compare.remote(payload_b64(config or spec["config"], spec["templates"]), overlay, job_env, serve_args)
     print(f"MODAL_JOB_EXIT {code}")

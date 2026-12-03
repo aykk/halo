@@ -161,7 +161,9 @@ def main() -> None:
                 TRAINER_IMAGE, "--",
                 "bash", "-lc", f"{UNPACK} && bash /tmp/payload/job/one_node.sh {serve_args}",
             ]  # fmt: skip
-            print(f"one job ({group}) on {one_node}: {ranks} ranks, {servers} x {server_gpus // servers} gpu, {trainer_env}")
+            print(
+                f"one job ({group}) on {one_node}: {ranks} ranks, {servers} x {server_gpus // servers} gpu, {trainer_env}"
+            )
             run(job)
             return
         print(f"server job ({group}): {servers} x {server_gpus // servers} gpu on {server_flavor}")
