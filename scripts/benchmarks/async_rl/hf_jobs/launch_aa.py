@@ -2,7 +2,10 @@
 
 usage: python launch_aa.py <name> [--model qwen|gemma] [--config <file under configs/>] [--order "base head ..."]
     [--head-diff] [--env KEY=VALUE]... [--trainer-flavor h200x4] [--server-flavor h200x4] [--servers 2]
-    [--server-flags "..."] [--timeout 30m] [--server-check] [--dry-run]
+    [--server-flags "..."] [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]] [--dry-run]
+
+--one-node runs servers and trainer in one job of that flavor, the server image's files unpacked beside the trainer's:
+the trainer takes --ranks gpus (default half) and the servers share the rest.
 
 --server-check starts the server job alone: it times the servers to healthy, sends each one chat request and stops.
 --head-diff makes head the base plus this checkout's diff under halo/; without it head is the base (an a/a run).
@@ -95,7 +98,12 @@ def main() -> None:
     trainer_flavor = option("--trainer-flavor", model["trainer_flavor"])
     server_flavor = option("--server-flavor", model["server_flavor"])
     servers = int(option("--servers", str(model["servers"])))
-    ranks, server_gpus = FLAVOR_GPUS[trainer_flavor], FLAVOR_GPUS[server_flavor]
+    one_node = option("--one-node", "")
+    if one_node:
+        ranks = int(option("--ranks", str(FLAVOR_GPUS[one_node] // 2)))
+        server_gpus = FLAVOR_GPUS[one_node] - ranks
+    else:
+        ranks, server_gpus = FLAVOR_GPUS[trainer_flavor], FLAVOR_GPUS[server_flavor]
     payload = f"PAYLOAD_B64={payload_b64(option('--config', model['config']), model['templates'])}"
     server_check = "--server-check" in sys.argv
     server_script = "server_check.py" if server_check else "server_loop.py"
@@ -105,8 +113,8 @@ def main() -> None:
         base = re.search(r'^base_commit: "([0-9a-f]{40})"$', manifest, re.M).group(1)
         print("head diff:", ", ".join(changed_files(base, ("halo",))))
         overlay = f"\nOVERLAY_B64={overlay_b64(base, ('halo',))}"
-    serve = (
-        f"vllm serve {model['id']} --revision {model['revision']} --dtype auto "
+    serve_args = (
+        f"{model['id']} --revision {model['revision']} --dtype auto "
         '--weight-transfer-config \'{"backend":"nccl"}\' --return-tokens-as-token-ids '
         f"--logprobs-mode processed_logprobs --enable-prefix-caching {model['serve']} {option('--server-flags', '')}"
     )
@@ -121,6 +129,8 @@ def main() -> None:
         "CORES": str(VCPUS_PER_GPU * ranks - SPARE_VCPUS),
         **dict(pair.split("=", 1) for pair in options("--env")),
     }
+    if one_node:
+        trainer_env |= {"SERVER_IMAGE": SERVER_IMAGE, "GPUS_PER_SERVER": str(server_gpus // servers)}
     with tempfile.TemporaryDirectory() as scratch:
         # files, as windows caps a command line at 32k characters
         server_file, trainer_file = Path(scratch) / "server.env", Path(scratch) / "trainer.env"
@@ -132,7 +142,7 @@ def main() -> None:
             "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}",
             "-e", f"GPUS_PER_SERVER={server_gpus // servers}",
             SERVER_IMAGE, "--",
-            "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{server_script} {serve}",
+            "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{server_script} vllm serve {serve_args}",
         ]  # fmt: skip
         trainer = [
             "jobs", "run", *extra, "--name", f"{group}-trainer", "--flavor", trainer_flavor, "--timeout", timeout,
@@ -141,6 +151,17 @@ def main() -> None:
             TRAINER_IMAGE, "--",
             "bash", "-lc", f"{UNPACK} && bash /tmp/payload/job/aa.sh",
         ]  # fmt: skip
+        if one_node:
+            job = [
+                "jobs", "run", *extra, "--name", f"{group}-one-node", "--flavor", one_node, "--timeout", timeout,
+                "--env-file", str(trainer_file),
+                *(part for key, value in trainer_env.items() for part in ("-e", f"{key}={value}")),
+                TRAINER_IMAGE, "--",
+                "bash", "-lc", f"{UNPACK} && bash /tmp/payload/job/one_node.sh {serve_args}",
+            ]  # fmt: skip
+            print(f"one job ({group}) on {one_node}: {ranks} ranks, {servers} x {server_gpus // servers} gpu, {trainer_env}")
+            run(job)
+            return
         print(f"server job ({group}): {servers} x {server_gpus // servers} gpu on {server_flavor}")
         run(server)
         if server_check:

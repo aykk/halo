@@ -13,7 +13,8 @@ SERVER_COUNT=${SERVER_COUNT:-1}
 GPUS=${GPUS:-3}
 # the job sees every core of its host and is granted fewer
 CORES=${CORES:-40}
-HOST="${HF_NETWORK_GROUP_PREFIX}vllm"
+# the server job of the network group, or SERVER_HOST where the servers run in this job
+HOST=${SERVER_HOST:-"${HF_NETWORK_GROUP_PREFIX:-}vllm"}
 CONTROL="http://$HOST:9000"
 CONFIG=/tmp/bench.yaml
 
@@ -85,7 +86,7 @@ for side in $ORDER; do
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
     | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
-  PYTHONPATH=$tree taskset -c 0-$((CORES - 1)) torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
+  env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree taskset -c 0-$((CORES - 1)) torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
     "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
     || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"

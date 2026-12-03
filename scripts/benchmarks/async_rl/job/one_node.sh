@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# runs a whole comparison in one job, as one node: the server image's files unpacked inside the trainer's container,
+# the servers on the gpus after the trainer's, and aa.sh against 127.0.0.1. a job takes one image, and the judges'
+# layout is two containers on one host. arguments: what follows `vllm serve`, without port or tensor-parallel size.
+set -uo pipefail
+
+ROOT=/opt/vllm-root
+SERVER_IMAGE=${SERVER_IMAGE:?the server image to unpack}
+RANKS=${RANKS:?trainer ranks}
+CRANE=https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz
+
+mkdir -p "$ROOT" /tmp/crane
+curl -fsSL "$CRANE" | tar -xz -C /tmp/crane crane || { echo "AA_FAILED crane download"; exit 1; }
+start=$(date +%s)
+/tmp/crane/crane export "$SERVER_IMAGE" - | tar -x -C "$ROOT" || { echo "AA_FAILED server image export"; exit 1; }
+echo "AA_SERVER_FILES $(( $(date +%s) - start )) s, $(du -sh "$ROOT" 2>/dev/null | cut -f1), python $("$ROOT/usr/bin/python3" -V 2>&1)"
+
+# the compose files' no-fabric recipe, the same on both sides
+export NCCL_IB_DISABLE=1 NCCL_NET=Socket NCCL_SOCKET_IFNAME='^docker,veth'
+# the server image's interpreter and packages; system libraries and the gpu driver are this container's
+GPU_OFFSET=$RANKS python3 /tmp/payload/job/server_loop.py env \
+  PYTHONHOME="$ROOT/usr" PYTHONPATH="$ROOT/opt/vllm_patches:$ROOT/opt/nccl_compat" \
+  VLLM_NCCL_SO_PATH="$ROOT/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2" \
+  VLLM_USE_V2_MODEL_RUNNER=1 VLLM_ENFORCE_STRICT_TOOL_CALLING=0 VLLM_SERVER_DEV_MODE=1 NCCL_P2P_LEVEL=NVL \
+  "$ROOT/usr/bin/python3" "$ROOT/usr/local/bin/vllm" serve "$@" > /tmp/servers.log 2>&1 &
+
+export SERVER_HOST=127.0.0.1
+TRAINER_GPUS=$(seq -s, 0 $((RANKS - 1)))
+export TRAINER_GPUS
+bash /tmp/payload/job/aa.sh
+code=$?
+echo "AA_SERVER_LOG"
+grep -a -E "init engine|Model loading took|Traceback|Error" /tmp/servers.log | cut -c1-300 | sort | uniq -c | sort -rn | head -n 20
+[ "$code" -eq 0 ] || tail -n 60 /tmp/servers.log | cut -c1-400
+exit "$code"

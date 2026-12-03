@@ -1,7 +1,8 @@
 """keep a job's vllm servers up and restart them on request, so every launch of a comparison gets fresh servers on
 the same gpus. usage: python3 server_loop.py <server command...>; GET :9000/restart or :9000/stop.
 
-SERVER_COUNT servers (default 1) take GPUS_PER_SERVER gpus each (default 1), in order, on ports 8000, 8001, ...
+SERVER_COUNT servers (default 1) take GPUS_PER_SERVER gpus each (default 1), in order from gpu GPU_OFFSET (default 0),
+on ports 8000, 8001, ...
 the command carries no port and no tensor-parallel size: both are added per server.
 """
 
@@ -18,12 +19,14 @@ CONTROL_PORT = 9000
 FIRST_PORT = 8000
 SERVER_COUNT = int(os.environ.get("SERVER_COUNT", "1"))
 GPUS_PER_SERVER = int(os.environ.get("GPUS_PER_SERVER", "1"))
+# on one node the trainer holds the first gpus
+GPU_OFFSET = int(os.environ.get("GPU_OFFSET", "0"))
 processes: list[subprocess.Popen] = []
 
 
 def start() -> None:
     for index in range(SERVER_COUNT):
-        first = index * GPUS_PER_SERVER
+        first = GPU_OFFSET + index * GPUS_PER_SERVER
         gpus = ",".join(str(gpu) for gpu in range(first, first + GPUS_PER_SERVER))
         command = [*COMMAND, "--port", str(FIRST_PORT + index), "--tensor-parallel-size", str(GPUS_PER_SERVER)]
         # its own session, so the engine's child processes die with it
