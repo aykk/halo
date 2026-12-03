@@ -31,7 +31,7 @@ ls -la "$ROOT"/usr/bin/python3* 2>&1 | cut -c1-160
 # fail here, before a trainer waits on servers that cannot start
 env "${SERVER_ENV[@]}" "$PY" -c "import torch, vllm; print('AA_SERVER_STACK', vllm.__version__, torch.__version__, torch.cuda.is_available())"   || { echo "AA_FAILED the server stack does not import from $ROOT"; exit 1; }
 if [ -n "${PROBE_ONLY:-}" ]; then
-  env "${SERVER_ENV[@]}" "$PY" "$ROOT/usr/local/bin/vllm" serve --help 2>&1 | head -n 8 | cut -c1-200
+  env "${SERVER_ENV[@]}" "$PY" "$ROOT/usr/local/bin/vllm" serve --help 2>&1 | head -n 60 | cut -c1-300
   exit 0
 fi
 GPU_OFFSET=$RANKS python3 /tmp/payload/job/server_loop.py env "${SERVER_ENV[@]}"   "$PY" "$ROOT/usr/local/bin/vllm" serve "$@" > /tmp/servers.log 2>&1 &

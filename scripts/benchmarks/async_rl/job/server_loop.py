@@ -1,5 +1,5 @@
 """keep a job's vllm servers up and restart them on request, so every launch of a comparison gets fresh servers on
-the same gpus. usage: python3 server_loop.py <server command...>; GET :9000/restart or :9000/stop.
+the same gpus. usage: python3 server_loop.py <server command...>; GET :9000/restart, :9000/stop or :9000/alive.
 
 SERVER_COUNT servers (default 1) take GPUS_PER_SERVER gpus each (default 1), in order from gpu GPU_OFFSET (default 0),
 on ports 8000, 8001, ...
@@ -60,6 +60,11 @@ class Control(http.server.BaseHTTPRequestHandler):
             stop()
             # shutdown() blocks until serve_forever returns, so it cannot run on the serving thread
             threading.Thread(target=self.server.shutdown).start()
+        elif self.path == "/alive":
+            # a server that died at start never turns healthy: let the waiting side stop at once
+            if any(process.poll() is not None for process in processes):
+                self.send_error(500)
+                return
         else:
             self.send_error(404)
             return

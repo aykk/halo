@@ -62,6 +62,7 @@ fresh_servers() {
   sleep 5
   for _ in $(seq 1 240); do
     healthy && return 0
+    curl -sf -m 5 "$CONTROL/alive" >/dev/null || { echo "AA_SERVER_DIED"; return 1; }
     sleep 5
   done
   return 1
