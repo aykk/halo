@@ -1,9 +1,10 @@
 """run halo's cpu gates for this checkout on an hf cpu job: the public base tree plus this checkout's changed files
 under halo/ and tests/, then ruff and pytest in the halo image.
 
-usage: python run_cpu_tests.py [--detach] [--job-timeout 120m] <pytest paths and options>
+usage: python run_cpu_tests.py [--detach] [--base-only] [--job-timeout 120m] <pytest paths and options>
 
 --detach prints the job id and returns; read the result later with `hf jobs logs <id>`.
+--base-only runs pytest on the untouched base, the control a failure is compared with.
 """
 import base64
 import io
@@ -44,24 +45,28 @@ def overlay_b64(files: list[str]) -> str:
 def main() -> None:
     manifest = (ROOT / "competition" / "submission.yaml").read_text(encoding="utf-8")
     base = re.search(r'^base_commit: "([0-9a-f]{40})"$', manifest, re.M).group(1)
-    files = changed_files(base)
     args = sys.argv[1:]
+    # a test that fails here is this checkout's only if the untouched base passes it on the same host
+    files = [] if "--base-only" in args else changed_files(base)
     # the whole grpo suite outlasts 40 minutes on 16 cores without xdist
     timeout = args.pop(args.index("--job-timeout") + 1) if "--job-timeout" in args else "40m"
-    pytest_args = [arg for arg in args if arg not in ("--detach", "--job-timeout")]
+    pytest_args = [arg for arg in args if arg not in ("--detach", "--job-timeout", "--base-only")]
     detach = ["--detach"] if "--detach" in sys.argv else []
     python_files = " ".join(path for path in files if path.endswith(".py"))
-    job = (
-        "git clone --quiet https://github.com/whitecircle/halo.git /tmp/halo && cd /tmp/halo && "
-        f"git checkout --quiet {base} && echo $OVERLAY_B64 | base64 -d | tar -xz && export PYTHONPATH=/tmp/halo; "
+    overlay = "echo $OVERLAY_B64 | base64 -d | tar -xz && " if files else ""
+    lint = (
         f"ruff check {python_files}; echo CPU_GATE ruff check exit $?; "
         f"ruff format --check {python_files}; echo CPU_GATE ruff format exit $?; "
+    )
+    job = (
+        "git clone --quiet https://github.com/whitecircle/halo.git /tmp/halo && cd /tmp/halo && "
+        f"git checkout --quiet {base} && {overlay}export PYTHONPATH=/tmp/halo; {lint if python_files else ''}"
         f"pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(pytest_args)}; echo CPU_GATE pytest exit $?"
     )
-    print("overlay:", ", ".join(files))
+    print("overlay:", ", ".join(files) or "none (untouched base)")
     command = [
         sys.executable, "-m", "huggingface_hub.cli.hf", "jobs", "run", *detach, "--name", "halo-cpu-gates",
-        "--flavor", "cpu-xl", "--timeout", timeout, "-e", f"OVERLAY_B64={overlay_b64(files)}",
+        "--flavor", "cpu-xl", "--timeout", timeout, "-e", f"OVERLAY_B64={overlay_b64(files) if files else ''}",
         IMAGE, "--", "bash", "-lc", job,
     ]  # fmt: skip
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
