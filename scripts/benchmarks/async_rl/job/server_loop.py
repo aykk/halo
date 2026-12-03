@@ -1,5 +1,9 @@
-"""keep one vllm server up and restart it on request, so every launch of a comparison gets a fresh server on the
-same gpu. usage: python3 server_loop.py <server command...>; GET :9000/restart or :9000/stop."""
+"""keep a job's vllm servers up and restart them on request, so every launch of a comparison gets fresh servers on
+the same gpus. usage: python3 server_loop.py <server command...>; GET :9000/restart or :9000/stop.
+
+SERVER_COUNT servers (default 1) take GPUS_PER_SERVER gpus each (default 1), in order, on ports 8000, 8001, ...
+the command carries no port and no tensor-parallel size: both are added per server.
+"""
 
 import http.server
 import os
@@ -11,26 +15,37 @@ import time
 
 COMMAND = sys.argv[1:]
 CONTROL_PORT = 9000
-process = None
+FIRST_PORT = 8000
+SERVER_COUNT = int(os.environ.get("SERVER_COUNT", "1"))
+GPUS_PER_SERVER = int(os.environ.get("GPUS_PER_SERVER", "1"))
+processes: list[subprocess.Popen] = []
 
 
 def start() -> None:
-    global process
-    # its own session, so the engine's child processes die with it
-    process = subprocess.Popen(COMMAND, start_new_session=True)
+    for index in range(SERVER_COUNT):
+        first = index * GPUS_PER_SERVER
+        gpus = ",".join(str(gpu) for gpu in range(first, first + GPUS_PER_SERVER))
+        command = [*COMMAND, "--port", str(FIRST_PORT + index), "--tensor-parallel-size", str(GPUS_PER_SERVER)]
+        # its own session, so the engine's child processes die with it
+        processes.append(
+            subprocess.Popen(command, start_new_session=True, env={**os.environ, "CUDA_VISIBLE_DEVICES": gpus})
+        )
 
 
 def stop() -> None:
-    if process is None or process.poll() is not None:
-        return
-    os.killpg(process.pid, signal.SIGTERM)
-    try:
-        process.wait(timeout=60)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
-    # the engine's workers hold the gpu a moment after the parent exits
-    time.sleep(5)
+    for process in processes:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGTERM)
+    for process in processes:
+        try:
+            process.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    if processes:
+        # the engine's workers hold the gpu a moment after the parent exits
+        time.sleep(5)
+    processes.clear()
 
 
 class Control(http.server.BaseHTTPRequestHandler):
@@ -54,5 +69,5 @@ class Control(http.server.BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    # no server until the first /restart: the trainer asks for a fresh one before every launch
+    # no server until the first /restart: the trainer asks for fresh ones before every launch
     http.server.HTTPServer(("0.0.0.0", CONTROL_PORT), Control).serve_forever()

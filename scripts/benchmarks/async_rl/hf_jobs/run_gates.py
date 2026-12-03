@@ -31,16 +31,16 @@ def git(*args: str) -> list[str]:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split()
 
 
-def changed_files(base: str) -> list[str]:
-    untracked = git("ls-files", "--others", "--exclude-standard", "--", *CODE_PATHS)
+def changed_files(base: str, paths: tuple[str, ...] = CODE_PATHS) -> list[str]:
+    untracked = git("ls-files", "--others", "--exclude-standard", "--", *paths)
     if untracked:
         raise SystemExit(f"a diff carries no untracked file, add these first: {untracked}")
-    return git("diff", "--name-only", "--diff-filter=d", base, "--", *CODE_PATHS)
+    return git("diff", "--name-only", "--diff-filter=d", base, "--", *paths)
 
 
-def overlay_b64(base: str) -> str:
+def overlay_b64(base: str, paths: tuple[str, ...] = CODE_PATHS) -> str:
     # a diff, not the files: one doc page alone outgrows the limit
-    command = ["git", "diff", "--binary", base, "--", *CODE_PATHS]
+    command = ["git", "diff", "--binary", base, "--", *paths]
     diff = subprocess.run(command, cwd=ROOT, capture_output=True, check=True).stdout
     encoded = base64.b64encode(gzip.compress(diff)).decode()
     if len(encoded) > OVERLAY_LIMIT:
