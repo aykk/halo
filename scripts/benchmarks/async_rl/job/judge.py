@@ -2,6 +2,7 @@
 
 usage: python judge.py <results dir>   (files named <n>-base.json and <n>-head.json, one per launch)
 """
+
 import json
 import sys
 from pathlib import Path
@@ -24,7 +25,8 @@ def main(directory: str) -> None:
     print("AA_VERDICT " + json.dumps(verdict))
     print(f"base repeats {verdict['base_repeats']}")
     print(f"head repeats {verdict['head_repeats']}")
-    print(f"noise margin {verdict['noise_margin']:.3f}  within noise {verdict['within_noise']}  speedup {verdict['speedup']:.3f}")
+    margin, speedup = verdict["noise_margin"], verdict["speedup"]
+    print(f"noise margin {margin:.3f}  within noise {verdict['within_noise']}  speedup {speedup:.3f}")
     for name, check in verdict["checks"].items():
         print(f"check {name}: {'pass' if check['pass'] else 'FAIL'}")
 

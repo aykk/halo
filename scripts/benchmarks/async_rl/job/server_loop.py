@@ -1,5 +1,6 @@
 """keep one vllm server up and restart it on request, so every launch of a comparison gets a fresh server on the
 same gpu. usage: python3 server_loop.py <server command...>; GET :9000/restart or :9000/stop."""
+
 import http.server
 import os
 import signal

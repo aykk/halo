@@ -6,6 +6,7 @@ usage: python run_cpu_tests.py [--detach] [--base-only] [--job-timeout 120m] <py
 --detach prints the job id and returns; read the result later with `hf jobs logs <id>`.
 --base-only runs pytest on the untouched base, the control a failure is compared with.
 """
+
 import base64
 import gzip
 import re
@@ -34,8 +35,9 @@ def changed_files(base: str) -> list[str]:
 
 def overlay_b64(base: str) -> str:
     # a diff, not the files: one doc page alone outgrows the limit
-    diff = subprocess.run(["git", "diff", "--binary", base, "--", *CODE_PATHS], cwd=ROOT, capture_output=True, check=True)
-    encoded = base64.b64encode(gzip.compress(diff.stdout)).decode()
+    command = ["git", "diff", "--binary", base, "--", *CODE_PATHS]
+    diff = subprocess.run(command, cwd=ROOT, capture_output=True, check=True).stdout
+    encoded = base64.b64encode(gzip.compress(diff)).decode()
     if len(encoded) > OVERLAY_LIMIT:
         raise SystemExit(f"the overlay is {len(encoded)} bytes, over {OVERLAY_LIMIT}: ship it another way")
     return encoded

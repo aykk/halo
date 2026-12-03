@@ -1,8 +1,10 @@
 """print a finished run's logged scalars and per-episode records to stdout, so the job log carries the result."""
+
 import json
 import sys
 from pathlib import Path
 
+import pandas as pd
 from tensorboard.backend.event_processing.event_file_loader import EventFileLoader
 from tensorboard.util.tensor_util import make_ndarray
 
@@ -25,8 +27,6 @@ def dump_scalars(output_dir: Path) -> None:
 
 
 def dump_completions(output_dir: Path) -> None:
-    import pandas as pd
-
     for path in sorted(output_dir.glob("completions/*.parquet")):
         frame = pd.read_parquet(path)
         print("BASELINE_COMPLETIONS_COLUMNS " + json.dumps({"file": path.name, "columns": list(frame.columns)}))

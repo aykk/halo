@@ -2,6 +2,7 @@
 
 usage: python launch_aa.py <name> [--config <file under configs/>] [--order "base head ..."] [--server-flags "..."] [--timeout 30m] [--dry-run]
 """
+
 import base64
 import io
 import subprocess
@@ -51,7 +52,7 @@ def main() -> None:
     timeout = option("--timeout", TIMEOUT)
     serve = (
         f"vllm serve {MODEL} --revision {MODEL_REVISION} --port 8000 --dtype auto "
-        "--weight-transfer-config '{\"backend\":\"nccl\"}' --return-tokens-as-token-ids "
+        '--weight-transfer-config \'{"backend":"nccl"}\' --return-tokens-as-token-ids '
         f"--logprobs-mode processed_logprobs --enable-prefix-caching {server_flags}"
     )
     server = [
@@ -60,14 +61,14 @@ def main() -> None:
         "-e", "VLLM_SERVER_DEV_MODE=1", "-e", payload,
         SERVER_IMAGE, "--",
         "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/server_loop.py {serve}",
-    ]
+    ]  # fmt: skip
     trainer = [
         "jobs", "run", *extra, "--name", f"{group}-trainer", "--flavor", "h200x2", "--timeout", timeout,
         "--network-group", group,
         "-e", "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True", "-e", f"ORDER={order}", "-e", payload,
         TRAINER_IMAGE, "--",
         "bash", "-lc", f"{UNPACK} && bash /tmp/payload/job/aa.sh",
-    ]
+    ]  # fmt: skip
     print(f"server job ({group}):")
     run(server)
     print(f"trainer job ({group}):")
