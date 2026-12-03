@@ -1,5 +1,5 @@
-"""run halo's cpu gates for this checkout on an hf cpu job: the public base tree plus this checkout's changed files
-under halo/ and tests/, then ruff and pytest in the halo image.
+"""run halo's cpu gates for this checkout on an hf cpu job: the public base tree plus this checkout's diff under
+halo/, tests/, agent-docs/ and scripts/, then ruff and pytest in the halo image.
 
 usage: python run_cpu_tests.py [--detach] [--base-only] [--job-timeout 120m] <pytest paths and options>
 
@@ -7,16 +7,16 @@ usage: python run_cpu_tests.py [--detach] [--base-only] [--job-timeout 120m] <py
 --base-only runs pytest on the untouched base, the control a failure is compared with.
 """
 import base64
-import io
+import gzip
 import re
 import subprocess
 import sys
-import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
-CODE_PATHS = ("halo", "tests")
+# docs and scripts ship too: the conventions tests read both
+CODE_PATHS = ("halo", "tests", "agent-docs", "scripts")
 # one environment string holds the overlay, and linux caps a single string at 128 KiB
 OVERLAY_LIMIT = 100_000
 
@@ -26,17 +26,16 @@ def git(*args: str) -> list[str]:
 
 
 def changed_files(base: str) -> list[str]:
-    committed = git("diff", "--name-only", "--diff-filter=d", base, "HEAD", "--", *CODE_PATHS)
-    working = git("ls-files", "--modified", "--others", "--exclude-standard", "--", *CODE_PATHS)
-    return sorted({path for path in committed + working if (ROOT / path).is_file()})
+    untracked = git("ls-files", "--others", "--exclude-standard", "--", *CODE_PATHS)
+    if untracked:
+        raise SystemExit(f"a diff carries no untracked file, add these first: {untracked}")
+    return git("diff", "--name-only", "--diff-filter=d", base, "--", *CODE_PATHS)
 
 
-def overlay_b64(files: list[str]) -> str:
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for path in files:
-            archive.add(ROOT / path, arcname=path)
-    encoded = base64.b64encode(buffer.getvalue()).decode()
+def overlay_b64(base: str) -> str:
+    # a diff, not the files: one doc page alone outgrows the limit
+    diff = subprocess.run(["git", "diff", "--binary", base, "--", *CODE_PATHS], cwd=ROOT, capture_output=True, check=True)
+    encoded = base64.b64encode(gzip.compress(diff.stdout)).decode()
     if len(encoded) > OVERLAY_LIMIT:
         raise SystemExit(f"the overlay is {len(encoded)} bytes, over {OVERLAY_LIMIT}: ship it another way")
     return encoded
@@ -53,7 +52,7 @@ def main() -> None:
     pytest_args = [arg for arg in args if arg not in ("--detach", "--job-timeout", "--base-only")]
     detach = ["--detach"] if "--detach" in sys.argv else []
     python_files = " ".join(path for path in files if path.endswith(".py"))
-    overlay = "echo $OVERLAY_B64 | base64 -d | tar -xz && " if files else ""
+    overlay = "echo $OVERLAY_B64 | base64 -d | gunzip | git apply && " if files else ""
     lint = (
         f"ruff check {python_files}; echo CPU_GATE ruff check exit $?; "
         f"ruff format --check {python_files}; echo CPU_GATE ruff format exit $?; "
@@ -66,7 +65,7 @@ def main() -> None:
     print("overlay:", ", ".join(files) or "none (untouched base)")
     command = [
         sys.executable, "-m", "huggingface_hub.cli.hf", "jobs", "run", *detach, "--name", "halo-cpu-gates",
-        "--flavor", "cpu-xl", "--timeout", timeout, "-e", f"OVERLAY_B64={overlay_b64(files) if files else ''}",
+        "--flavor", "cpu-xl", "--timeout", timeout, "-e", f"OVERLAY_B64={overlay_b64(base) if files else ''}",
         IMAGE, "--", "bash", "-lc", job,
     ]  # fmt: skip
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
