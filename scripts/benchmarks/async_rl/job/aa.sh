@@ -73,9 +73,14 @@ for side in $ORDER; do
   cd "$tree"
   echo "AA_LAUNCH $i $side commit $(git rev-parse HEAD) imports $(PYTHONPATH=$tree python -c 'import halo; print(halo.__file__)')"
   start=$(date +%s)
+  # a launch the job's timeout cuts still leaves its finished steps in the job log
+  touch "$log"
+  tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
+    | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
   PYTHONPATH=$tree taskset -c 0-$((CORES - 1)) torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
     "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
     || { tail -n 60 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
+  pkill -f "tail -F $log"
   echo "AA_LAUNCH_WALL $i $side $(( $(date +%s) - start ))"
   echo "AA_PACKED $i $side $(grep -a -m1 -o 'Packed micro-batches.*' "$log" | cut -c1-200 || true)"
   # the base's scorer scores both sides, so the head's own copy never scores the head
