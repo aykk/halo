@@ -13,16 +13,28 @@ mkdir -p "$ROOT" /tmp/crane
 curl -fsSL "$CRANE" | tar -xz -C /tmp/crane crane || { echo "AA_FAILED crane download"; exit 1; }
 start=$(date +%s)
 /tmp/crane/crane export "$SERVER_IMAGE" - | tar -x -C "$ROOT" || { echo "AA_FAILED server image export"; exit 1; }
-echo "AA_SERVER_FILES $(( $(date +%s) - start )) s, $(du -sh "$ROOT" 2>/dev/null | cut -f1), python $("$ROOT/usr/bin/python3" -V 2>&1)"
+echo "AA_SERVER_FILES $(( $(date +%s) - start )) s, $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
 
 # the compose files' no-fabric recipe, the same on both sides
 export NCCL_IB_DISABLE=1 NCCL_NET=Socket NCCL_SOCKET_IFNAME='^docker,veth'
-# the server image's interpreter and packages; system libraries and the gpu driver are this container's
-GPU_OFFSET=$RANKS python3 /tmp/payload/job/server_loop.py env \
-  PYTHONHOME="$ROOT/usr" PYTHONPATH="$ROOT/opt/vllm_patches:$ROOT/opt/nccl_compat" \
-  VLLM_NCCL_SO_PATH="$ROOT/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2" \
-  VLLM_USE_V2_MODEL_RUNNER=1 VLLM_ENFORCE_STRICT_TOOL_CALLING=0 VLLM_SERVER_DEV_MODE=1 NCCL_P2P_LEVEL=NVL \
-  "$ROOT/usr/bin/python3" "$ROOT/usr/local/bin/vllm" serve "$@" > /tmp/servers.log 2>&1 &
+# the server image's interpreter and packages by their real paths (its python3 is a link that resolves only inside
+# the image); system libraries and the gpu driver are this container's
+PY="$ROOT/usr/bin/python3.12"
+PACKAGES="$ROOT/usr/local/lib/python3.12/dist-packages"
+SERVER_ENV=(
+  PYTHONHOME="$ROOT/usr" PYTHONPATH="$ROOT/opt/vllm_patches:$ROOT/opt/nccl_compat:$PACKAGES"
+  PATH="$PACKAGES/vllm:$ROOT/usr/local/cuda/bin:$PATH" CUDA_HOME="$ROOT/usr/local/cuda"
+  LD_LIBRARY_PATH="$ROOT/usr/local/cuda/lib64" VLLM_NCCL_SO_PATH="$PACKAGES/nvidia/nccl/lib/libnccl.so.2"
+  VLLM_USE_V2_MODEL_RUNNER=1 VLLM_ENFORCE_STRICT_TOOL_CALLING=0 VLLM_SERVER_DEV_MODE=1 NCCL_P2P_LEVEL=NVL
+)
+ls -la "$ROOT"/usr/bin/python3* 2>&1 | cut -c1-160
+# fail here, before a trainer waits on servers that cannot start
+env "${SERVER_ENV[@]}" "$PY" -c "import torch, vllm; print('AA_SERVER_STACK', vllm.__version__, torch.__version__, torch.cuda.is_available())"   || { echo "AA_FAILED the server stack does not import from $ROOT"; exit 1; }
+if [ -n "${PROBE_ONLY:-}" ]; then
+  env "${SERVER_ENV[@]}" "$PY" "$ROOT/usr/local/bin/vllm" serve --help 2>&1 | head -n 8 | cut -c1-200
+  exit 0
+fi
+GPU_OFFSET=$RANKS python3 /tmp/payload/job/server_loop.py env "${SERVER_ENV[@]}"   "$PY" "$ROOT/usr/local/bin/vllm" serve "$@" > /tmp/servers.log 2>&1 &
 
 export SERVER_HOST=127.0.0.1
 TRAINER_GPUS=$(seq -s, 0 $((RANKS - 1)))
