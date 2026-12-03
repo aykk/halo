@@ -1,0 +1,2 @@
+AA_SERVER_FILES 158 s, 23G, python /tmp/payload/job/one_node.sh: line 16: /opt/vllm-root/usr/bin/python3: No such file or directory
+Hint: If the job is still running, use `hf jobs logs -f 6b11b9969a452457e1860ecb` to stream new logs until it completes.
