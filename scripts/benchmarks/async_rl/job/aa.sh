@@ -98,7 +98,10 @@ for side in $ORDER; do
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
     | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
-  env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree taskset -c 0-$((CORES - 1)) torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
+  # CORES=0 leaves the trainer unpinned, for a host that grants every core it shows
+  pin=""
+  [ "$CORES" -gt 0 ] && pin="taskset -c 0-$((CORES - 1))"
+  env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree $pin torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
     "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
     || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
