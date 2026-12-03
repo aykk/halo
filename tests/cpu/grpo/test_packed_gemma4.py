@@ -6,7 +6,6 @@ leak, which is what the restart is for."""
 import pytest
 import torch
 
-from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING
 from halo.models.introspection.module_tree import hidden_state_backbone
 from halo.models.segment_markers import segment_markers_for
 from halo.trainers.grpo.packed_forward import build_packed_rows

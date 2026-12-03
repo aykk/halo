@@ -9,11 +9,11 @@ from halo.distributed.expert_parallel.deepep.capacity import (
     reject_oversized_dispatch,
 )
 from halo.models.attention.gpt_oss_sinks import has_live_attention_sinks
+from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING
 from halo.models.attention.selection import (
     DOCUMENT_ISOLATING_ATTN_IMPLEMENTATIONS,
     is_document_isolating_attn_implementation,
 )
-from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING
 from halo.models.moe.family_specs import attention_reads_row_positions, find_moe_family_spec_for_config
 from halo.trainers.construction.training_args_overrides import uses_evaluation
 from halo.trainers.grpo.rounds.row_order import reject_microbatch_dependent_objective

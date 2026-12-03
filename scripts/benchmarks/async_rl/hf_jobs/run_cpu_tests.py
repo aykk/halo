@@ -45,12 +45,11 @@ def main() -> None:
     files = changed_files(base)
     python_files = " ".join(path for path in files if path.endswith(".py"))
     job = (
-        "set -e; git clone --quiet https://github.com/whitecircle/halo.git /tmp/halo; cd /tmp/halo; "
-        f"git checkout --quiet {base}; echo $OVERLAY_B64 | base64 -d | tar -xz; export PYTHONPATH=/tmp/halo; "
-        f"echo CPU_GATE ruff check; ruff check {python_files}; "
-        f"echo CPU_GATE ruff format; ruff format --check {python_files}; "
-        f"echo CPU_GATE pytest; pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(sys.argv[1:])}; "
-        "echo CPU_GATE_DONE"
+        "git clone --quiet https://github.com/whitecircle/halo.git /tmp/halo && cd /tmp/halo && "
+        f"git checkout --quiet {base} && echo $OVERLAY_B64 | base64 -d | tar -xz && export PYTHONPATH=/tmp/halo; "
+        f"ruff check {python_files}; echo CPU_GATE ruff check exit $?; "
+        f"ruff format --check {python_files}; echo CPU_GATE ruff format exit $?; "
+        f"pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(sys.argv[1:])}; echo CPU_GATE pytest exit $?"
     )
     print("overlay:", ", ".join(files))
     command = [
