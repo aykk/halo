@@ -1,0 +1,3352 @@
+name, memory.total [MiB]
+NVIDIA H200, 143771 MiB
+NVIDIA H200, 143771 MiB
+GPU_GATE_BEGIN 1 timeout 900 torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py --gemma
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:13:47] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:97:97 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:13:47] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:98:98 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:13:47] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:97:97 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:13:47] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:97:97 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:13:47] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:98:98 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:13:47] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:98:98 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:13:47 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:13:48 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:13:48 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=2
+[WARNING|configuration_gemma4.py:196] 2026-12-03 12:13:48,168 >> Last layer must use `full_attention`, but got `sliding_attention`. Forcing last layer to `full_attention`.
+[INFO|configuration_utils.py:1154] 2026-12-03 12:13:48,170 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:786] 2026-12-03 12:13:48,183 >> Configuration saved in /tmp/packed_microbatch_gemma4_29500/config.json
+[INFO|configuration_utils.py:941] 2026-12-03 12:13:48,183 >> Configuration saved in /tmp/packed_microbatch_gemma4_29500/generation_config.json
+
+Writing model shards:   0%|          | 0/1 [00:00<?, ?it/s][AWriting model shards: 100%|██████████| 1/1 [00:00<00:00, 494.79it/s]
+[INFO|modeling_utils.py:3639] 2026-12-03 12:13:48,188 >> Model weights saved in /tmp/packed_microbatch_gemma4_29500/model.safetensors
+[INFO|tokenization_utils_base.py:2154] 2026-12-03 12:13:48,188 >> tokenizer config file saved in /tmp/packed_microbatch_gemma4_29500/tokenizer_config.json
+12/03/2026 12:13:48 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 2 (1 nodes × 2 GPUs)
+  Data parallel: 2 distinct batches
+  Gradient sync: 2 ranks
+============================================================
+[INFO|configuration_utils.py:1035] 2026-12-03 12:13:48,391 >> loading configuration file /tmp/packed_microbatch_gemma4_29500/config.json
+[INFO|configuration_utils.py:1035] 2026-12-03 12:13:48,391 >> loading configuration file /tmp/packed_microbatch_gemma4_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:13:48,393 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+[INFO|configuration_utils.py:1109] 2026-12-03 12:13:48,393 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+12/03/2026 12:13:48 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 12:13:48 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:13:48 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+12/03/2026 12:13:48 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+12/03/2026 12:13:48 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1035] 2026-12-03 12:13:48,395 >> loading configuration file /tmp/packed_microbatch_gemma4_29500/config.json
+[INFO|configuration_utils.py:1035] 2026-12-03 12:13:48,395 >> loading configuration file /tmp/packed_microbatch_gemma4_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:13:48,397 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+[INFO|configuration_utils.py:1109] 2026-12-03 12:13:48,397 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 2
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0, 1]
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: True
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=2
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=2
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 2 ranks
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:761] 2026-12-03 12:13:48,576 >> loading weights file /tmp/packed_microbatch_gemma4_29500/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:13:48,577 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/54 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 54/54 [00:00<00:00, 6912.00it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:13:48,608 >> loading configuration file /tmp/packed_microbatch_gemma4_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:13:48,608 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|modeling_utils.py:761] 2026-12-03 12:13:48,610 >> loading weights file /tmp/packed_microbatch_gemma4_29500/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:13:48,612 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/54 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 54/54 [00:00<00:00, 6852.19it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:13:48,645 >> loading configuration file /tmp/packed_microbatch_gemma4_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:13:48,646 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:13:48 - INFO - halo.model_loading.buffer_repair - Fixed 2 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:13:48 - INFO - halo.model_loading.buffer_repair - Fixed 2 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:13:48 - INFO - halo.model_loading.buffer_repair - Fixed 2 non-persistent buffer(s)
+12/03/2026 12:13:48 - INFO - halo.model_loading.buffer_repair - Fixed 2 non-persistent buffer(s)
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 4 experts
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 4 experts (indices 0-3)
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - 2 ranks total, 2 EP groups
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.config -   - All 2 ranks participate in gradient sync (DP)
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.parallelize - Patched 2 MoE layers for EP with DeepEP
+12/03/2026 12:13:48 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+12/03/2026 12:13:48 - INFO - halo.distributed.expert_parallel.parallelize - Patched 2 MoE layers for EP with DeepEP
+12/03/2026 12:13:59 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 1 call(s) (training and forward-only)
+12/03/2026 12:13:59 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 1 call(s) (training and forward-only)
+[Rank 0] 
+FATAL: TypeError: cannot pickle 'torch._C._distributed_c10d.ProcessGroup' object
+[Rank 1] 
+FATAL: TypeError: cannot pickle 'torch._C._distributed_c10d.ProcessGroup' object
+Traceback (most recent call last):
+Traceback (most recent call last):
+  File "/tmp/halo/tests/common/harness.py", line 202, in wrapper
+    result = run(ctx) or {}
+             ^^^^^^^^
+  File "/tmp/halo/tests/gpu/trainers/grpo/test_env_packed_microbatches.py", line 390, in run
+    return run_gemma(ctx)
+           ^^^^^^^^^^^^^^
+  File "/tmp/halo/tests/gpu/trainers/grpo/test_env_packed_microbatches.py", line 306, in run_gemma
+    reference_model = build_fp32_reference(model, world_size=ctx.world_size)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/halo/tests/common/packed_grad_floor.py", line 72, in build_fp32_reference
+    reference = copy.deepcopy(model).to(torch.float32)
+                ^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/halo/tests/common/harness.py", line 202, in wrapper
+    result = run(ctx) or {}
+             ^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/halo/tests/gpu/trainers/grpo/test_env_packed_microbatches.py", line 390, in run
+    return run_gemma(ctx)
+           ^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/tmp/halo/tests/gpu/trainers/grpo/test_env_packed_microbatches.py", line 306, in run_gemma
+    reference_model = build_fp32_reference(model, world_size=ctx.world_size)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/halo/tests/common/packed_grad_floor.py", line 72, in build_fp32_reference
+    reference = copy.deepcopy(model).to(torch.float32)
+                ^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 151, in deepcopy
+    rv = reductor(4)
+         ^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+TypeError: cannot pickle 'torch._C._distributed_c10d.ProcessGroup' object
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 162, in deepcopy
+    y = _reconstruct(x, memo, *rv)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 259, in _reconstruct
+    state = deepcopy(state, memo)
+            ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 136, in deepcopy
+    y = copier(x, memo)
+        ^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 221, in _deepcopy_dict
+    y[deepcopy(key, memo)] = deepcopy(value, memo)
+                             ^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/copy.py", line 151, in deepcopy
+    rv = reductor(4)
+         ^^^^^^^^^^^
+TypeError: cannot pickle 'torch._C._distributed_c10d.ProcessGroup' object
+[Rank 0] 
+--- checks ---
+[Rank 0] 
+RESULT: ERROR
+__HALO_TEST_RESULT__ {"status": "error", "checks": {}, "metrics": {}, "error": "TypeError: cannot pickle 'torch._C._distributed_c10d.ProcessGroup' object"}
+[rank0]:[W1203 12:14:01.248451450 ProcessGroupNCCL.cpp:1575] Warning: WARNING: destroy_process_group() was not called before program exit, which can leak resources. For more info, please see https://pytorch.org/docs/stable/distributed.html#shutdown (function operator())
+W1203 12:14:03.214000 87 torch/distributed/elastic/multiprocessing/api.py:1012] Sending process 98 closing signal SIGTERM
+E1203 12:14:03.379000 87 torch/distributed/elastic/multiprocessing/api.py:986] failed (exitcode: 1) local_rank: 0 (pid: 97) of binary: /usr/bin/python3
+Traceback (most recent call last):
+  File "/usr/local/bin/torchrun", line 6, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 362, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 990, in main
+    run(args)
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/run.py", line 981, in run
+    elastic_launch(
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 170, in __call__
+    return launch_agent(self._config, self._entrypoint, list(args))
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/dist-packages/torch/distributed/launcher/api.py", line 317, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+tests/gpu/trainers/grpo/test_env_packed_microbatches.py FAILED
+------------------------------------------------------------
+Failures:
+[1]:
+  time      : 2026-12-03_12:14:03
+  host      : j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw
+  rank      : 1 (local_rank: 1)
+  exitcode  : -15 (pid: 98)
+  error_file: <N/A>
+  traceback : Signal 15 (SIGTERM) received by PID 98
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-03_12:14:03
+  host      : j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 97)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================
+GPU_GATE 1 exit 1
+GPU_GATE_BEGIN 2 timeout 900 torchrun --nproc_per_node=1 tests/gpu/kernels/test_flex_masked_layers.py
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:14:16] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:461:461 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:14:16] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:461:461 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:14:16] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:461:461 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:14:16 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:14:16 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:14:16 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+12/03/2026 12:14:16 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:16,318 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:16,371 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+/usr/local/lib/python3.12/dist-packages/torch/nn/attention/flex_attention.py:1704: UserWarning: flex_attention called without torch.compile() - this will use an unfused implementation that materializes the full scores matrix instead of generating a fused kernel.
+
+SOLUTION: Use torch.compile(flex_attention)(...)
+
+If you want to debug your score_mod/mask_mod, you can set:
+torch.nn.attention.flex_attention._FLEX_ATTENTION_DISABLE_COMPILE_DEBUG = True
+
+This will allow you to use print statements or breakpoints. Note: This doesn't work with the backwards pass and may produce incorrect results.
+  _warn_once(
+[Rank 0]   PASS: step3p7_packed_matches_sdpa[[150, 30, 90]]
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:17,503 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:17,550 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   PASS: step3p7_packed_matches_sdpa[[100, 7, 200]]
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:17,763 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:17,799 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   PASS: step3p7_single_document_full_layers_keep_sdpa
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:17,966 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:18,011 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[Rank 0]   PASS: step3p7_padded_matches_sdpa
+[Rank 0]   PASS: real_shapes_match_fp64_no_worse_than_sdpa
+[Rank 0]   PASS: documents_are_isolated_bitwise
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:31,520 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+12/03/2026 12:14:48 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 2 call(s) (training and forward-only)
+[Rank 0]   PASS: one_warmup_serves_a_step3p7_run
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:49,921 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+12/03/2026 12:14:51 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 2 call(s) (training and forward-only)
+12/03/2026 12:14:52 - WARNING - halo.models.attention.sdpa_flex_sliding - sdpa_flex_sliding: a Step3p7Attention call (query / KV heads, query / value widths, scaling) (2, 1, 64, 64, 0.125) is not the call the FlexAttention warm-up compiles for its module, (4, 2, 64, 64, 0.125), so it runs SDPA
+[Rank 0]   PASS: an_unwarmed_head_count_compiles_nothing
+12/03/2026 12:14:53 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:14:53 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,337 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,355 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: gemma4_packed_globals_match_sdpa[[150, 30, 90]]
+12/03/2026 12:14:53 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:14:53 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,552 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,568 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: gemma4_packed_globals_match_sdpa[[100, 7, 200]]
+12/03/2026 12:14:53 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:14:53 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,638 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,653 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: gemma4_padded_globals_keep_sdpa
+12/03/2026 12:14:53 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:14:53 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:14:53,749 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+12/03/2026 12:15:04 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 1 call(s) (training and forward-only)
+[Rank 0]   PASS: a_warmed_gemma4_past_the_budget_runs_without_compiling
+[Rank 0]   PASS: gemma4_global_shapes_match_fp64_no_worse_than_sdpa
+[Rank 0]   PASS: gemma4_global_documents_are_isolated_bitwise
+[Rank 0] 
+--- checks ---
+[Rank 0]   step3p7_packed_matches_sdpa[[150, 30, 90]]: PASS
+[Rank 0]   step3p7_packed_matches_sdpa[[100, 7, 200]]: PASS
+[Rank 0]   step3p7_single_document_full_layers_keep_sdpa: PASS
+[Rank 0]   step3p7_padded_matches_sdpa: PASS
+[Rank 0]   real_shapes_match_fp64_no_worse_than_sdpa: PASS
+[Rank 0]   documents_are_isolated_bitwise: PASS
+[Rank 0]   one_warmup_serves_a_step3p7_run: PASS
+[Rank 0]   an_unwarmed_head_count_compiles_nothing: PASS
+[Rank 0]   gemma4_packed_globals_match_sdpa[[150, 30, 90]]: PASS
+[Rank 0]   gemma4_packed_globals_match_sdpa[[100, 7, 200]]: PASS
+[Rank 0]   gemma4_padded_globals_keep_sdpa: PASS
+[Rank 0]   a_warmed_gemma4_past_the_budget_runs_without_compiling: PASS
+[Rank 0]   gemma4_global_shapes_match_fp64_no_worse_than_sdpa: PASS
+[Rank 0]   gemma4_global_documents_are_isolated_bitwise: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"step3p7_packed_matches_sdpa[[150, 30, 90]]": true, "step3p7_packed_matches_sdpa[[100, 7, 200]]": true, "step3p7_single_document_full_layers_keep_sdpa": true, "step3p7_padded_matches_sdpa": true, "real_shapes_match_fp64_no_worse_than_sdpa": true, "documents_are_isolated_bitwise": true, "one_warmup_serves_a_step3p7_run": true, "an_unwarmed_head_count_compiles_nothing": true, "gemma4_packed_globals_match_sdpa[[150, 30, 90]]": true, "gemma4_packed_globals_match_sdpa[[100, 7, 200]]": true, "gemma4_padded_globals_keep_sdpa": true, "a_warmed_gemma4_past_the_budget_runs_without_compiling": true, "gemma4_global_shapes_match_fp64_no_worse_than_sdpa": true, "gemma4_global_documents_are_isolated_bitwise": true}, "metrics": {}}
+GPU_GATE 2 exit 0
+GPU_GATE_BEGIN 3 timeout 900 torchrun --nproc_per_node=1 tests/gpu/kernels/test_sdpa_flex_sliding.py
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:15:19] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:731:731 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:15:19] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:731:731 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:15:19] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:731:731 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:15:19 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:15:19 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:15:19 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+12/03/2026 12:15:19 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:15:19 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+12/03/2026 12:15:19 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:19,810 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:19,833 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+/usr/local/lib/python3.12/dist-packages/torch/nn/attention/flex_attention.py:1704: UserWarning: flex_attention called without torch.compile() - this will use an unfused implementation that materializes the full scores matrix instead of generating a fused kernel.
+
+SOLUTION: Use torch.compile(flex_attention)(...)
+
+If you want to debug your score_mod/mask_mod, you can set:
+torch.nn.attention.flex_attention._FLEX_ATTENTION_DISABLE_COMPILE_DEBUG = True
+
+This will allow you to use print statements or breakpoints. Note: This doesn't work with the backwards pass and may produce incorrect results.
+  _warn_once(
+[Rank 0]   PASS: flex_sliding_wiring_matches_sdpa[[100, 7, 45]]
+12/03/2026 12:15:20 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:15:20 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:20,640 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:20,655 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: flex_sliding_wiring_matches_sdpa[[150]]
+[Rank 0]   PASS: compiled_flex_kernel_matches_fp64_reference
+[Rank 0]   PASS: tuned_tiles_match_sdpa_at_gemma4_shapes
+12/03/2026 12:15:38 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:15:38 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:38,882 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:38,916 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:39,037 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: bf16_model_error_is_within_the_sdpa_noise_floor
+12/03/2026 12:15:44 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:15:44 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:44,740 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:44,755 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: global_layers_leave_matmul_past_the_budget
+[Rank 0]   PASS: global_logits_stay_fp32_at_gemma4_scale
+[Rank 0]   PASS: global_matmul_saves_the_budgeted_bytes
+[Rank 0]   PASS: global_layers_without_a_mask_attend_as_sdpa
+[Rank 0]   PASS: global_score_gemm_follows_autocast
+[Rank 0]   PASS: bidirectional_modules_keep_sdpa
+[Rank 0]   PASS: block_masks_live_and_die_with_their_mask
+[Rank 0]   PASS: building_block_masks_holds_no_copy_of_the_mask
+[Rank 0]   PASS: a_mask_with_a_non_contiguous_row_keeps_sdpa
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:45,197 >> Generate config GenerationConfig {
+  "bos_token_id": 1,
+  "eos_token_id": 2,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:45,203 >> Generate config GenerationConfig {
+  "bos_token_id": 1,
+  "eos_token_id": 2,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: a_non_gemma_sliding_model_matches_sdpa[[100, 7, 45]]
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:45,417 >> Generate config GenerationConfig {
+  "bos_token_id": 1,
+  "eos_token_id": 2,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:45,424 >> Generate config GenerationConfig {
+  "bos_token_id": 1,
+  "eos_token_id": 2,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: a_non_gemma_sliding_model_matches_sdpa[[150]]
+[Rank 0]   PASS: a_call_carrying_attention_sinks_keeps_sdpa
+[Rank 0]   PASS: the_resolver_picks_sliding_and_wide_head_models
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:45,500 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+12/03/2026 12:15:59 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 2 call(s) (training and forward-only)
+[Rank 0]   PASS: one_warmup_serves_every_later_call
+12/03/2026 12:15:59 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:15:59 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:15:59,789 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+12/03/2026 12:16:01 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 2 call(s) (training and forward-only)
+[Rank 0]   PASS: a_warmed_gemma4_model_runs_without_compiling
+12/03/2026 12:16:01 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:16:01 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:01,612 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+12/03/2026 12:16:03 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 2 call(s) (training and forward-only)
+[Rank 0]   PASS: fp32_parameters_under_autocast_run_the_warmed_graphs
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:03,078 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 0,
+  "use_cache": true
+}
+
+12/03/2026 12:16:04 - INFO - halo.models.attention.sdpa_flex_sliding - Compiled the sdpa_flex_sliding FlexAttention kernels of 2 call(s) (training and forward-only)
+[Rank 0]   PASS: full_determinism_after_the_warmup_is_refused
+[Rank 0]   PASS: rows_past_46k_tokens_match_sdpa
+[Rank 0] 
+--- checks ---
+[Rank 0]   flex_sliding_wiring_matches_sdpa[[100, 7, 45]]: PASS
+[Rank 0]   flex_sliding_wiring_matches_sdpa[[150]]: PASS
+[Rank 0]   compiled_flex_kernel_matches_fp64_reference: PASS
+[Rank 0]   tuned_tiles_match_sdpa_at_gemma4_shapes: PASS
+[Rank 0]   bf16_model_error_is_within_the_sdpa_noise_floor: PASS
+[Rank 0]   global_layers_leave_matmul_past_the_budget: PASS
+[Rank 0]   global_logits_stay_fp32_at_gemma4_scale: PASS
+[Rank 0]   global_matmul_saves_the_budgeted_bytes: PASS
+[Rank 0]   global_layers_without_a_mask_attend_as_sdpa: PASS
+[Rank 0]   global_score_gemm_follows_autocast: PASS
+[Rank 0]   bidirectional_modules_keep_sdpa: PASS
+[Rank 0]   block_masks_live_and_die_with_their_mask: PASS
+[Rank 0]   building_block_masks_holds_no_copy_of_the_mask: PASS
+[Rank 0]   a_mask_with_a_non_contiguous_row_keeps_sdpa: PASS
+[Rank 0]   a_non_gemma_sliding_model_matches_sdpa[[100, 7, 45]]: PASS
+[Rank 0]   a_non_gemma_sliding_model_matches_sdpa[[150]]: PASS
+[Rank 0]   a_call_carrying_attention_sinks_keeps_sdpa: PASS
+[Rank 0]   the_resolver_picks_sliding_and_wide_head_models: PASS
+[Rank 0]   one_warmup_serves_every_later_call: PASS
+[Rank 0]   a_warmed_gemma4_model_runs_without_compiling: PASS
+[Rank 0]   fp32_parameters_under_autocast_run_the_warmed_graphs: PASS
+[Rank 0]   full_determinism_after_the_warmup_is_refused: PASS
+[Rank 0]   rows_past_46k_tokens_match_sdpa: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"flex_sliding_wiring_matches_sdpa[[100, 7, 45]]": true, "flex_sliding_wiring_matches_sdpa[[150]]": true, "compiled_flex_kernel_matches_fp64_reference": true, "tuned_tiles_match_sdpa_at_gemma4_shapes": true, "bf16_model_error_is_within_the_sdpa_noise_floor": true, "global_layers_leave_matmul_past_the_budget": true, "global_logits_stay_fp32_at_gemma4_scale": true, "global_matmul_saves_the_budgeted_bytes": true, "global_layers_without_a_mask_attend_as_sdpa": true, "global_score_gemm_follows_autocast": true, "bidirectional_modules_keep_sdpa": true, "block_masks_live_and_die_with_their_mask": true, "building_block_masks_holds_no_copy_of_the_mask": true, "a_mask_with_a_non_contiguous_row_keeps_sdpa": true, "a_non_gemma_sliding_model_matches_sdpa[[100, 7, 45]]": true, "a_non_gemma_sliding_model_matches_sdpa[[150]]": true, "a_call_carrying_attention_sinks_keeps_sdpa": true, "the_resolver_picks_sliding_and_wide_head_models": true, "one_warmup_serves_every_later_call": true, "a_warmed_gemma4_model_runs_without_compiling": true, "fp32_parameters_under_autocast_run_the_warmed_graphs": true, "full_determinism_after_the_warmup_is_refused": true, "rows_past_46k_tokens_match_sdpa": true}, "metrics": {}}
+GPU_GATE 3 exit 0
+GPU_GATE_BEGIN 4 timeout 900 torchrun --nproc_per_node=1 tests/gpu/data/test_family_packing_isolation.py --family gemma4_text
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:16:32] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1014:1014 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:16:32] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1014:1014 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:16:32] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1014:1014 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:16:32 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:16:32 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:16:32 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+[WARNING|configuration_gemma4.py:196] 2026-12-03 12:16:32,214 >> Last layer must use `full_attention`, but got `sliding_attention`. Forcing last layer to `full_attention`.
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:32,216 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:786] 2026-12-03 12:16:32,230 >> Configuration saved in /tmp/gemma4_text_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:941] 2026-12-03 12:16:32,231 >> Configuration saved in /tmp/gemma4_text_packing_isolation_29500/generation_config.json
+
+Writing model shards:   0%|          | 0/1 [00:00<?, ?it/s][AWriting model shards: 100%|██████████| 1/1 [00:00<00:00, 490.50it/s]
+[INFO|modeling_utils.py:3639] 2026-12-03 12:16:32,236 >> Model weights saved in /tmp/gemma4_text_packing_isolation_29500/model.safetensors
+[INFO|tokenization_utils_base.py:2154] 2026-12-03 12:16:32,236 >> tokenizer config file saved in /tmp/gemma4_text_packing_isolation_29500/tokenizer_config.json
+12/03/2026 12:16:32 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+[INFO|configuration_utils.py:1035] 2026-12-03 12:16:32,352 >> loading configuration file /tmp/gemma4_text_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:16:32,353 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+12/03/2026 12:16:32 - INFO - halo.models.attention.selection - flash_attention_3 is this GPU's flash backend (flash_attn_3 installed); model-level checks may move a model off it.
+12/03/2026 12:16:32 - WARNING - halo.models.attention.selection - head_dim=512 attention is unsupported by flash_attention_3 (FA2 caps at 256; FA4 overflows tensor memory); falling back to attn_implementation='sdpa'.
+12/03/2026 12:16:32 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 12:16:32 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:16:32 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+12/03/2026 12:16:32 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1035] 2026-12-03 12:16:32,385 >> loading configuration file /tmp/gemma4_text_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:16:32,386 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:761] 2026-12-03 12:16:32,389 >> loading weights file /tmp/gemma4_text_packing_isolation_29500/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:32,390 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/54 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 54/54 [00:00<00:00, 6514.77it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:16:32,417 >> loading configuration file /tmp/gemma4_text_packing_isolation_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:32,418 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:16:32 - INFO - halo.model_loading.buffer_repair - Fixed 2 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:16:32 - INFO - halo.model_loading.buffer_repair - Fixed 2 non-persistent buffer(s)
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 4 experts
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 4 experts (indices 0-3)
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:16:32 - INFO - halo.distributed.expert_parallel.parallelize - Patched 2 MoE layers for EP with DeepEP
+12/03/2026 12:16:32 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[Rank 0] === gemma4_text ep1: requested None, resolved 'sdpa_flex_sliding'
+12/03/2026 12:16:32 - WARNING - halo.data.collators.collator_rules - packing=True on attn_implementation='sdpa_flex_sliding': this backend materializes a dense mask from the packed position_ids rather than consuming cu_seqlens — and the packed rows are flattened into one sequence, so that mask's side is the whole batch's token count, up to per_device_train_batch_size * max_length. Keep per_device_train_batch_size at 1 and scale the batch with gradient_accumulation_steps (pipeline parallelism excepted: it keeps the rows and splits them into microbatches). Expected on models that cannot run a varlen kernel. Isolation is family-dependent: the families whose mixers carry state across document boundaries on every backend are listed in agent-docs/data/collators.md.
+12/03/2026 12:16:32 - INFO - halo.data.collators.factory - 📦 Using DataCollatorWithPacking
+[Rank 0]   packed row's attention kernels: {'sdpa_flex_sliding': 2}
+[Rank 0]   doc B drift when doc A changes: 0.000e+00
+[Rank 0]   control drift 1.082e+00
+12/03/2026 12:16:40 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+[INFO|configuration_utils.py:1035] 2026-12-03 12:16:40,429 >> loading configuration file /tmp/gemma4_text_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:16:40,431 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+[INFO|configuration_utils.py:1035] 2026-12-03 12:16:40,432 >> loading configuration file /tmp/gemma4_text_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:16:40,433 >> Model config Gemma4TextConfig {
+  "architectures": [
+    "Gemma4ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "attention_k_eq_v": true,
+  "bos_token_id": 2,
+  "dtype": "bfloat16",
+  "enable_moe_block": true,
+  "eos_token_id": 1,
+  "final_logit_softcapping": null,
+  "head_dim": 64,
+  "hidden_activation": "gelu_pytorch_tanh",
+  "hidden_size": 32,
+  "hidden_size_per_layer_input": 16,
+  "initializer_range": 0.02,
+  "intermediate_size": 64,
+  "layer_types": [
+    "sliding_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 512,
+  "model_type": "gemma4_text",
+  "moe_intermediate_size": 16,
+  "num_attention_heads": 4,
+  "num_experts": 4,
+  "num_hidden_layers": 2,
+  "num_key_value_heads": 4,
+  "num_kv_shared_layers": 0,
+  "pad_token_id": 1,
+  "per_layer_config": {
+    "1": {
+      "head_dim": 512,
+      "num_key_value_heads": 2
+    }
+  },
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "full_attention": {
+      "partial_rotary_factor": 0.25,
+      "rope_theta": 1000000.0,
+      "rope_type": "proportional"
+    },
+    "sliding_attention": {
+      "rope_theta": 10000.0,
+      "rope_type": "default"
+    }
+  },
+  "sliding_window": 16,
+  "tie_word_embeddings": true,
+  "top_k_experts": 2,
+  "transformers_version": "5.24.1",
+  "use_bidirectional_attention": null,
+  "use_cache": true,
+  "use_double_wide_mlp": false,
+  "vocab_size": 512,
+  "vocab_size_per_layer_input": 512
+}
+
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:761] 2026-12-03 12:16:40,435 >> loading weights file /tmp/gemma4_text_packing_isolation_29500/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:40,436 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/54 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 54/54 [00:00<00:00, 7849.87it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:16:40,459 >> loading configuration file /tmp/gemma4_text_packing_isolation_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:16:40,460 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:16:40 - INFO - halo.model_loading.buffer_repair - Fixed 2 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:16:40 - INFO - halo.model_loading.buffer_repair - Fixed 2 non-persistent buffer(s)
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 4 experts
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 4 experts (indices 0-3)
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:16:40 - INFO - halo.distributed.expert_parallel.parallelize - Patched 2 MoE layers for EP with DeepEP
+12/03/2026 12:16:40 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[Rank 0]   packed doc B vs alone 3.387e-07 (fp32, bar 1e-04)
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   packed_row_runs_on_that_backend: PASS
+[Rank 0]   packed_row_leaves_doc_b_unmoved: PASS
+[Rank 0]   control_without_isolation_leaks: PASS
+[Rank 0]   packed_doc_b_matches_doc_b_alone: PASS
+[Rank 0]   packed_backward_is_finite: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"packed_row_runs_on_that_backend": true, "packed_row_leaves_doc_b_unmoved": true, "control_without_isolation_leaks": true, "packed_doc_b_matches_doc_b_alone": true, "packed_backward_is_finite": true}, "metrics": {"drift_rel": 0.0, "leak_rel": 1.0818182229995728, "versus_alone_rel": 3.387299614132644e-07}}
+GPU_GATE 4 exit 0
+GPU_GATE_BEGIN 5 timeout 900 torchrun --nproc_per_node=1 tests/gpu/data/test_family_packing_isolation.py --family gemma4
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:17:14] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1197:1197 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:17:14] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1197:1197 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:17:14] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1197:1197 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:17:14 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:17:14 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:17:14 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=1
+[WARNING|configuration_gemma4.py:196] 2026-12-03 12:17:14,822 >> Last layer must use `full_attention`, but got `sliding_attention`. Forcing last layer to `full_attention`.
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:14,825 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+[INFO|configuration_utils.py:786] 2026-12-03 12:17:14,846 >> Configuration saved in /tmp/gemma4_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:941] 2026-12-03 12:17:14,847 >> Configuration saved in /tmp/gemma4_packing_isolation_29500/generation_config.json
+
+Writing model shards:   0%|          | 0/1 [00:00<?, ?it/s][AWriting model shards: 100%|██████████| 1/1 [00:00<00:00, 441.37it/s]
+[INFO|modeling_utils.py:3639] 2026-12-03 12:17:14,852 >> Model weights saved in /tmp/gemma4_packing_isolation_29500/model.safetensors
+[INFO|tokenization_utils_base.py:2154] 2026-12-03 12:17:14,852 >> tokenizer config file saved in /tmp/gemma4_packing_isolation_29500/tokenizer_config.json
+12/03/2026 12:17:14 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+[INFO|configuration_utils.py:1035] 2026-12-03 12:17:14,964 >> loading configuration file /tmp/gemma4_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:17:14,969 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": null,
+    "head_dim": 64,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "hidden_size_per_layer_input": 16,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "layer_types": [
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 128,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 16,
+    "num_attention_heads": 4,
+    "num_experts": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 4,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 1,
+    "per_layer_config": {
+      "1": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 16,
+    "tie_word_embeddings": true,
+    "top_k_experts": 2,
+    "use_bidirectional_attention": null,
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 512,
+    "vocab_size_per_layer_input": 512
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "head_dim": 16,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 2,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 2,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": false,
+    "use_clipped_linears": false
+  }
+}
+
+12/03/2026 12:17:14 - INFO - halo.models.attention.selection - flash_attention_3 is this GPU's flash backend (flash_attn_3 installed); model-level checks may move a model off it.
+12/03/2026 12:17:14 - WARNING - halo.models.attention.selection - head_dim=512 attention is unsupported by flash_attention_3 (FA2 caps at 256; FA4 overflows tensor memory); falling back to attn_implementation='sdpa'.
+12/03/2026 12:17:14 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+12/03/2026 12:17:14 - WARNING - halo.models.attention.backend_setup - Wide-head SDPA patch: forcing mem-efficient SDPA and use_gqa_in_sdpa=False PROCESS-GLOBALLY — every other sdpa model in this process (e.g. a frozen teacher beside a narrower-headed policy) takes the manual-KV-repeat path too (numerics identical; perf/memory only).
+12/03/2026 12:17:14 - INFO - halo.models.attention.backend_setup - Forced mem-efficient SDPA + manual KV repeat for heads wider than 256 (unlocks seq>20k by avoiding the math kernel's score matrix)
+12/03/2026 12:17:14 - INFO - halo.models.attention.sdpa_flex_sliding - Registered attention 'sdpa_flex_sliding': masked causal layers (sliding windows, packed documents) on compiled block-sparse FlexAttention, mem-efficient-only global layers on matmul attention or, on packed rows past its budget, per-document mem-efficient attention, the rest on SDPA.
+[INFO|configuration_utils.py:1035] 2026-12-03 12:17:14,999 >> loading configuration file /tmp/gemma4_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:17:15,003 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": null,
+    "head_dim": 64,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "hidden_size_per_layer_input": 16,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "layer_types": [
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 128,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 16,
+    "num_attention_heads": 4,
+    "num_experts": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 4,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 1,
+    "per_layer_config": {
+      "1": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 16,
+    "tie_word_embeddings": true,
+    "top_k_experts": 2,
+    "use_bidirectional_attention": null,
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 512,
+    "vocab_size_per_layer_input": 512
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "head_dim": 16,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 2,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 2,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": false,
+    "use_clipped_linears": false
+  }
+}
+
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:761] 2026-12-03 12:17:15,007 >> loading weights file /tmp/gemma4_packing_isolation_29500/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:15,008 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+
+Loading weights:   0%|          | 0/70 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 70/70 [00:00<00:00, 5838.74it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:17:15,046 >> loading configuration file /tmp/gemma4_packing_isolation_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:15,047 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:17:15 - INFO - halo.model_loading.buffer_repair - Fixed 3 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:17:15 - INFO - halo.model_loading.buffer_repair - Fixed 2 non-persistent buffer(s)
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 4 experts
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 4 experts (indices 0-3)
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:17:15 - INFO - halo.distributed.expert_parallel.parallelize - Patched 2 MoE layers for EP with DeepEP
+12/03/2026 12:17:15 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[Rank 0] === gemma4 ep1: requested None, resolved 'sdpa_flex_sliding'
+12/03/2026 12:17:15 - WARNING - halo.data.collators.collator_rules - packing=True on attn_implementation='sdpa_flex_sliding': this backend materializes a dense mask from the packed position_ids rather than consuming cu_seqlens — and the packed rows are flattened into one sequence, so that mask's side is the whole batch's token count, up to per_device_train_batch_size * max_length. Keep per_device_train_batch_size at 1 and scale the batch with gradient_accumulation_steps (pipeline parallelism excepted: it keeps the rows and splits them into microbatches). Expected on models that cannot run a varlen kernel. Isolation is family-dependent: the families whose mixers carry state across document boundaries on every backend are listed in agent-docs/data/collators.md.
+12/03/2026 12:17:15 - INFO - halo.data.collators.factory - 📦 Using DataCollatorWithPacking
+[Rank 0]   packed row's attention kernels: {'sdpa_flex_sliding': 2}
+[Rank 0]   doc B drift when doc A changes: 0.000e+00
+[Rank 0]   control drift 9.714e-01
+12/03/2026 12:17:22 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: DATA PARALLEL
+  World: 1 (1 nodes × 1 GPUs)
+  Data parallel: 1 distinct batches
+  Gradient sync: 1 ranks
+============================================================
+[INFO|configuration_utils.py:1035] 2026-12-03 12:17:22,607 >> loading configuration file /tmp/gemma4_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:17:22,612 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": null,
+    "head_dim": 64,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "hidden_size_per_layer_input": 16,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "layer_types": [
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 128,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 16,
+    "num_attention_heads": 4,
+    "num_experts": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 4,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 1,
+    "per_layer_config": {
+      "1": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 16,
+    "tie_word_embeddings": true,
+    "top_k_experts": 2,
+    "use_bidirectional_attention": null,
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 512,
+    "vocab_size_per_layer_input": 512
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "head_dim": 16,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 2,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 2,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": false,
+    "use_clipped_linears": false
+  }
+}
+
+[INFO|configuration_utils.py:1035] 2026-12-03 12:17:22,613 >> loading configuration file /tmp/gemma4_packing_isolation_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:17:22,618 >> Model config Gemma4Config {
+  "architectures": [
+    "Gemma4ForConditionalGeneration"
+  ],
+  "audio_config": null,
+  "audio_token_id": 258881,
+  "boa_token_id": 256000,
+  "boi_token_id": 255999,
+  "dtype": "bfloat16",
+  "eoa_token_index": 258883,
+  "eoi_token_id": 258882,
+  "image_token_id": 258880,
+  "initializer_range": 0.02,
+  "model_type": "gemma4",
+  "text_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "attention_k_eq_v": true,
+    "bos_token_id": 2,
+    "enable_moe_block": true,
+    "eos_token_id": 1,
+    "final_logit_softcapping": null,
+    "head_dim": 64,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "hidden_size_per_layer_input": 16,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "layer_types": [
+      "sliding_attention",
+      "full_attention"
+    ],
+    "max_position_embeddings": 128,
+    "model_type": "gemma4_text",
+    "moe_intermediate_size": 16,
+    "num_attention_heads": 4,
+    "num_experts": 4,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 4,
+    "num_kv_shared_layers": 0,
+    "pad_token_id": 1,
+    "per_layer_config": {
+      "1": {
+        "head_dim": 512,
+        "num_key_value_heads": 2
+      }
+    },
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "full_attention": {
+        "partial_rotary_factor": 0.25,
+        "rope_theta": 1000000.0,
+        "rope_type": "proportional"
+      },
+      "sliding_attention": {
+        "rope_theta": 10000.0,
+        "rope_type": "default"
+      }
+    },
+    "sliding_window": 16,
+    "tie_word_embeddings": true,
+    "top_k_experts": 2,
+    "use_bidirectional_attention": null,
+    "use_cache": true,
+    "use_double_wide_mlp": false,
+    "vocab_size": 512,
+    "vocab_size_per_layer_input": 512
+  },
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "video_token_id": 258884,
+  "vision_config": {
+    "attention_bias": false,
+    "attention_dropout": 0.0,
+    "head_dim": 16,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "hidden_size": 32,
+    "initializer_range": 0.02,
+    "intermediate_size": 64,
+    "max_position_embeddings": 131072,
+    "model_type": "gemma4_vision",
+    "num_attention_heads": 2,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 2,
+    "patch_size": 16,
+    "pooling_kernel_size": 3,
+    "position_embedding_size": 10240,
+    "rms_norm_eps": 1e-06,
+    "rope_parameters": {
+      "rope_theta": 100.0,
+      "rope_type": "axial"
+    },
+    "standardize": false,
+    "use_clipped_linears": false
+  }
+}
+
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0]
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=1, ep_group_size=1, world_size=1
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=1
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 1 ranks
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+[INFO|modeling_utils.py:761] 2026-12-03 12:17:22,620 >> loading weights file /tmp/gemma4_packing_isolation_29500/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:22,621 >> Generate config GenerationConfig {
+  "output_attentions": false,
+  "output_hidden_states": false
+}
+
+
+Loading weights:   0%|          | 0/70 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 70/70 [00:00<00:00, 7385.45it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:17:22,651 >> loading configuration file /tmp/gemma4_packing_isolation_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:22,651 >> Generate config GenerationConfig {
+  "bos_token_id": 2,
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:17:22 - INFO - halo.model_loading.buffer_repair - Fixed 3 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:17:22 - INFO - halo.model_loading.buffer_repair - Fixed 2 non-persistent buffer(s)
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=1)
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=1 distribution, ep_group_size=1, 4 experts
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 4 experts (indices 0-3)
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - 1 ranks total, 1 EP groups
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 1 ranks, 1-way expert distribution
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.config -   - All 1 ranks participate in gradient sync (DP)
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.0.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.language_model.layers.1.experts (Gemma4TextExperts) -> EPGemma4MoELayer
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.deepep.dispatcher - DeepEPDispatcher (noop): all experts local, ep_size=1
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPGemma4MoELayer: 4/4 experts per EP rank, wire_width=32, grouped_mm=True, glu_combine=gelu_tanh, fp32_router=False, fp32_experts=False
+12/03/2026 12:17:22 - INFO - halo.distributed.expert_parallel.parallelize - Patched 2 MoE layers for EP with DeepEP
+12/03/2026 12:17:22 - INFO - halo.model_loading.parallel.loader - Model loaded with Grouped GEMM EP layers (no EP distribution)
+[Rank 0]   packed doc B vs alone 3.059e-07 (fp32, bar 1e-04)
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   packed_row_runs_on_that_backend: PASS
+[Rank 0]   packed_row_leaves_doc_b_unmoved: PASS
+[Rank 0]   control_without_isolation_leaks: PASS
+[Rank 0]   packed_doc_b_matches_doc_b_alone: PASS
+[Rank 0]   packed_backward_is_finite: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"packed_row_runs_on_that_backend": true, "packed_row_leaves_doc_b_unmoved": true, "control_without_isolation_leaks": true, "packed_doc_b_matches_doc_b_alone": true, "packed_backward_is_finite": true}, "metrics": {"drift_rel": 0.0, "leak_rel": 0.9714285731315613, "versus_alone_rel": 3.058581228287949e-07}}
+GPU_GATE 5 exit 0
+GPU_GATE_BEGIN 6 timeout 900 torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:17:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1345:1345 [0] ncclResult_t nccl_ofi_gin_init(void**, 
+[2026-12-03 12:17:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1346:1346 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:17:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1345:1345 [0] ncclResult_t nccl_ofi_gin_init(void**, 
+[2026-12-03 12:17:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1346:1346 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+to be active.
+
+[2026-12-03 12:17:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1345:1345 [0] ncclResult_t nccl_ofi_gin_init(void**, 
+[2026-12-03 12:17:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1346:1346 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:17:50 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:17:50 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:17:50 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=2
+12/03/2026 12:17:50 - WARNING - huggingface_hub.utils._http - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+12/03/2026 12:17:50 - WARNING - huggingface_hub.utils._http - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+config.json:   0%|          | 0.00/726 [00:00<?, ?B/s][Aconfig.json: 100%|██████████| 726/726 [00:00<00:00, 4.59MB/s]
+[INFO|configuration_utils.py:1037] 2026-12-03 12:17:50,924 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:17:50,925 >> Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "pad_token_id": null,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 1000000,
+    "rope_type": "default"
+  },
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+[INFO|configuration_utils.py:1037] 2026-12-03 12:17:50,944 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:17:50,946 >> Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "pad_token_id": null,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 1000000,
+    "rope_type": "default"
+  },
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+
+model.safetensors: reconstructing file:   0%|          |  0.00B / 1.50GB            [Amodel.safetensors: downloading bytes:           |  0.00B            model.safetensors: downloading bytes: ███▌      |  535MB, 40.8MB/s  
+model.safetensors: reconstructing file:   4%|▍         | 66.9MB / 1.50GB, 1.63MB/s  [Amodel.safetensors: downloading bytes: ██████████| 1.05GB, 97.3MB/s  model.safetensors: downloading bytes: ██████████| 1.05GB, 97.3MB/s  
+model.safetensors: reconstructing file: 100%|██████████| 1.50GB / 1.50GB,  140MB/s  
+[INFO|modeling_utils.py:764] 2026-12-03 12:17:53,023 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:53,025 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|modeling_utils.py:764] 2026-12-03 12:17:53,053 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:53,055 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 311/311 [00:00<00:00, 7354.78it/s]
+Loading weights: 100%|██████████| 311/311 [00:00<00:00, 8688.02it/s]
+
+generation_config.json:   0%|          | 0.00/239 [00:00<?, ?B/s][Ageneration_config.json: 100%|██████████| 239/239 [00:00<00:00, 682kB/s]
+[INFO|configuration_utils.py:1110] 2026-12-03 12:17:53,411 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:53,412 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "do_sample": true,
+  "eos_token_id": [
+    151645,
+    151643
+  ],
+  "pad_token_id": 151643,
+  "temperature": 0.6,
+  "top_k": 20,
+  "top_p": 0.95
+}
+
+[INFO|configuration_utils.py:1110] 2026-12-03 12:17:53,414 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:53,415 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "do_sample": true,
+  "eos_token_id": [
+    151645,
+    151643
+  ],
+  "pad_token_id": 151643,
+  "temperature": 0.6,
+  "top_k": 20,
+  "top_p": 0.95
+}
+
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -   Applying FSDP2 for data parallelism (FULL_SHARD, 1D full-shard):
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - DP group size: 2
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - Mixed precision: torch.float32
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - reshard_after_forward: True
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - Decoder layers per shard group: 1
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -   ✓ FSDP2 (FULL_SHARD) applied for data parallelism (30 shard groups)
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -   Applying FSDP2 for data parallelism (FULL_SHARD, 1D full-shard):
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - DP group size: 2
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - Mixed precision: torch.bfloat16
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - reshard_after_forward: True
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -     - Decoder layers per shard group: 1
+12/03/2026 12:17:53 - INFO - halo.distributed.fsdp -   ✓ FSDP2 (FULL_SHARD) applied for data parallelism (30 shard groups)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:54,063 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:54,064 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 1]   recompute: mean |packed - per-row| 2.236e-04 over 3 bins
+[Rank 0]   recompute: mean |packed - per-row| 2.024e-04 over 3 bins
+[Rank 0]   PASS: recompute_matches_per_row
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:58,609 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:17:58,609 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:03,564 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:03,568 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:06,373 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:06,374 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:07,172 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:07,172 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:07,885 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:07,885 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:08,613 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:08,613 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 0]   packed 4.826e-02 vs floor 4.879e-02 (order floor 1.824e-02), cosine 0.99981, unscaled 4.837e-02
+[Rank 1]   packed 5.242e-02 vs floor 5.172e-02 (order floor 2.022e-02), cosine 0.99976, unscaled 5.252e-02
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:14,282 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:14,283 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:17,161 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:17,161 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:20,034 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:20,035 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:20,745 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:20,745 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:21,461 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:21,461 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 0]   row-mean grpo: packed 4.439e-02 vs floor 3.588e-02 (order floor 9.857e-03), unscaled 3.352e-01
+[Rank 1]   row-mean grpo: packed 4.876e-02 vs floor 3.892e-02 (order floor 1.053e-02), unscaled 3.354e-01
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   recompute_matches_per_row: PASS
+[Rank 0]   loss_matches_per_row: PASS
+[Rank 0]   grads_inside_the_floor: PASS
+[Rank 0]   grads_point_the_same_way: PASS
+[Rank 0]   token_global_loss_ignores_the_rescale: PASS
+[Rank 0]   row_mean_grads_inside_the_floor: PASS
+[Rank 0]   negative_control_unscaled_row_mean_grads_are_off: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"recompute_matches_per_row": true, "loss_matches_per_row": true, "grads_inside_the_floor": true, "grads_point_the_same_way": true, "token_global_loss_ignores_the_rescale": true, "row_mean_grads_inside_the_floor": true, "negative_control_unscaled_row_mean_grads_are_off": true}, "metrics": {"recompute_mean_abs_diff": 0.00020238888100720942, "loss_per_row": -0.01802683249115944, "loss_order_floor": -0.018026829697191715, "loss_packed": -0.018026838079094887, "grad_floor": 0.04879436396085111, "grad_packed": 0.04825887094496228, "grad_order_floor": 0.01824305919707191, "grad_cosine": 0.9998130200817048, "grad_unscaled": 0.04837226412667459, "grad_unscaled_vs_packed": 0.015869957372871845, "grad_repeat_vs_packed": 0.016195280422220695, "bins": 3, "rows_per_bin": 6, "row_mean_grad_floor": 0.03588317872187946, "row_mean_grad_packed": 0.04438751572825398, "row_mean_grad_order_floor": 0.009857162805316847, "row_mean_grad_cosine": 0.9996611560031406, "row_mean_grad_unscaled": 0.3351812184341955, "row_mean_grad_unscaled_vs_packed": 0.33372810872592856, "row_mean_grad_repeat_vs_packed": 0.0}}
+GPU_GATE 6 exit 0
+GPU_GATE_BEGIN 7 timeout 900 torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py --moe
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:18:53] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1517:1517 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:18:53] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1518:1518 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:18:53] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1517:1517 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:18:53] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1517:1517 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:18:53] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1518:1518 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:18:53] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1518:1518 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:18:53 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:18:54 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:18:54 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=2
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,158 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:786] 2026-12-03 12:18:54,219 >> Configuration saved in /tmp/packed_microbatch_qwen3_moe_29500/config.json
+[INFO|configuration_utils.py:941] 2026-12-03 12:18:54,219 >> Configuration saved in /tmp/packed_microbatch_qwen3_moe_29500/generation_config.json
+
+Writing model shards:   0%|          | 0/5 [00:00<?, ?it/s][AWriting model shards: 100%|██████████| 5/5 [00:00<00:00, 482.02it/s]
+[INFO|modeling_utils.py:3646] 2026-12-03 12:18:54,243 >> The model is bigger than the maximum size per checkpoint (4MB) and is going to be split in 5 checkpoint shards. You can find where each parameters has been saved in the index located at /tmp/packed_microbatch_qwen3_moe_29500/model.safetensors.index.json.
+[INFO|tokenization_utils_base.py:2154] 2026-12-03 12:18:54,244 >> tokenizer config file saved in /tmp/packed_microbatch_qwen3_moe_29500/tokenizer_config.json
+12/03/2026 12:18:54 - INFO - halo.distributed.parallelism_config - ============================================================
+PARALLELISM: EP=2 (node)
+  World: 2 (1 nodes × 2 GPUs)
+  Data parallel: 2 distinct batches
+  Gradient sync: 2 ranks
+  EP groups: 1
+============================================================
+[INFO|configuration_utils.py:1035] 2026-12-03 12:18:54,377 >> loading configuration file /tmp/packed_microbatch_qwen3_moe_29500/config.json
+[INFO|configuration_utils.py:1035] 2026-12-03 12:18:54,377 >> loading configuration file /tmp/packed_microbatch_qwen3_moe_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:18:54,378 >> Model config Qwen3MoeConfig {
+  "architectures": [
+    "Qwen3MoeForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": null,
+  "decoder_sparse_step": 1,
+  "dtype": "bfloat16",
+  "eos_token_id": 1,
+  "head_dim": 64,
+  "hidden_act": "silu",
+  "hidden_size": 256,
+  "initializer_range": 0.02,
+  "intermediate_size": 256,
+  "max_position_embeddings": 512,
+  "mlp_only_layers": [],
+  "model_type": "qwen3_moe",
+  "moe_intermediate_size": 128,
+  "norm_topk_prob": false,
+  "num_attention_heads": 4,
+  "num_experts_per_tok": 2,
+  "num_hidden_layers": 8,
+  "num_key_value_heads": 2,
+  "num_local_experts": 8,
+  "output_router_logits": false,
+  "pad_token_id": 1,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 10000.0,
+    "rope_type": "default"
+  },
+  "router_aux_loss_coef": 0.0,
+  "sliding_window": null,
+  "tie_word_embeddings": false,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 512
+}
+
+[INFO|configuration_utils.py:1109] 2026-12-03 12:18:54,378 >> Model config Qwen3MoeConfig {
+  "architectures": [
+    "Qwen3MoeForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": null,
+  "decoder_sparse_step": 1,
+  "dtype": "bfloat16",
+  "eos_token_id": 1,
+  "head_dim": 64,
+  "hidden_act": "silu",
+  "hidden_size": 256,
+  "initializer_range": 0.02,
+  "intermediate_size": 256,
+  "max_position_embeddings": 512,
+  "mlp_only_layers": [],
+  "model_type": "qwen3_moe",
+  "moe_intermediate_size": 128,
+  "norm_topk_prob": false,
+  "num_attention_heads": 4,
+  "num_experts_per_tok": 2,
+  "num_hidden_layers": 8,
+  "num_key_value_heads": 2,
+  "num_local_experts": 8,
+  "output_router_logits": false,
+  "pad_token_id": 1,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 10000.0,
+    "rope_type": "default"
+  },
+  "router_aux_loss_coef": 0.0,
+  "sliding_window": null,
+  "tie_word_embeddings": false,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 512
+}
+
+12/03/2026 12:18:54 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
+[INFO|configuration_utils.py:1035] 2026-12-03 12:18:54,380 >> loading configuration file /tmp/packed_microbatch_qwen3_moe_29500/config.json
+[INFO|configuration_utils.py:1035] 2026-12-03 12:18:54,380 >> loading configuration file /tmp/packed_microbatch_qwen3_moe_29500/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:18:54,381 >> Model config Qwen3MoeConfig {
+  "architectures": [
+    "Qwen3MoeForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": null,
+  "decoder_sparse_step": 1,
+  "dtype": "bfloat16",
+  "eos_token_id": 1,
+  "head_dim": 64,
+  "hidden_act": "silu",
+  "hidden_size": 256,
+  "initializer_range": 0.02,
+  "intermediate_size": 256,
+  "max_position_embeddings": 512,
+  "mlp_only_layers": [],
+  "model_type": "qwen3_moe",
+  "moe_intermediate_size": 128,
+  "norm_topk_prob": false,
+  "num_attention_heads": 4,
+  "num_experts_per_tok": 2,
+  "num_hidden_layers": 8,
+  "num_key_value_heads": 2,
+  "num_local_experts": 8,
+  "output_router_logits": false,
+  "pad_token_id": 1,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 10000.0,
+    "rope_type": "default"
+  },
+  "router_aux_loss_coef": 0.0,
+  "sliding_window": null,
+  "tie_word_embeddings": false,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 512
+}
+
+[INFO|configuration_utils.py:1109] 2026-12-03 12:18:54,382 >> Model config Qwen3MoeConfig {
+  "architectures": [
+    "Qwen3MoeForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": null,
+  "decoder_sparse_step": 1,
+  "dtype": "bfloat16",
+  "eos_token_id": 1,
+  "head_dim": 64,
+  "hidden_act": "silu",
+  "hidden_size": 256,
+  "initializer_range": 0.02,
+  "intermediate_size": 256,
+  "max_position_embeddings": 512,
+  "mlp_only_layers": [],
+  "model_type": "qwen3_moe",
+  "moe_intermediate_size": 128,
+  "norm_topk_prob": false,
+  "num_attention_heads": 4,
+  "num_experts_per_tok": 2,
+  "num_hidden_layers": 8,
+  "num_key_value_heads": 2,
+  "num_local_experts": 8,
+  "output_router_logits": false,
+  "pad_token_id": 1,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 10000.0,
+    "rope_type": "default"
+  },
+  "router_aux_loss_coef": 0.0,
+  "sliding_window": null,
+  "tie_word_embeddings": false,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 512
+}
+
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config - EP Process Groups created (node-local):
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - Number of EP groups: 1
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - EP group ranks (rank 0): [0, 1]
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - Expert replica ranks (rank 0): [0]
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - Needs expert grad sync: False
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config - EP Config (node-local): ep_size=2, ep_group_size=2, world_size=2
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   NVLink domains=1, GPUs/domain=2
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   Gradient sync: 2 ranks
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config - EP and DP work orthogonally - experts can receive tokens from any batch
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 0] Using lazy safetensors loader from /tmp/packed_microbatch_qwen3_moe_29500
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 0] EP lazy loader: /tmp/packed_microbatch_qwen3_moe_29500
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config - EP Config finalized: ep_size=2 distribution, ep_group_size=2, 8 experts
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - Global rank 0, EP rank 0: 4 experts (indices 0-3)
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config - Expert and Data Parallelism work orthogonally:
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - 2 ranks total, 1 EP groups
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - Each EP group has 2 ranks, 2-way expert distribution
+12/03/2026 12:18:54 - INFO - halo.distributed.expert_parallel.config -   - All 2 ranks participate in gradient sync (DP)
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 1] EP lazy loader: /tmp/packed_microbatch_qwen3_moe_29500
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.lazy_plan - [Rank 0] 267 keys, 5 shards, format=PER_EXPERT
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.lazy_plan - [Rank 0] Instantiating model on meta device...
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.lazy_plan - [Rank 1] 267 keys, 5 shards, format=PER_EXPERT
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.lazy_plan - [Rank 1] Instantiating model on meta device...
+[INFO|modeling_utils.py:761] 2026-12-03 12:18:54,522 >> loading weights file /tmp/packed_microbatch_qwen3_moe_29500/model.safetensors.index.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,524 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/91 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 91/91 [00:00<00:00, 2485.54it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:18:54,600 >> loading configuration file /tmp/packed_microbatch_qwen3_moe_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,600 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,601 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:18:54 - INFO - halo.model_loading.lazy_safetensors.meta_shell - Materialized 2/2 non-persistent buffer(s) the meta dispatch stranded, from a config-only twin of Qwen3MoeForCausalLM
+[INFO|modeling_utils.py:761] 2026-12-03 12:18:54,625 >> loading weights file /tmp/packed_microbatch_qwen3_moe_29500/model.safetensors.index.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,628 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 0] Fused 16 expert parameters from individual keys
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 0] Loading: 0 expert-sharded, 75 replicated, 0 ignored, 16 fused
+12/03/2026 12:18:54 - INFO - halo.model_loading.lazy_safetensors.materialization - Loaded 75 parameters (0 expert-sharded) to device=cuda:0
+
+Loading weights:   0%|          | 0/91 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 91/91 [00:00<00:00, 2700.11it/s]
+[INFO|configuration_utils.py:1108] 2026-12-03 12:18:54,704 >> loading configuration file /tmp/packed_microbatch_qwen3_moe_29500/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,704 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:54,705 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:18:54 - INFO - halo.model_loading.lazy_safetensors.meta_shell - Materialized 2/2 non-persistent buffer(s) the meta dispatch stranded, from a config-only twin of Qwen3MoeForCausalLM
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 1] Fused 16 expert parameters from individual keys
+12/03/2026 12:18:54 - INFO - halo.model_loading.parallel.ep - [Rank 1] Loading: 0 expert-sharded, 75 replicated, 0 ignored, 16 fused
+12/03/2026 12:18:54 - INFO - halo.model_loading.lazy_safetensors.materialization - Loaded 75 parameters (0 expert-sharded) to device=cuda:1
+12/03/2026 12:18:55 - INFO - halo.model_loading.parallel.ep - [Rank 1] Applying EP patching...
+12/03/2026 12:18:55 - INFO - halo.model_loading.parallel.ep - [Rank 0] Applying EP patching...
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=2)
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patching model for EP with DeepEP (ep_size=2)
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.0.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.1.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.2.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.3.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.4.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.5.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched 8 MoE layers for EP with DeepEP
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.6.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched model.layers.7.mlp (Qwen3MoeSparseMoeBlock) -> EPQwen3MoELayer
+12/03/2026 12:18:55 - INFO - halo.model_loading.buffer_repair - Fixed 1 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.moe_layer.layer - EPQwen3MoELayer: 4/8 experts per EP rank, wire_width=256, top_k=2, grouped_mm=True, glu_combine=silu, fp32_router=False, fp32_experts=False
+12/03/2026 12:18:55 - INFO - halo.distributed.expert_parallel.parallelize - Patched 8 MoE layers for EP with DeepEP
+12/03/2026 12:18:55 - INFO - halo.model_loading.parallel.ep - [Rank 1] EP lazy loading complete
+12/03/2026 12:18:55 - INFO - halo.model_loading.buffer_repair - Fixed 1 rotary embedding inv_freq buffer(s) to float32
+12/03/2026 12:18:55 - INFO - halo.model_loading.parallel.ep - [Rank 0] EP lazy loading complete
+12/03/2026 12:18:55 - INFO - halo.runtime.load_coordination - [EP] model load timing: method=lazy_safetensors global_load_duration_sec=0.807 (world_size=2 wall span min_start→max_end across ranks)
+12/03/2026 12:18:55 - INFO - halo.model_loading.parallel.loader - Model loaded with EP (ep_size=2, node-local)
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -   Applying FSDP2 for data parallelism (SHARD_GRAD_OP, 1D full-shard):
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -     - DP group size: 2
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -     - Mixed precision: torch.bfloat16
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -     - reshard_after_forward: False
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -     - Decoder layers per shard group: 2
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -     - Ignored params: 32 (EP-module params and frozen dtype exclusions)
+12/03/2026 12:18:55 - INFO - halo.distributed.fsdp -   ✓ FSDP2 (SHARD_GRAD_OP) applied for data parallelism (6 shard groups)
+[Rank 0]   qwen3_moe: 3 bins of up to 6 rows, 8 EP layers
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:55,488 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:18:55,488 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:18:56 - INFO - halo.distributed.expert_parallel.deepep.backends - DeepEP ElasticBuffer backend: NVLink intranode (Gin disabled) (EP_DISABLE_GIN=1)
+12/03/2026 12:18:57 - INFO - halo.distributed.expert_parallel.deepep.backends - DeepEP ElasticBuffer (intra-node (NVLink), shared by every MoE layer): ep_size=2, hidden=256, num_max_tokens_per_rank=768, num_sms=22
+12/03/2026 12:18:57 - INFO - halo.distributed.expert_parallel.deepep.backends - DeepEP ElasticBuffer (intra-node (NVLink), shared by every MoE layer): ep_size=2, hidden=256, num_max_tokens_per_rank=768, num_sms=22
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:05,509 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:05,510 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+12/03/2026 12:19:05 - INFO - halo.distributed.expert_parallel.deepep.backends - DeepEP arena grew 768 -> 2304 tokens/rank; the previous arena is retired rather than freed (handles from in-flight microbatches may still name it) and is released once this optimizer step's backwards are done.
+12/03/2026 12:19:05 - INFO - halo.distributed.expert_parallel.deepep.backends - DeepEP ElasticBuffer (intra-node (NVLink), shared by every MoE layer): ep_size=2, hidden=256, num_max_tokens_per_rank=2304, num_sms=22
+12/03/2026 12:19:05 - INFO - halo.distributed.expert_parallel.deepep.backends - DeepEP ElasticBuffer (intra-node (NVLink), shared by every MoE layer): ep_size=2, hidden=256, num_max_tokens_per_rank=2304, num_sms=22
+[Rank 0]   PASS: r2_capture_follows_each_row
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:12,661 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:12,662 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[Rank 0]   PASS: r3_replay_is_consumed_whole
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:17,780 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:17,780 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:18,682 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:18,686 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:19,847 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:19,851 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:20,135 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:20,138 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:20,390 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:20,392 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[Rank 1]   packed 5.545e-03 vs floor 5.591e-03 (order floor 5.591e-03), cosine 0.99998, unscaled 5.579e-03
+[Rank 0]   packed 5.502e-03 vs floor 5.583e-03 (order floor 5.583e-03), cosine 0.99998, unscaled 5.535e-03
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:20,681 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:20,683 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:21,567 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:21,571 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:22,465 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:22,469 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:22,702 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:22,704 >> Generate config GenerationConfig {
+  "eos_token_id": 1,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "pad_token_id": 1,
+  "use_cache": true
+}
+
+[Rank 1]   row-mean grpo: packed 5.442e-03 vs floor 5.516e-03 (order floor 5.516e-03), unscaled 3.334e-01
+[Rank 0]   row-mean grpo: packed 5.409e-03 vs floor 5.447e-03 (order floor 5.447e-03), unscaled 3.334e-01
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   r2_capture_follows_each_row: PASS
+[Rank 0]   r3_replay_is_consumed_whole: PASS
+[Rank 0]   loss_matches_per_row: PASS
+[Rank 0]   grads_inside_the_floor: PASS
+[Rank 0]   grads_point_the_same_way: PASS
+[Rank 0]   token_global_loss_ignores_the_rescale: PASS
+[Rank 0]   row_mean_grads_inside_the_floor: PASS
+[Rank 0]   negative_control_unscaled_row_mean_grads_are_off: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"r2_capture_follows_each_row": true, "r3_replay_is_consumed_whole": true, "loss_matches_per_row": true, "grads_inside_the_floor": true, "grads_point_the_same_way": true, "token_global_loss_ignores_the_rescale": true, "row_mean_grads_inside_the_floor": true, "negative_control_unscaled_row_mean_grads_are_off": true}, "metrics": {"r2_flip_rate": 0.0, "r2_widest_flip_margin": 0.0, "r2_near_tie_share": 0.2303086519241333, "r2_negative_control": "14291 wide-margin selections differ (widest flipped margin 1.19e-01 > 5.0e-03)", "loss_per_row": -0.16775930393487215, "loss_order_floor": -0.16775930183939636, "loss_packed": -0.16775929927825928, "grad_floor": 0.005583464877620107, "grad_packed": 0.005501993069798224, "grad_order_floor": 0.005583464877620107, "grad_cosine": 0.9999848639313069, "grad_unscaled": 0.00553542315814418, "grad_unscaled_vs_packed": 0.001347911662656786, "grad_repeat_vs_packed": 0.0017162371982662875, "bins": 3, "rows_per_bin": 6, "row_mean_grad_floor": 0.0054465045346506705, "row_mean_grad_packed": 0.005409302678742266, "row_mean_grad_order_floor": 0.0054465045346506705, "row_mean_grad_cosine": 0.9999853696154805, "row_mean_grad_unscaled": 0.3333680772589111, "row_mean_grad_unscaled_vs_packed": 0.33335164380446974, "row_mean_grad_repeat_vs_packed": 0.0}}
+GPU_GATE 7 exit 0
+GPU_GATE_BEGIN 8 timeout 900 torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_online_packed_microbatches.py
+NCCL version 2.31.2+cuda13.3
+
+[2026-12-03 12:19:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1929:1929 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:19:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1929:1929 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:19:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1929:1929 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:19:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1930:1930 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+
+[2026-12-03 12:19:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1930:1930 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
+
+[2026-12-03 12:19:50] j-4yk-6b115cd6ee94d665b6fea936-fircs4ru-9b0a4-bftsw:1930:1930 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):52 NCCL WARN NET/OFI GIN only supports RDMA transport protocol.
+12/03/2026 12:19:50 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
+12/03/2026 12:19:50 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
+12/03/2026 12:19:50 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=2
+[INFO|configuration_utils.py:1037] 2026-12-03 12:19:50,764 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:19:50,766 >> Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "pad_token_id": null,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 1000000,
+    "rope_type": "default"
+  },
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+[INFO|modeling_utils.py:764] 2026-12-03 12:19:50,766 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:50,769 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1037] 2026-12-03 12:19:50,775 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/config.json
+[INFO|configuration_utils.py:1109] 2026-12-03 12:19:50,776 >> Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "pad_token_id": null,
+  "rms_norm_eps": 1e-06,
+  "rope_parameters": {
+    "rope_theta": 1000000,
+    "rope_type": "default"
+  },
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "5.24.1",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+[INFO|modeling_utils.py:764] 2026-12-03 12:19:50,777 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/model.safetensors
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:50,779 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s][A
+Loading weights:   0%|          | 0/311 [00:00<?, ?it/s][ALoading weights: 100%|██████████| 311/311 [00:00<00:00, 9661.15it/s]
+Loading weights: 100%|██████████| 311/311 [00:00<00:00, 9434.33it/s]
+[INFO|configuration_utils.py:1110] 2026-12-03 12:19:51,079 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:51,080 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "do_sample": true,
+  "eos_token_id": [
+    151645,
+    151643
+  ],
+  "pad_token_id": 151643,
+  "temperature": 0.6,
+  "top_k": 20,
+  "top_p": 0.95
+}
+
+[INFO|configuration_utils.py:1110] 2026-12-03 12:19:51,080 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B/snapshots/c1899de289a04d12100db370d81485cdf75e47ca/generation_config.json
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:51,081 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "do_sample": true,
+  "eos_token_id": [
+    151645,
+    151643
+  ],
+  "pad_token_id": 151643,
+  "temperature": 0.6,
+  "top_k": 20,
+  "top_p": 0.95
+}
+
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -   Applying FSDP2 for data parallelism (FULL_SHARD, 1D full-shard):
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - DP group size: 2
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - Mixed precision: torch.float32
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - reshard_after_forward: True
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - Decoder layers per shard group: 1
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -   ✓ FSDP2 (FULL_SHARD) applied for data parallelism (30 shard groups)
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -   Applying FSDP2 for data parallelism (FULL_SHARD, 1D full-shard):
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - DP group size: 2
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - Mixed precision: torch.bfloat16
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - reshard_after_forward: True
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -     - Decoder layers per shard group: 1
+12/03/2026 12:19:51 - INFO - halo.distributed.fsdp -   ✓ FSDP2 (FULL_SHARD) applied for data parallelism (30 shard groups)
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:51,661 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:51,662 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:54,332 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:54,332 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 1]   old pass: mean |packed - per-row| 2.236e-04 over 3 bins
+[Rank 0]   old pass: mean |packed - per-row| 2.024e-04 over 3 bins
+[Rank 0]   PASS: old_pass_matches_per_row
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:54,658 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:54,659 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:59,072 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:19:59,073 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:20:02,729 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:20:02,729 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:20:03,737 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:20:03,737 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:20:04,645 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[INFO|configuration_utils.py:1154] 2026-12-03 12:20:04,647 >> Generate config GenerationConfig {
+  "bos_token_id": 151643,
+  "eos_token_id": 151645,
+  "output_attentions": false,
+  "output_hidden_states": false,
+  "use_cache": true
+}
+
+[Rank 1]   packed 4.832e-02 vs floor 3.865e-02 (order floor 1.057e-02), cosine 0.99963, unscaled 3.356e-01
+[Rank 0]   packed 4.381e-02 vs floor 3.518e-02 (order floor 9.534e-03), cosine 0.99968, unscaled 3.349e-01
+[Rank 0] 
+--- metrics ---
+  tokens/s/GPU      : None
+  cluster tokens/s  : None
+  peak mem (GiB)    : None
+  avg step time (s) : None
+[Rank 0] 
+--- checks ---
+[Rank 0]   old_pass_matches_per_row: PASS
+[Rank 0]   loss_matches_per_row: PASS
+[Rank 0]   grads_inside_the_floor: PASS
+[Rank 0]   grads_point_the_same_way: PASS
+[Rank 0]   negative_control_unscaled_grads_are_off: PASS
+[Rank 0] 
+RESULT: PASS
+__HALO_TEST_RESULT__ {"status": "pass", "checks": {"old_pass_matches_per_row": true, "loss_matches_per_row": true, "grads_inside_the_floor": true, "grads_point_the_same_way": true, "negative_control_unscaled_grads_are_off": true}, "metrics": {"old_pass_mean_abs_diff": 0.00020238888100720942, "loss_per_row": -0.1535113099962473, "loss_order_floor": -0.153511306270957, "loss_packed": -0.1535112988203764, "grad_floor": 0.035177344977756354, "grad_packed": 0.043808629685762365, "grad_order_floor": 0.009534312695361341, "grad_cosine": 0.9996769515835353, "grad_unscaled": 0.3348766137586135, "grad_unscaled_vs_packed": 0.3327876756258318, "grad_repeat_vs_packed": 0.0}}
+GPU_GATE 8 exit 0
+Hint: If the job is still running, use `hf jobs logs -f 6b115cd6ee94d665b6fea936` to stream new logs until it completes.
