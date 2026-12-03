@@ -49,10 +49,11 @@ Updated 2026-12-03. Line references are to Halo's `competition` branch at `2e91d
 
 - **Coding, `codeforces` environment** (decided Dec 3). Tree packing gains from long shared conversations, and coding
   episodes run many turns: write, run, read the verdict, fix.
-- **Data:** `4yk/code-contests-codeforces-verifiable-rl`, built by Halo's
+- **Data:** `4yk/code-contests-codeforces-verifiable-rl` (public, revision
+  `875a02f28f6715d9c27f372b3aacd1d020655897`), built by Halo's
   `scripts/environments/preparation/prepare_code_dataset.py` at `db5cca3` from `open-r1/codeforces` config `verifiable`
-  (CC-BY-4.0, revision `fbe3f6e903ee854eec2e69e9d96d0306cde59baf`). Config `r800-1400` for Qwen3-4B development,
-  `r1500-2600` (the pool Halo's docs build) for Gemma.
+  (CC-BY-4.0, revision `fbe3f6e903ee854eec2e69e9d96d0306cde59baf`). Config `r800-1400` (2,214 train problems) for
+  Qwen3-4B development, `r1500-2600` (3,539 train problems, the pool Halo's docs build) for Gemma.
 - **Fallback: `react_math`** on `open-r1/DAPO-Math-17k-Processed:en` (revision
   `31dd309567e3da778038cc87d868b6097a3ccf68`), in-process tools only. On Qwen3-4B its episodes ran 1 to 2 turns, which
   leaves little prefix to share.
@@ -119,9 +120,9 @@ update in the same update time, with log-probs equal to one forward per call to 
 | # | Work | Status |
 |---|---|---|
 | 0 | `base_commit` holds the kit; the competition GitHub App is installed | Done |
-| A1 | Workload readiness: pinned model and dataset revisions, fetched anonymously; the same config on both sides | Math done; coding dataset building |
+| A1 | Workload readiness: pinned model and dataset revisions, fetched anonymously; the same config on both sides | Done for math and coding |
 | A2 | Harness outside the kit: base and head in counterbalanced order, fresh server per launch, offline after one fetch, imported file and commit logged per launch, each launch scored by the base's `rl_metrics.py` and judged by the base's `judge_rl_point` | Done on HF Jobs (`scripts/benchmarks/async_rl/`); replay-fixture capture and per-round timestamps not built |
-| A2b | A/A on the coding workload, Qwen3-4B, learning rate 2e-7 | Next |
+| A2b | A/A on the coding workload, Qwen3-4B, learning rate 2e-7 | One-launch smoke test running |
 | A3 | Gate 0: Gemma A/A from an empty cache on a Docker host, 2+2 launches inside 30 minutes, at L1 and L2. Record the noise margin, turns per episode and the reusable-prefix share. Capture a Gemma replay fixture | Not started |
 | A4 | Gate 1: is the trainer on the critical path, and which part; how many tokens are reusable. The projected gain must exceed the A/A margin | Not started |
 
