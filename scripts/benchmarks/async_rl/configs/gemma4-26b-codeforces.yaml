@@ -1,6 +1,6 @@
 # coding benchmark, gemma 4 26b-a4b full fine-tune: model, parallelism, environment and loss keys from
 # examples/grpo/environmental/gemma4/vllm/gemma4-26b-a4b-code-contests-full-ep1.yaml. changed from the recipe: the
-# dataset, no audit judge, capped turns and episodes, a short grade, fewer episodes a step, no eval, tensorboard.
+# dataset, no audit judge, capped turns and episodes, a short grade, no eval, tensorboard.
 # the launcher appends rollout_server_configs, one entry per server it started.
 
 model_name_or_path: google/gemma-4-26B-A4B-it
@@ -41,8 +41,8 @@ environment_kwargs:
 rewards:
   - source: environment
 
-# 8 actors a rank: the job sees every core of its host and ray sizes its pools by that
-rollout_actor_budget: 32
+# one actor per episode of a rank's round (the recipe's 128 gives 32 a rank on a larger host)
+rollout_actor_budget: 96
 max_concurrent_rollouts: 50
 
 rollout_connection_timeout: 180.0
@@ -87,11 +87,11 @@ balance_token_mass: true
 top_entropy_quantile: 1.0
 mask_truncated_completions: false
 
-# 4 ranks x 8 = 32 episodes a step, one group a rank (the recipe trains 96)
+# the recipe's 4 ranks x 24 = 96 episodes a step, three groups a rank
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 8
-max_steps: 5
+gradient_accumulation_steps: 24
+max_steps: 4
 # the recipe's rate: the policy must not drift inside a measured window
 learning_rate: 2.0e-07
 lr_scheduler_type: constant
