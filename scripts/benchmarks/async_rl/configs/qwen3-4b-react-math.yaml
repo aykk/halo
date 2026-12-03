@@ -1,0 +1,63 @@
+# a/a noise benchmark: environmental grpo on qwen3-4b, one rollout server, prefetch on, capped episodes.
+# loss keys follow the gemma4 code-contests recipe; the environment is react_math (in-process tools only).
+
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+model_revision: cdbee75f17c01a7cc42f958dc650907174af0554
+attn_implementation: flash_attention_2
+
+environment_type: react_math
+max_turns: 6
+rewards:
+  - source: environment
+
+# 8 actors a rank; the in-flight cap stays one round (24), since an unset cap is max(rows, actors)
+rollout_actor_budget: 16
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+# launch 3 of the first baseline lost half its window to one 81,920-token episode: cap the turn and the episode
+rollout_max_tokens: 2048
+rollout_max_episode_tokens: 4096
+# halo's own overlap is part of the base
+enable_prefetch: true
+
+dataset:
+- open-r1/DAPO-Math-17k-Processed:en
+test_size: 0.01
+answer_field: solution
+max_prompt_length: null
+
+num_generations: 8
+use_chunked_grpo_logprobs: true
+loss_type: dapo
+beta: 0.0
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+drop_degenerate_groups: true
+balance_token_mass: true
+
+# 2 ranks x 24 = 48 episodes a step, 3 groups per rank as in the gemma recipe
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 24
+max_steps: 10
+learning_rate: 5.0e-06
+lr_scheduler_type: constant
+warmup_steps: 0
+seed: 42
+data_seed: 42
+
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+use_peft: false
+
+output_dir: /tmp/out
+eval_strategy: "no"
+eval_on_start: false
+save_strategy: "no"
+
+logging_steps: 1
+logging_first_step: true
+report_to: [tensorboard]
+log_phase_times: true

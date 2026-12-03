@@ -1,0 +1,74 @@
+# coding benchmark, qwen3-4b development copy: environmental grpo on codeforces problems, one rollout server,
+# prefetch on, capped episodes. loss keys follow the gemma4 code-contests recipe.
+
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+model_revision: cdbee75f17c01a7cc42f958dc650907174af0554
+attn_implementation: flash_attention_2
+
+environment_type: codeforces
+# 1 submission + 3 scratchpad runs + one spare turn
+max_turns: 5
+environment_kwargs:
+  language: python
+  max_submissions: 1
+  max_test_calls: 3
+  # grading is cpu time inside the round: keep it short so generation, not the sandbox, sets the round
+  timeout_per_test: 2
+  max_grading_seconds: 30
+  stop_on_first_failure: true
+  max_observation_chars: 2000
+rewards:
+  - source: environment
+
+# 8 actors a rank; the in-flight cap stays one round, since an unset cap is max(rows, actors)
+rollout_actor_budget: 16
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+rollout_stop_tokens: ["<|im_start|>"]
+# one runaway episode took half of a launch's window in the first baseline: cap the turn and the episode
+rollout_max_tokens: 1024
+rollout_max_episode_tokens: 4096
+max_train_row_tokens: 16000
+# halo's own overlap is part of the base
+enable_prefetch: true
+
+dataset:
+- 4yk/code-contests-codeforces-verifiable-rl:r800-1400
+max_prompt_length: null
+
+num_generations: 8
+use_chunked_grpo_logprobs: true
+loss_type: dapo
+beta: 0.0
+num_iterations: 1
+epsilon: 0.2
+scale_rewards: batch
+drop_degenerate_groups: true
+balance_token_mass: true
+
+# 2 ranks x 16 = 32 episodes a step, 2 groups per rank
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+max_steps: 6
+# the recipe's rate: the policy must not drift inside a measured window (5e-6 made identical launches diverge)
+learning_rate: 2.0e-07
+lr_scheduler_type: constant
+warmup_steps: 0
+seed: 42
+data_seed: 42
+
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+
+use_peft: false
+
+output_dir: /tmp/out
+eval_strategy: "no"
+eval_on_start: false
+save_strategy: "no"
+
+logging_steps: 1
+logging_first_step: true
+report_to: [tensorboard]
+log_phase_times: true
