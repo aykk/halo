@@ -123,6 +123,12 @@ def weight_sync_gather_ahead() -> int:
     return env_non_negative_int("HALO_WEIGHT_SYNC_GATHER_AHEAD", 1)
 
 
+def default_packed_microbatch_tokens() -> int | None:
+    """``packed_microbatch_tokens`` of an on-policy GRPO config that declares none, so one config runs per row and
+    packed; ``0`` or unset leaves it per row."""
+    return env_non_negative_int("HALO_PACKED_MICROBATCH_TOKENS", 0) or None
+
+
 def watchdog_bounded_seconds() -> float:
     """Longest a rank may block in one rollout call, since every peer waits at the next collective."""
     return nccl_timeout().total_seconds() * WATCHDOG_WARN_FRACTION

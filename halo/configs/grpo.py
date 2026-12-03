@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, fields, make_dataclass
 from typing import ClassVar, Literal, get_args
 
 from halo.config_validation import ValidatedConfig, differs_from_default, present, require_finite, require_int
+from halo.env import default_packed_microbatch_tokens
 from halo.models.fp8_rollout import RolloutWeightPrecision
 
 _RLRRMode = Literal["hrr", "prr"]
@@ -375,10 +376,15 @@ class PackedMicrobatchArguments(ValidatedConfig):
             "the per-row one. Null keeps one backbone call per row. Needs use_chunked_grpo_logprobs, "
             "per_device_train_batch_size 1, a backend that reads documents off position_ids and a family whose rows "
             "isolate; refused at "
-            "construction otherwise. See "
+            "construction otherwise. Null takes HALO_PACKED_MICROBATCH_TOKENS where that is set. See "
             "agent-docs/training-methods/async-grpo/performance.md#packed-micro-batches."
         },
     )
+
+    def __post_init__(self) -> None:
+        if self.packed_microbatch_tokens is None:
+            self.packed_microbatch_tokens = default_packed_microbatch_tokens()
+        super().__post_init__()
 
     def _validate_fields(self) -> None:
         super()._validate_fields()

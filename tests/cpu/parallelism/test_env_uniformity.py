@@ -99,6 +99,15 @@ def test_ranks_holding_different_parity_probe_modes_are_refused(monkeypatch):
     assert divergent_settings(per_rank) == {"HALO_WEIGHT_SYNC_PARITY_PROBE": ["off", "warn"]}
 
 
+def test_ranks_holding_different_packed_budgets_are_refused(monkeypatch):
+    """A rank that packs runs the world's bin count while a peer that does not runs one call per row."""
+    per_rank = []
+    for budget in ("0", "4096"):
+        monkeypatch.setenv("HALO_PACKED_MICROBATCH_TOKENS", budget)
+        per_rank.append(rank_uniform_env.rank_uniform_settings())
+    assert divergent_settings(per_rank) == {"HALO_PACKED_MICROBATCH_TOKENS": ["4096", "None"]}
+
+
 def _count_joins(monkeypatch) -> list:
     calls: list = []
     monkeypatch.setattr(rank_uniform_env, "_env_uniformity_verified", False)
