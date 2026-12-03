@@ -83,6 +83,19 @@ def run(ctx) -> dict:
     def per_row_means(diff: torch.Tensor) -> list[float]:
         return [round((diff[row] * real[row]).sum().item() / int(real[row].sum()), 6) for row in range(len(lengths))]
 
+    def per_token(diff: torch.Tensor) -> dict:
+        """a routing flip moves every later token of its row and no token before it, so the median token tells a
+        forward that differs everywhere from one that differs after a few flips."""
+        tokens = diff[real].float().cpu()
+        quantiles = torch.quantile(tokens, torch.tensor([0.5, 0.9, 0.99])).tolist()
+        return {
+            "median": quantiles[0],
+            "p90": quantiles[1],
+            "p99": quantiles[2],
+            "share_over_1e-3": (tokens > 1e-3).float().mean().item(),
+            "share_over_1e-1": (tokens > 1e-1).float().mean().item(),
+        }
+
     def host(packed: bool):
         built = packed_host(model, slots=len(lengths), accelerator=world_accelerator())
         built._packs_microbatches = packed
@@ -99,6 +112,7 @@ def run(ctx) -> dict:
             "mean_abs_diff": other[real].mean().item(),
             "max_abs_diff": other[real].max().item(),
             "mean_abs_diff_per_row": per_row_means(other),
+            "per_token": per_token(other),
         }
         log(f"  per-row against the saved per-row scores: {metrics['per_row_vs_saved']}")
 
@@ -140,6 +154,7 @@ def run(ctx) -> dict:
             "mean_abs_diff": diff.mean().item(),
             "max_abs_diff": diff.max().item(),
             "mean_abs_diff_per_row": per_row_means(row_diff),
+            "per_token": per_token(row_diff),
             "neighbour_drift": moved[1:].max().item(),
             "victim_drift": moved[0].max().item(),
             "kernel_calls": {**dict(calls), **counted},
