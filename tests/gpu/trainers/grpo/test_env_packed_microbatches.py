@@ -22,10 +22,19 @@ shuffle: no fp32 copy of an EP model):
 6. the packed recompute replays each row its own engine routing, and the window's gradient forwards consume each armed
    mask whole.
 
-    torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py [--moe]
+``--gemma`` runs a tiny Gemma 4 text tower under FSDP2 on ``sdpa_flex_sliding``, the mask-built backend its family
+packs on, against its own fp32 per-row window:
+
+7. the packed bins reach FlexAttention on the sliding layers and matmul attention on the wide-head global ones, and
+   nothing compiles after the construction warm-up;
+8. changing one row's tokens moves that row's packed scores and no other row's.
+
+    torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py [--moe | --gemma]
 """
 
 import argparse
+import types
+from unittest.mock import patch
 
 import torch
 from transformers import AutoModelForCausalLM
@@ -34,9 +43,13 @@ from halo.distributed.expert_parallel.moe_layer.layer import named_ep_layers
 from halo.distributed.fsdp import apply_fsdp2_for_dp
 from halo.distributed.parallelism_config import ParallelismConfig
 from halo.model_loading.parallel.loader import load_distributed_model
+from halo.models.attention import sdpa_flex_sliding
+from halo.models.attention.selection import effective_attn_implementation
 from halo.trainers.grpo.environmental.routing_replay import build_routing_replay_injector
 from halo.trainers.grpo.environmental.step_batch import ROUTING_ROWS_KEY
 from halo.trainers.grpo.rounds.microbatch_plan import agree_microbatch_geometry
+from halo.trainers.grpo.rounds.packed_rules import reject_unpackable_model, uses_mask_isolated_rows
+from tests.common.attention_kernels import kernel_calls
 from tests.common.harness import gpu_test_main, record_check
 from tests.common.length_deal import (
     PACKED_DENSE_BUDGET,
@@ -72,9 +85,14 @@ ROW_MEAN_LOSS = "grpo"
 LOGP_MEAN_ABS_MAX = 1e-2
 MOE_FAMILY, MOE_WORDS, MOE_SEED = "qwen3_moe", 500, 0
 MOE_ROW_TOKENS, MOE_BUDGET = PACKED_MOE_ROW_TOKENS, PACKED_MOE_BUDGET
+# Sliding heads FlexAttention takes and global heads past flash's width, as the release's 256 and 512.
+GEMMA_FAMILY, GEMMA_HEADS = "gemma4_text", {"head_dim": 64, "global_head_dim": 512}
+ISOLATED_LOGP_MAX = 1e-6
 
 _PARSER = argparse.ArgumentParser(description=__doc__)
-_PARSER.add_argument("--moe", action="store_true", help="the EP-2 MoE arm under routing replay")
+_ARM = _PARSER.add_mutually_exclusive_group()
+_ARM.add_argument("--moe", action="store_true", help="the EP-2 MoE arm under routing replay")
+_ARM.add_argument("--gemma", action="store_true", help="the Gemma 4 arm on its mask-built backend")
 ARGS = _PARSER.parse_args()
 
 
@@ -269,8 +287,107 @@ def run_moe(ctx) -> dict:
     return {"checks": checks, "metrics": metrics}
 
 
-@gpu_test_main(exact_world_size=2, prefix="env_packed_microbatches_moe" if ARGS.moe else "env_packed_microbatches")
+def _load_gemma_policy(ctx):
+    tokenizer = word_level_tokenizer([f"w{i}" for i in range(MOE_WORDS)])
+    checkpoint = shared_tiny_family_checkpoint(
+        ctx, TINY_MOE_FAMILIES[GEMMA_FAMILY], "packed_microbatch_gemma4", tokenizer, MOE_SEED, overrides=GEMMA_HEADS
+    )
+    model, _ = load_distributed_model(
+        checkpoint, ParallelismConfig(), torch.bfloat16, trust_remote_code=False, attn_implementation="sdpa"
+    )
+    return model, len(tokenizer)
+
+
+def run_gemma(ctx) -> dict:
+    model, vocab = _load_gemma_policy(ctx)
+    attn = effective_attn_implementation(model.config)
+    assert uses_mask_isolated_rows(model.config, attn), f"the load resolved {attn!r}, which the family does not pack on"
+    reject_unpackable_model(model, attn)
+    reference_model = build_fp32_reference(model, world_size=ctx.world_size)
+    apply_fsdp2_for_dp(
+        model, ctx.world_size, compute_dtype=torch.bfloat16, fp32_reduce=True, reshard_after_forward=True
+    )
+    model.train()
+    batch = reversed_order_round(ctx, MOE_ROW_TOKENS, vocab)
+    ids, mask, keep = stacked(batch)
+    checks, metrics = {}, {}
+    plan = _plan(batch, MOE_BUDGET)
+    order = torch.tensor(plan.order, device=ctx.device)
+
+    def host():
+        built = packed_host(model, slots=SLOTS, accelerator=world_accelerator())
+        built.use_liger_kernel = False
+        return built
+
+    def packed_scores(input_ids: torch.Tensor) -> torch.Tensor:
+        with torch.no_grad():
+            return host()._scored_rows(model, input_ids[order], mask[order], keep, order, plan)
+
+    warmed = host()
+    warmed.async_config = types.SimpleNamespace(packed_microbatch_tokens=MOE_BUDGET)
+    # FSDP2's own hooks finish each backward here, as in every window below.
+    warmed._finish_fsdp2_backward = lambda _model: None
+    warmed._warm_packed_row_kernels(full_bin=True)
+    compiled = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+
+    def recompute_matches_per_row_on_the_family_kernels():
+        per_row_host = host()
+        per_row_host._packs_microbatches = False
+        matmul_calls = []
+        matmul = sdpa_flex_sliding._matmul_global_attention
+        with torch.no_grad():
+            per_row = per_row_host._scored_rows(model, ids, mask, keep, None)
+        with (
+            kernel_calls() as calls,
+            patch.object(
+                sdpa_flex_sliding,
+                "_matmul_global_attention",
+                lambda *args, **kwargs: matmul_calls.append(1) or matmul(*args, **kwargs),
+            ),
+        ):
+            packed = packed_scores(ids)
+        real = mask[:, -keep:].bool()
+        diff = (packed - per_row).abs()[real].mean().item()
+        metrics.update(recompute_mean_abs_diff=diff, flex_calls=calls[attn], matmul_calls=len(matmul_calls))
+        log_all(f"  recompute: mean |packed - per-row| {diff:.3e}, kernels {dict(calls)}, matmul {len(matmul_calls)}")
+        assert diff <= LOGP_MEAN_ABS_MAX, f"packed recompute strays {diff:.3e} nats from the per-row one"
+        assert calls[attn] > 0, "premise: no packed bin reached FlexAttention"
+        assert matmul_calls, "premise: no packed bin reached matmul attention on a global layer"
+
+    def changing_one_row_moves_no_other():
+        victim = 0
+        changed = ids.clone()
+        start = int(mask[victim].nonzero()[0])
+        changed[victim, start:] = (changed[victim, start:] + 7) % vocab
+        moved = (packed_scores(changed) - packed_scores(ids)).abs() * mask[:, -keep:]
+        others = torch.arange(ROWS, device=ctx.device) != victim
+        metrics.update(neighbour_drift=moved[others].max().item(), victim_drift=moved[victim].max().item())
+        log_all(
+            f"  one row changed: its scores moved {metrics['victim_drift']:.3e}, the others' at most "
+            f"{metrics['neighbour_drift']:.3e}"
+        )
+        assert metrics["neighbour_drift"] <= ISOLATED_LOGP_MAX, "a neighbour's tokens reached another row's scores"
+        assert metrics["victim_drift"] > 1e-3, "the edit must reach the row it changed"
+
+    def nothing_compiles_after_the_warm_up():
+        graphs = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+        metrics.update(graphs_at_warm_up=compiled, graphs_after=graphs)
+        assert graphs == compiled, f"{graphs} compiled graphs after the warm-up's {compiled}"
+
+    record_check(checks, "recompute_matches_per_row", recompute_matches_per_row_on_the_family_kernels)
+    record_check(checks, "changing_one_row_moves_no_other", changing_one_row_moves_no_other)
+    _check_window(model, reference_model, batch, MOE_BUDGET, checks, metrics)
+    record_check(checks, "nothing_compiles_after_the_warm_up", nothing_compiles_after_the_warm_up)
+    return {"checks": checks, "metrics": metrics}
+
+
+_ARM_NAME = "_moe" if ARGS.moe else "_gemma" if ARGS.gemma else ""
+
+
+@gpu_test_main(exact_world_size=2, prefix=f"env_packed_microbatches{_ARM_NAME}")
 def run(ctx) -> dict:
+    if ARGS.gemma:
+        return run_gemma(ctx)
     return run_moe(ctx) if ARGS.moe else run_dense(ctx)
 
 

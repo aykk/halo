@@ -1599,11 +1599,16 @@ MANIFEST: dict[str, TestSpec] = {
     "trainers/grpo/test_environmental_grpo_benchmarks.py": TestSpec(
         nproc=1, markers=("gpu", "full", "1gpu", "qwen3", "vllm_server"), timeout=600
     ),
-    # The packed window against the per-row one on FA2; the --moe row adds DeepEP dispatch per bin and R2/R3 replay.
+    # The packed window against the per-row one on FA2; the --moe row adds DeepEP dispatch per bin and R2/R3 replay,
+    # the --gemma row the mask-built backend Gemma 4 packs on.
     "trainers/grpo/test_env_packed_microbatches.py": TestSpec(
         nproc=2,
         markers=("gpu", "core", "2gpu", "qwen3"),
-        args_matrix=("", Row("--moe", markers=("gpu", "core", "2gpu", "ep", "moe", "qwen3"))),
+        args_matrix=(
+            "",
+            Row("--moe", markers=("gpu", "core", "2gpu", "ep", "moe", "qwen3")),
+            Row("--gemma", markers=("gpu", "core", "2gpu", "moe", "gemma4")),
+        ),
         timeout=900,
     ),
     # Online GRPO: TRL's whole-round old-policy pass planned and scored bin by bin, then the packed window against the
