@@ -1,0 +1,503 @@
+bash: line 1: nvidia-smi: command not found
+GPU_GATE_BEGIN 1 bash scripts/docs/check_links.sh
+OK: every relative link, anchor and code reference resolves
+GPU_GATE 1 exit 0
+GPU_GATE_BEGIN 2 ruff check scripts/benchmarks/async_rl tests/gpu/trainers/grpo halo
+All checks passed!
+GPU_GATE 2 exit 0
+GPU_GATE_BEGIN 3 ruff format --diff scripts/benchmarks/async_rl
+8 files already formatted
+GPU_GATE 3 exit 0
+GPU_GATE_BEGIN 4 pytest -m cpu -q --no-header -p no:cacheprovider -n 14 tests/cpu/conventions tests/cpu/config tests/cpu/grpo/test_packed_gemma4.py tests/cpu/grpo/test_packed_round_scoring.py
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [  2%]
+........................uu.uu.uuu.u.u................................... [  4%]
+........................................................................ [  7%]
+..................s..ss.s............................................... [ 10%]
+...........uu.uu...................................uu.u....uu.u......... [ 12%]
+..........u.......uuuu.uuuuu.uuu.uuuuu.uuuu.uuuuu.uuu.uuuuu.uuu.uuuuuu.u [ 13%]
+uuu.uuuu.uuuu.uuu.uuu.uuuu.uuu.uuuu.uuuu.uuu.uuuu.uu.uuuu.uuuu.uuuu.uuuu [ 14%]
+.uuu.uuu.uuuu.uu.uuuu.uuuuuuuuuuuuuu.....u....uu.uuu.uu.uuuuu.uuu.uu.uuu [ 14%]
+uu.uuu.uuuu.uuuuuu.u.uuu.uuuuu.uuu.uuuu.uuu.uuu.uu.uuuu.uuu.uu.uuuu.uuu. [ 15%]
+uuu.uuuu.uu.uuuuu.uuu.uuuu.uu........u...u....u...u.uu.uu.u..uu..u.u..u. [ 16%]
+.u.u.u.u...uu.u.uuu.uuu.u..u.uu.u.uu.uu.uuu..uuuuuuuuuuu.uuuuuuuuuuu.uuu [ 17%]
+uuuu.uuuuuu.uuu.u.uuuu.uuu.uu.uuuuuuu.uu.uu.uu..u.uuu.u.u..uu..uu.u.uuuu [ 18%]
+.uuu.uuu.uuuuu.uu.u.uuu.u.u..u.uu.u.uuu.uuuuu.u.uuu.uuu.uuu.uuuuuu.uu.uu [ 19%]
+uu.uuuuuu.uuuu.uuuuuuuuuuuuu.uuuuuuuuu.u.uuuuuuuu.uuuuuuu.uuuu.uuuuuuuuu [ 19%]
+uuu.uuuuuuu.uuuuuuu.uuuuuuuuuu.uuuuuuuuuu.uuuuuuuuu.uuuuuuu.uuuuuu.uuuuu [ 19%]
+uuuuuu.uuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuu.uuuuuuu [ 19%]
+uuuuuuu.uuuuuuuuuuuuuuuu.uuuuuuuuuuuuu.uuuuu.uuuuuuuuuuuuuu.uuuuuuuuuuu. [ 19%]
+uuuuuuuuuuuuuuuu.uuuuuuuu.uuuuuu.uuuuuu.uuuuuuu.uuuuuuuuuuu.uuuuuuuu.uuu [ 20%]
+uu..uuuuu.uuuuu.uuuuuuu.uuuuuuu.uuuuuuuu.uuuuuuuu.uuuuu.uu.uuuuuuuuu.uuu [ 20%]
+uuuuu.uu.uuuuuuu.uuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 20%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 20%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 20%]
+.uuuuuuuuuuuuusssssuusuusssususssussusussuu.u..uuuuuuu.uuuuuuuuuuuu.uuuu [ 21%]
+u.uuuu.uuu.u...................u.uuuuuu................................. [ 23%]
+...............u.uuu.u.u.uu.uuu.uu.u.uu.uu.uuu.uuu..uu.u.uu.u.u.uu.uuu.u [ 24%]
+.uuu.uuu.uuu.uuu.uu.u.uuuu.uuu.u.uuu.uu.uu.u.uu.uu..uu.uuuuu..u..uuu..uu [ 25%]
+uu.uuuuu..u.uuu.u.uuu.uuuuuu.uuu.uuuuu.u.uuu..uu.uu.u.uuuuuu.uuuuuuuuu.u [ 26%]
+uuuuuuu.uuuuuuu.u.uuuuuu.uuuuu.u.u.....u..u.u.uu.u.....uu..u.u.u.u.u..u. [ 27%]
+...u...uuuuuuu....uu...........uuu.uuuuu.uuuuuuu.......uuuuuuuuuuuuuuuuu [ 28%]
+uuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uuuuuuuuuuuuuu....uu [ 28%]
+.uuuuuuuuuuu.uuuuuuuuuuuu.uuuuuu.......uuuuu.u.uuuuuuuuuu.uuuuuuuuuuuuuu [ 29%]
+uuuuuuuuuuu.uuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..uuuuuuuu [ 29%]
+uuuuuuu...u..u.....u...u.u....u........u.uuu.uuu.uu...su.u...ssssusussss [ 31%]
+sususuu...u....u..uss..ussussssususssssuuuuuuuuu...u..u.u.uuuuuuuu..u.u. [ 32%]
+sus.u..u.u..uu..u.uuuu..uuuuuu.uuuu.u.uuuu.uuuuu.uuuuuuu.uu.uuu.uuuuuu.u [ 33%]
+uuuu.uuu.uuuuu.uuuu.uuuu.u.uu.u.uu.u.uu.....u.u...u..u....u..uuuuuuuuuuu [ 34%]
+u.uuuuuuu.u.u.uuu.u..uu.uu.uu.u.uu.u.uuu.u.u...u.u.u..u..uu...u.uuuuuuuu [ 35%]
+uuuuuu.uuu.uuuuuu.uuuu.uuu.uu.uuuu.u.uuu.uuuuuuuu.uuuuuuu.uuuuuuu.uuuuuu [ 35%]
+uuuuuu.uuuuuuuu.uuuuuu.uuuuuuuu.uuuuuuu.uuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 36%]
+uuuuuuuuu.u....u..uu..uu..u.uuuuuuuuuuuu.u....uuu.u..uu.uuu.....uuuuuuuu [ 37%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu..uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 37%]
+uuuuuuuuuuuuuuuuuuuuuu..uuuuuuuuu.uuuuu..uuuuuuuuuuuuu.uuuu.uuu.uuu.uu.u [ 37%]
+uu.uuu.uu.uu.uu.....u...uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 38%]
+uuuuuuuuuuuuuuuuuuu.uuuuuu.u.uuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuu [ 38%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuu [ 38%]
+uuu.uuuuu.uuuuuuuuuu.uuuuuu.uuuuuu.uuuuuuu.uuuuuuu.uuuu.uuu.uuuuuuuu.uu. [ 38%]
+uuuuu.uuuuuuuu.uuuuu.uu.uuuuuuu.uuuuu.uuuuu.uuuuu.uuuuuuu.uuuuuu.uuuuuuu [ 38%]
+.uuu.uu.uuuuuu.uuuuuuu.uuuuu.uuuuuu.uuuuuuu.uuuuu.uuuuuuu.u.uuuu.uuu.uuu [ 39%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 39%]
+uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuu [ 39%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuu.uuuuuu [ 39%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu....... [ 39%]
+.s...............................ssu.uuuuuuuuuu......................... [ 42%]
+.......ss.s.s..ss.s.ss.....................................s.ss......... [ 44%]
+.....s.............................................u.u.uu.uu..uuuu.uu.u. [ 46%]
+u.u..u.u..u..u.u..u..u..u...u...u...u...u..u..u.....u..uu..u.u...u.u...u [ 48%]
+.ssusssssuss.sssusssssusssssu.sussusussssuuuu.uuu.uuuuuu.u....u..u...u.u [ 50%]
+..u.usu.us.su.su..s....sssss.s.s.s.sssssssssssssssssssssssssssssssssssss [ 52%]
+ssssssssssssssssssssss.s.ss.ss..s.ss.s.ssssssssssssssssssssssssssss.sss. [ 55%]
+s.s.ssssssssssssssssssssssssssssssssssssss.................uuuuuuuuuuuuu [ 57%]
+uuu.............................................-.......-...-.u..-.u..uu [ 59%]
+..-u-uuuuuuuuuuuuuuuu-u-u--u-----uuuuuuu----uu--uuuuuuu-.uuuuu.uuuuuuuuu [ 59%]
+uuuuuuuuuuuuuuuuFuuu..uuu.uuuuuuuuuuuuuuuuuuuuFuuuuuuuuuuuuuuuuuuuuuuuuu [ 59%]
+uuuuuuuuu.uuuu.uuuuuuuuuuuuuuuuuuuuuuuu.uuFuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 60%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuu [ 60%]
+uuu.uuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuu.-uu----uu-.-----u-uu-----. [ 60%]
+---------....u.u.u.u..u..u..u..u..u..u..u..u...u.u.u.u.uu.u.u..uu..u.u.F [ 61%]
+u..u.u.......u...............u.....u...........u.............u.......... [ 64%]
+...u..uuuu.uuuu.uuuu.uuuuuu.uuu.uuu.uuu.uu.uuuuuuuuu.uuuuuuu..-.-.--.-.- [ 64%]
+.u-uuu.uuuu..uuuuu-u.........-............-........-.......-.....-...-.. [ 66%]
+..-.......-.......-..........-..........-....-.....-.......-.........-.. [ 68%]
+......-....-.--.-.--.--.--.---.---.--.--.-.u.uuu.uu.uuu.uuu.u.uu.u.u.u.u [ 70%]
+.uu.u..u..u.u.u.u.u.u.u.u.u.u.u.u.u.u.u.F...u...u.u.u.uu.uuu.uuu.uuu.uuu [ 71%]
+.uu.uu.u.uu.u.uu.uu..uu.uu.uuu.uuu.uuu.uuu.uuu.uu.uu.uu.uuuu.uu.uuu.uu.u [ 72%]
+uu.u.u.......u....u.......u.....u.....u...u.uuuu.uu.uuu.uu.uu.uu.u.uuuuu [ 73%]
+uuuuuuuu.uuuuu.uuuu.uuuuuuu.uuuuu.u.u.uuuuuuu..uu.uuuuuuu.uuu.u.u.uu.uuu [ 74%]
+uuuuuu.uuuuuuuuuu.uuuuuuuuu.uuuuuuuuuu.uuuuuuuuuuu.uuuuuuuuuu.uuuuuuuuuu [ 74%]
+.uuuuuuuuuu.uuuuuuuuuu..u.-.-.uu.-.-.-..u..u..-..--..-.--.....---------- [ 75%]
+------------.....-........-............-.----.uu--uuuu.uu----.uu-u--u.uu [ 76%]
+u-----uuu.---uu--.uuuuuu.uuuuu.u.........u...uuuuuu.u..uu..u...-.......u [ 77%]
+.....-.....u.......-.....-u-.----uuuuuuussss.s-s-.-.-.u.u-.ssss-su..u..u [ 79%]
+..u.....u..........u............u.....-.....s...s........u......u.u..u.u [ 81%]
+uuuuuu.uuuuuuuuu...u...u.uu.u..u..u...uuuuuuuuuuuuu.uuuuuuuuuuuuu.uuuuuu [ 82%]
+uuuuuuuuu..uuuuuuuuuuuuuu...uuuuuuuuuuuuu.u...uuuuuu..uuuuuuuuuuuu....uu [ 82%]
+uuuuuuuuuu.uuu..uuuuuuu..u.u..u.uuuuu....uu.u..........u..............u. [ 84%]
+........u.................u.........u.............u...........u...u..... [ 86%]
+..u..u....u....uuu.u...u.u.......u........u..uu.u.uuuu...uuuuuuuuuuuuuuu [ 87%]
+uuuuuuuuuuuuuuu---uuuuuuuu--uuu--..u.....u......-.......-.uuu-uu-uu..u.. [ 88%]
+uuu.u-..-u--uuuu-.-uu.u-u.-u.-.uu.----.----..-...-....-...-...-.....-..- [ 89%]
+---------------------------------------------------------------------u-- [ 89%]
+-----------------.-.--------------------------.--------------.---------- [ 90%]
+---------.---------------------------------------------------u---------- [ 90%]
+------------------------------------.uu.-u--u--u-u---------------uuuu--- [ 90%]
+---------------uuuuu---.u-------u-----uuuuuuuu-----u-uu------uuu-u--uuuu [ 90%]
+uuuuuuuuuuuuuuuu----u-----uu.-uuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuu.uuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuu.uuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuuuuuuuu-uuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuu-.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu [ 90%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuu.uuuuuu.uuuuu.uuuuuuu [ 90%]
+uuuuu.........................................uuuuuuuuuuuuuu..........uu [ 92%]
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu....... [ 93%]
+........................................................................ [ 95%]
+.........................uuu.uuuuuuuuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuuuuuuu [ 96%]
+uuuuuuuu................................................................ [ 98%]
+...............uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu...........uuuuuuuuuuuuu [ 99%]
+uuuuuuuuuuuuuuuuuuuuuuuu..                                               [100%]
+=================================== FAILURES ===================================
+_ test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[torchrun_default-one_rank] _
+[gw7] linux -- Python 3.12.3 /usr/bin/python
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/popen-gw7/test_each_rank_starts_with_tor0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f652a7b5c10>
+exported = None, threads = 1, world_size = 1
+
+    @pytest.mark.parametrize("world_size", [1, WORLD_SIZE], ids=["one_rank", "two_ranks"])
+    @pytest.mark.parametrize(("exported", "threads"), [(None, 1), ("3", 3)], ids=["torchrun_default", "caller_export"])
+    def test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them(
+        tmp_path, monkeypatch, exported, threads, world_size
+    ):
+        """One rank too: several one-rank spawns under xdist would each start a pool the size of the host."""
+        if exported is None:
+            monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        else:
+            monkeypatch.setenv("OMP_NUM_THREADS", exported)
+        run_gloo_ranks(_thread_counts, world_size, str(tmp_path))
+        records = [json.loads((tmp_path / f"rank{rank}.json").read_text()) for rank in range(world_size)]
+>       assert records == [{"before": threads, "after": threads, "omp": str(threads)}] * world_size, records
+E       AssertionError: [{'after': 8, 'before': 8, 'omp': '1'}]
+E       assert [{'after': 8,..., 'omp': '1'}] == [{'after': 1,..., 'omp': '1'}]
+E         
+E         At index 0 diff: {'before': 8, 'after': 8, 'omp': '1'} != {'before': 1, 'after': 1, 'omp': '1'}
+E         Use -v to get more diff
+
+tests/cpu/conventions/test_gloo_harness.py:77: AssertionError
+________ test_routing_pinned_on_its_own_picks_changes_nothing[gpt_oss] _________
+[gw4] linux -- Python 3.12.3 /usr/bin/python
+
+ep_models = (GptOssForCausalLM(
+  (model): GptOssModel(
+    (embed_tokens): Embedding(1024, 256)
+    (layers): ModuleList(
+      (...258,  959,  316,  641,  947,  858,
+          581,  872,  622,  609,  413,  618,  152,  507,  830,  519, 1016,  171]])])
+
+    def test_routing_pinned_on_its_own_picks_changes_nothing(ep_models):
+        bf16, _, rows = ep_models
+        _backward(bf16, rows)
+        natural = {name: param.grad.float().clone() for name, param in bf16.named_parameters()}
+        routes = _backward(bf16, rows, _picks(bf16, rows))
+        assert len(routes) == len(ep_layers(bf16))
+        assert all(route.regret == route.own_regret == route.flipped == route.duplicated == 0 for route in routes)
+        assert all(route.tokens == ROWS * ROW_TOKENS for route in routes)
+        for name, param in bf16.named_parameters():
+>           assert F.cosine_similarity(param.grad.float().flatten(), natural[name].flatten(), dim=0) > 0.9999, name
+E           AssertionError: model.layers.0.self_attn.k_proj.bias
+E           assert tensor(0.9999) > 0.9999
+E            +  where tensor(0.9999) = <built-in method cosine_similarity of type object at 0x7fd1dfdf2180>(tensor([ 0.2539, -0.0771,  0.0188, -0.0110,  0.0270,  0.0608,  0.0228,  0.0503,\n         0.0449, -0.0327, -0.0095,  0....8,  0.0023,  0.0776,  0.0903,  0.0250,\n         0.0481, -0.0398, -0.0065,  0.0064,  0.0084,  0.0287, -0.0156, -0.0713]), tensor([ 2.5781e-01, -7.6172e-02,  1.9165e-02, -1.2695e-02,  2.6855e-02,\n         6.1523e-02,  2.3071e-02,  5.1025e-02...        4.8340e-02, -4.0039e-02, -6.9580e-03,  5.9814e-03,  9.2163e-03,\n         2.8564e-02, -1.6113e-02, -7.1777e-02]), dim=0)
+E            +    where <built-in method cosine_similarity of type object at 0x7fd1dfdf2180> = F.cosine_similarity
+E            +    and   tensor([ 0.2539, -0.0771,  0.0188, -0.0110,  0.0270,  0.0608,  0.0228,  0.0503,\n         0.0449, -0.0327, -0.0095,  0....8,  0.0023,  0.0776,  0.0903,  0.0250,\n         0.0481, -0.0398, -0.0065,  0.0064,  0.0084,  0.0287, -0.0156, -0.0713]) = <built-in method flatten of Tensor object at 0x7fd15fc0aee0>()
+E            +      where <built-in method flatten of Tensor object at 0x7fd15fc0aee0> = tensor([ 0.2539, -0.0771,  0.0188, -0.0110,  0.0270,  0.0608,  0.0228,  0.0503,\n         0.0449, -0.0327, -0.0095,  0....8,  0.0023,  0.0776,  0.0903,  0.0250,\n         0.0481, -0.0398, -0.0065,  0.0064,  0.0084,  0.0287, -0.0156, -0.0713]).flatten
+E            +        where tensor([ 0.2539, -0.0771,  0.0188, -0.0110,  0.0270,  0.0608,  0.0228,  0.0503,\n         0.0449, -0.0327, -0.0095,  0....8,  0.0023,  0.0776,  0.0903,  0.0250,\n         0.0481, -0.0398, -0.0065,  0.0064,  0.0084,  0.0287, -0.0156, -0.0713]) = <built-in method float of Tensor object at 0x7fd15fc0b6b0>()
+E            +          where <built-in method float of Tensor object at 0x7fd15fc0b6b0> = tensor([ 0.2539, -0.0771,  0.0188, -0.0110,  0.0270,  0.0608,  0.0228,  0.0503,\n         0.0449, -0.0327, -0.0095,  0....  0.0250,\n         0.0481, -0.0398, -0.0065,  0.0064,  0.0084,  0.0287, -0.0156, -0.0713],\n       dtype=torch.bfloat16).float
+E            +            where tensor([ 0.2539, -0.0771,  0.0188, -0.0110,  0.0270,  0.0608,  0.0228,  0.0503,\n         0.0449, -0.0327, -0.0095,  0....  0.0250,\n         0.0481, -0.0398, -0.0065,  0.0064,  0.0084,  0.0287, -0.0156, -0.0713],\n       dtype=torch.bfloat16) = Parameter containing:\ntensor([0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., ..., 0., 0., 0., 0., 0., 0., 0.,\n        0., 0., 0., 0., 0., 0., 0., 0.], dtype=torch.bfloat16,\n       requires_grad=True).grad
+E            +    and   tensor([ 2.5781e-01, -7.6172e-02,  1.9165e-02, -1.2695e-02,  2.6855e-02,\n         6.1523e-02,  2.3071e-02,  5.1025e-02...        4.8340e-02, -4.0039e-02, -6.9580e-03,  5.9814e-03,  9.2163e-03,\n         2.8564e-02, -1.6113e-02, -7.1777e-02]) = <built-in method flatten of Tensor object at 0x7fd15fc23b60>()
+E            +      where <built-in method flatten of Tensor object at 0x7fd15fc23b60> = tensor([ 2.5781e-01, -7.6172e-02,  1.9165e-02, -1.2695e-02,  2.6855e-02,\n         6.1523e-02,  2.3071e-02,  5.1025e-02...        4.8340e-02, -4.0039e-02, -6.9580e-03,  5.9814e-03,  9.2163e-03,\n         2.8564e-02, -1.6113e-02, -7.1777e-02]).flatten
+
+tests/cpu/conventions/test_ep_grad_scoring.py:739: AssertionError
+_ test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[torchrun_default-two_ranks] _
+[gw7] linux -- Python 3.12.3 /usr/bin/python
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/popen-gw7/test_each_rank_starts_with_tor1')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f652a7b54f0>
+exported = None, threads = 1, world_size = 2
+
+    @pytest.mark.parametrize("world_size", [1, WORLD_SIZE], ids=["one_rank", "two_ranks"])
+    @pytest.mark.parametrize(("exported", "threads"), [(None, 1), ("3", 3)], ids=["torchrun_default", "caller_export"])
+    def test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them(
+        tmp_path, monkeypatch, exported, threads, world_size
+    ):
+        """One rank too: several one-rank spawns under xdist would each start a pool the size of the host."""
+        if exported is None:
+            monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        else:
+            monkeypatch.setenv("OMP_NUM_THREADS", exported)
+        run_gloo_ranks(_thread_counts, world_size, str(tmp_path))
+        records = [json.loads((tmp_path / f"rank{rank}.json").read_text()) for rank in range(world_size)]
+>       assert records == [{"before": threads, "after": threads, "omp": str(threads)}] * world_size, records
+E       AssertionError: [{'after': 8, 'before': 8, 'omp': '1'}, {'after': 8, 'before': 8, 'omp': '1'}]
+E       assert [{'after': 8,..., 'omp': '1'}] == [{'after': 1,..., 'omp': '1'}]
+E         
+E         At index 0 diff: {'before': 8, 'after': 8, 'omp': '1'} != {'before': 1, 'after': 1, 'omp': '1'}
+E         Use -v to get more diff
+
+tests/cpu/conventions/test_gloo_harness.py:77: AssertionError
+_ test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[caller_export-one_rank] _
+[gw7] linux -- Python 3.12.3 /usr/bin/python
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/popen-gw7/test_each_rank_starts_with_tor2')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f652aa57b30>
+exported = '3', threads = 3, world_size = 1
+
+    @pytest.mark.parametrize("world_size", [1, WORLD_SIZE], ids=["one_rank", "two_ranks"])
+    @pytest.mark.parametrize(("exported", "threads"), [(None, 1), ("3", 3)], ids=["torchrun_default", "caller_export"])
+    def test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them(
+        tmp_path, monkeypatch, exported, threads, world_size
+    ):
+        """One rank too: several one-rank spawns under xdist would each start a pool the size of the host."""
+        if exported is None:
+            monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        else:
+            monkeypatch.setenv("OMP_NUM_THREADS", exported)
+        run_gloo_ranks(_thread_counts, world_size, str(tmp_path))
+        records = [json.loads((tmp_path / f"rank{rank}.json").read_text()) for rank in range(world_size)]
+>       assert records == [{"before": threads, "after": threads, "omp": str(threads)}] * world_size, records
+E       AssertionError: [{'after': 8, 'before': 8, 'omp': '3'}]
+E       assert [{'after': 8,..., 'omp': '3'}] == [{'after': 3,..., 'omp': '3'}]
+E         
+E         At index 0 diff: {'before': 8, 'after': 8, 'omp': '3'} != {'before': 3, 'after': 3, 'omp': '3'}
+E         Use -v to get more diff
+
+tests/cpu/conventions/test_gloo_harness.py:77: AssertionError
+_ test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[caller_export-two_ranks] _
+[gw7] linux -- Python 3.12.3 /usr/bin/python
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/popen-gw7/test_each_rank_starts_with_tor3')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f652aa55040>
+exported = '3', threads = 3, world_size = 2
+
+    @pytest.mark.parametrize("world_size", [1, WORLD_SIZE], ids=["one_rank", "two_ranks"])
+    @pytest.mark.parametrize(("exported", "threads"), [(None, 1), ("3", 3)], ids=["torchrun_default", "caller_export"])
+    def test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them(
+        tmp_path, monkeypatch, exported, threads, world_size
+    ):
+        """One rank too: several one-rank spawns under xdist would each start a pool the size of the host."""
+        if exported is None:
+            monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+        else:
+            monkeypatch.setenv("OMP_NUM_THREADS", exported)
+        run_gloo_ranks(_thread_counts, world_size, str(tmp_path))
+        records = [json.loads((tmp_path / f"rank{rank}.json").read_text()) for rank in range(world_size)]
+>       assert records == [{"before": threads, "after": threads, "omp": str(threads)}] * world_size, records
+E       AssertionError: [{'after': 8, 'before': 8, 'omp': '3'}, {'after': 8, 'before': 8, 'omp': '3'}]
+E       assert [{'after': 8,..., 'omp': '3'}] == [{'after': 3,..., 'omp': '3'}]
+E         
+E         At index 0 diff: {'before': 8, 'after': 8, 'omp': '3'} != {'before': 3, 'after': 3, 'omp': '3'}
+E         Use -v to get more diff
+
+tests/cpu/conventions/test_gloo_harness.py:77: AssertionError
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:1: DeprecationWarning: Importing from torchao.dtypes.uintx.dyn_int8_act_int4_wei_cpu_layout is deprecated. Please use 'from torchao.prototype.dtypes import Int8DynamicActInt4WeightCPULayout' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .dyn_int8_act_int4_wei_cpu_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/uintx/__init__.py:22: DeprecationWarning: Importing from torchao.dtypes.uintx.uintx_layout is deprecated. Please use 'from torchao.prototype.dtypes import UintxLayout, UintxTensor' instead. This import path will be removed in a future release of torchao. See https://github.com/pytorch/ao/issues/2752 for more details.
+    from .uintx_layout import (
+
+../../usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torchao/dtypes/__init__.py:23: DeprecationWarning: Importing BlockSparseLayout from torchao.dtypes is deprecated. Please use 'from torchao.prototype.dtypes import BlockSparseLayout' instead. This import path will be removed in a future torchao release. Please check issue: https://github.com/pytorch/ao/issues/2752 for more details. 
+    from .uintx.block_sparse_layout import BlockSparseLayout
+
+../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 196 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+../../usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/fla/utils/hardware.py:62: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    _cpu_device_warning()
+
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:24: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/typer/__init__.py:24: DeprecationWarning: 'click.utils.get_binary_stream' is deprecated and will be removed in Click 9.0.
+    from click.utils import get_binary_stream as get_binary_stream
+
+../../usr/local/lib/python3.12/dist-packages/typer/__init__.py:25: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/typer/__init__.py:25: DeprecationWarning: 'click.utils.get_text_stream' is deprecated and will be removed in Click 9.0.
+    from click.utils import get_text_stream as get_text_stream
+
+tests/cpu/conventions/test_dp_layout_probe.py:9: 14 warnings
+  /tmp/halo/tests/cpu/conventions/test_dp_layout_probe.py:9: DeprecationWarning: Importing from 'sentence_transformers.models' is deprecated and will be removed in a future version. Please use 'sentence_transformers.sentence_transformer.modules' instead.
+    from sentence_transformers import SentenceTransformer, models
+
+tests/cpu/config/test_config_dataclasses.py: 10 warnings
+tests/cpu/config/test_dataset_refusals_before_model_load.py: 14 warnings
+tests/cpu/conventions/test_offline_grpo_oracles.py: 4 warnings
+tests/cpu/config/test_dropped_knob_refusals.py: 76 warnings
+tests/cpu/config/test_entry_script_recipes.py: 26 warnings
+tests/cpu/config/test_accelerator_non_blocking.py: 8 warnings
+tests/cpu/config/test_grpo_padded_attn_default.py: 12 warnings
+tests/cpu/config/test_examples_parse.py: 3 warnings
+tests/cpu/config/test_knob_wiring.py: 22 warnings
+tests/cpu/config/test_kto_vision_dispatch.py: 19 warnings
+tests/cpu/config/test_length_budget.py: 9 warnings
+tests/cpu/config/test_mtp_arguments.py: 34 warnings
+tests/cpu/config/test_post_override_validation.py: 1 warning
+tests/cpu/config/test_prefix_lm_preference_refusal.py: 6 warnings
+tests/cpu/config/test_examples_roster.py: 22 warnings
+tests/cpu/config/test_dpo_images_field.py: 7 warnings
+tests/cpu/config/test_sdpg_args.py: 1 warning
+tests/cpu/config/test_sft_modality_dispatch.py: 15 warnings
+tests/cpu/config/test_sft_multi_document_attn_default.py: 87 warnings
+tests/cpu/config/test_sft_softcap_attn_default.py: 20 warnings
+tests/cpu/config/test_text_only_image_column_refusal.py: 4 warnings
+tests/cpu/config/test_training_environment.py: 9 warnings
+tests/cpu/config/test_training_script_contracts.py: 4 warnings
+tests/cpu/config/test_trust_remote_code_reaches_the_loaders.py: 1 warning
+tests/cpu/config/test_yaml_parser.py: 7 warnings
+  /usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing` is deprecated and will be removed in v6. Use `activation_checkpointing` instead.
+    warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
+
+tests/cpu/conventions/test_ep_grad_scoring.py: 1 warning
+tests/cpu/config/test_dropped_knob_refusals.py: 5 warnings
+tests/cpu/config/test_effort_template_tool_shapes.py: 1 warning
+tests/cpu/conventions/test_pp_family_roster.py: 1 warning
+tests/cpu/config/test_examples_roster.py: 7 warnings
+tests/cpu/conventions/test_tiny_family_roster.py: 6 warnings
+tests/cpu/conventions/test_first_step_checks.py: 1 warning
+  /usr/local/lib/python3.12/dist-packages/transformers/configuration_utils.py:726: FutureWarning: `rope_scaling` is deprecated and will be removed in a future version. Set `rope_parameters` instead, with `rope_type` and `rope_theta` included.
+    warnings.warn(
+
+tests/cpu/conventions/test_ep_grad_scoring.py::test_routing_can_be_pinned_reads_the_router_contract[bailing_moe-False]
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_attn_mask_utils.py:71: FutureWarning: The attention mask API under `transformers.modeling_attn_mask_utils` (`AttentionMaskConverter`) is deprecated and will be removed in Transformers v5.10. Please use the new API in `transformers.masking_utils`.
+    warnings.warn(DEPRECATION_MESSAGE, FutureWarning)
+
+tests/cpu/conventions/test_ep_grad_scoring.py::test_routing_can_be_pinned_reads_the_router_contract[bailing_moe-False]
+  /usr/local/lib/python3.12/dist-packages/transformers/modeling_attn_mask_utils.py:281: FutureWarning: The attention mask API under `transformers.modeling_attn_mask_utils` (`AttentionMaskConverter`) is deprecated and will be removed in Transformers v5.10. Please use the new API in `transformers.masking_utils`.
+    warnings.warn(DEPRECATION_MESSAGE, FutureWarning)
+
+tests/cpu/config/test_examples_parse.py: 1 warning
+tests/cpu/config/test_examples_roster.py: 15 warnings
+  /usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing_kwargs` is deprecated and will be removed in v6. Use `activation_checkpointing_kwargs` instead.
+    warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
+
+tests/cpu/config/test_examples_parse.py: 2 warnings
+tests/cpu/config/test_examples_roster.py: 12 warnings
+tests/cpu/config/test_yaml_parser.py: 4 warnings
+  /usr/local/lib/python3.12/dist-packages/transformers/hf_argparser.py:380: FutureWarning: `pad_token` is deprecated and will be removed in v2.0.0. Set `tokenizer.pad_token` directly and pass it as `processing_class` to the trainer instead.
+    obj = dtype(**inputs)
+
+tests/cpu/conventions/test_unsplit_reference_rows.py::test_a_packed_row_scores_as_its_documents_alone
+  /tmp/halo/tests/common/pp_equivalence.py:350: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at /pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:836.)
+    float(row_sums[r * per_replica : (r + 1) * per_replica].sum() / (total_tokens / dp_size))
+
+tests/cpu/config/test_dpo_images_field.py: 12 warnings
+  /usr/local/lib/python3.12/dist-packages/multiprocess/popen_fork.py:66: DeprecationWarning: This process (pid=166) is multi-threaded, use of fork() may lead to deadlocks in the child.
+    self.pid = os.fork()
+
+tests/cpu/conventions/test_ep_span_timer.py::test_time_operation_emits_profiler_range
+  /usr/local/lib/python3.12/dist-packages/torch/profiler/profiler.py:224: UserWarning: Warning: Profiler clears events at the end of each cycle.Only events from the current cycle will be reported.To keep events across cycles, set acc_events=True.
+    _warn_once(
+
+tests/cpu/config/test_vlm_script_map_schema.py: 12 warnings
+  /usr/local/lib/python3.12/dist-packages/multiprocess/popen_fork.py:66: DeprecationWarning: This process (pid=196) is multi-threaded, use of fork() may lead to deadlocks in the child.
+    self.pid = os.fork()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [8] tests/common/tokenizers.py:47: tokenizer unsloth/gpt-oss-20b-BF16 is not in the local HF cache
+SKIPPED [38] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3-0.6B is not in the local HF cache
+SKIPPED [6] tests/common/tokenizers.py:47: tokenizer google/gemma-4-26B-A4B-it is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: tokenizer zai-org/GLM-4.7-Flash is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: tokenizer zai-org/GLM-5.3-Flash is not in the local HF cache
+SKIPPED [2] tests/common/tokenizers.py:47: tokenizer poolside/Laguna-S-2.1 is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer LiquidAI/LFM2-24B-A2B is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer inclusionAI/Ling-mini-2.0 is not in the local HF cache: its cached snapshot holds no tokenizer_config.json or tokenizer.json
+SKIPPED [9] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3-30B-A3B-Instruct-2507 is not in the local HF cache
+SKIPPED [16] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3-8B is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3.5-9B is not in the local HF cache
+SKIPPED [12] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3.6-35B-A3B is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3.8-27B is not in the local HF cache
+SKIPPED [2] tests/common/tokenizers.py:47: tokenizer stepfun-ai/Step-3.7-Flash is not in the local HF cache
+SKIPPED [12] tests/common/tokenizers.py:47: chat template of google/gemma-4-26B-A4B-it is not in the local HF cache
+SKIPPED [12] tests/common/tokenizers.py:47: chat template of zai-org/GLM-4.7-Flash is not in the local HF cache
+SKIPPED [7] tests/common/tokenizers.py:47: chat template of poolside/Laguna-S-2.1 is not in the local HF cache
+SKIPPED [2] tests/cpu/config/test_ling_effort_template.py:79: chat template of inclusionAI/Ling-mini-2.0 is not in the local HF cache
+SKIPPED [1] tests/cpu/config/test_ling_effort_template.py:88: chat template of inclusionAI/Ling-mini-2.0 is not in the local HF cache
+SKIPPED [2] tests/common/tokenizers.py:47: chat template of poolside/Laguna-XS-2.1 is not in the local HF cache
+SKIPPED [2] tests/cpu/config/test_lfm2_effort_template.py:78: chat template of LiquidAI/LFM2-24B-A2B is not in the local HF cache
+SKIPPED [1] tests/cpu/config/test_lfm2_effort_template.py:89: chat template of LiquidAI/LFM2-24B-A2B is not in the local HF cache
+SKIPPED [2] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3.5-2B is not in the local HF cache
+SKIPPED [9] tests/common/tokenizers.py:47: chat template of Qwen/Qwen3.5-2B is not in the local HF cache
+SKIPPED [9] tests/common/tokenizers.py:47: chat template of Qwen/Qwen3.5-9B is not in the local HF cache
+SKIPPED [9] tests/common/tokenizers.py:47: chat template of Qwen/Qwen3.5-35B-A3B is not in the local HF cache
+SKIPPED [9] tests/common/tokenizers.py:47: chat template of Qwen/Qwen3.5-122B-A10B is not in the local HF cache
+SKIPPED [9] tests/common/tokenizers.py:47: chat template of Qwen/Qwen3.5-397B-A17B is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: chat template of Qwen/Qwen3.6-35B-A3B is not in the local HF cache
+SKIPPED [54] tests/cpu/config/test_qwen38_effort_template.py:111: chat template of Qwen/Qwen3.8-27B is not in the local HF cache
+SKIPPED [1] tests/cpu/config/test_qwen38_effort_template.py:126: chat template of Qwen/Qwen3.8-27B is not in the local HF cache
+SKIPPED [10] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3-4B-Instruct-2507 is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer mistralai/Mistral-Small-4-119B-2603 is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer CohereLabs/command-a-plus-05-2026-bf16 is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: processor Qwen/Qwen3-VL-2B-Instruct is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: processor zai-org/GLM-5.3-Flash is not in the local HF cache
+SKIPPED [11] tests/common/tokenizers.py:47: config mistralai/Ministral-3-8B-Instruct-2512-BF16 is not in the local HF cache
+SKIPPED [38] tests/common/tokenizers.py:47: config meta-models/Muse-Glimmer-30B is not in the local HF cache
+SKIPPED [33] tests/common/tokenizers.py:47: config Qwen/Qwen3.5-9B is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config thinkingmachines/Inkling-2-Mini is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: config poolside/Laguna-XS-2.1 is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config mistralai/Ministral-3-14B-Instruct-2512-BF16 is not in the local HF cache
+SKIPPED [30] tests/common/tokenizers.py:47: config Qwen/Qwen3-4B-Instruct-2507 is not in the local HF cache
+SKIPPED [13] tests/common/tokenizers.py:47: config Qwen/Qwen3-8B is not in the local HF cache
+SKIPPED [5] tests/common/tokenizers.py:47: config Zyphra/ZAYA1-8B is not in the local HF cache
+SKIPPED [2] tests/common/tokenizers.py:47: tokenizer thinkingmachines/Inkling-2-Small is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer meta-models/Muse-Glimmer-30B is not in the local HF cache
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-full-ep1-stage1-codeforces/checkpoint-196 is not on this host
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-full-ep1-stage2-hard/checkpoint-200 is not on this host
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer checkpoints/qwen3.6-35b-a3b-notes-sft-composite is not on this host
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-notes-no-thinking-full-ep1-stage1-codeforces/checkpoint-196 is not on this host
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-notes-no-thinking-full-ep1-stage2-hard/checkpoint-200 is not on this host
+SKIPPED [1] tests/common/tokenizers.py:47: tokenizer Qwen/Qwen3.8-Flash-Next is not in the local HF cache
+SKIPPED [54] tests/common/tokenizers.py:47: config google/gemma-4-26B-A4B-it is not in the local HF cache
+SKIPPED [47] tests/common/tokenizers.py:47: config unsloth/gpt-oss-20b-BF16 is not in the local HF cache
+SKIPPED [6] tests/common/tokenizers.py:47: config thinkingmachines/Inkling-2-Small is not in the local HF cache
+SKIPPED [71] tests/common/tokenizers.py:47: config Qwen/Qwen3.6-35B-A3B is not in the local HF cache
+SKIPPED [5] tests/common/tokenizers.py:47: config checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-full-ep1-stage1-codeforces/checkpoint-196 is not on this host
+SKIPPED [5] tests/common/tokenizers.py:47: config checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-full-ep1-stage2-hard/checkpoint-200 is not on this host
+SKIPPED [5] tests/common/tokenizers.py:47: config checkpoints/qwen3.6-35b-a3b-notes-sft-composite is not on this host
+SKIPPED [5] tests/common/tokenizers.py:47: config checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-notes-no-thinking-full-ep1-stage1-codeforces/checkpoint-196 is not on this host
+SKIPPED [5] tests/common/tokenizers.py:47: config checkpoints/env-grpo-qwen3.6-35b-a3b-code-contests-notes-no-thinking-full-ep1-stage2-hard/checkpoint-200 is not on this host
+SKIPPED [11] tests/common/tokenizers.py:47: config Qwen/Qwen3.8-Flash-Next is not in the local HF cache
+SKIPPED [75] tests/cpu/config/test_examples_roster.py:498: no expert dispatch, or a run that declares no row length
+SKIPPED [8] tests/cpu/config/test_step3p7_effort_template.py:83: chat template of stepfun-ai/Step-3.7-Flash is not in the local HF cache
+SKIPPED [1] tests/cpu/config/test_step3p7_effort_template.py:108: chat template of stepfun-ai/Step-3.7-Flash is not in the local HF cache
+SKIPPED [1] tests/cpu/config/test_step3p7_effort_template.py:92: chat template of stepfun-ai/Step-3.7-Flash is not in the local HF cache
+SKIPPED [5] tests/common/tokenizers.py:47: config thinkingmachines/Inkling-Small is not in the local HF cache
+SKIPPED [17] tests/common/tokenizers.py:47: config nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 is not in the local HF cache
+SKIPPED [11] tests/common/tokenizers.py:47: config nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config CohereLabs/command-a-plus-05-2026-bf16 is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: config /mnt/models/DeepSeek-V4-Flash-BF16 is not on this host
+SKIPPED [8] tests/common/tokenizers.py:47: config zai-org/GLM-4.7-Flash is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: config /mnt/models/GLM-5.3-Flash-BF16 is not on this host
+SKIPPED [5] tests/common/tokenizers.py:47: config openai/gpt-oss-20b is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config LiquidAI/LFM2.5-8B-A1B is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config /mnt/models/Mistral-Small-4-119B-BF16 is not on this host
+SKIPPED [4] tests/common/tokenizers.py:47: config Qwen/Qwen3.5-122B-A10B is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: config Qwen/Qwen3.5-35B-A3B is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: config stepfun-ai/Step-3.7-Flash is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config LiquidAI/LFM2.5-VL-1.6B is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config Qwen/Qwen3-Embedding-4B is not in the local HF cache
+SKIPPED [4] tests/common/tokenizers.py:47: config unsloth/Muse-Spark-Open-816B-A42B is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config /mnt/models/deepseek-v4-tiny is not on this host
+SKIPPED [2] tests/common/tokenizers.py:47: config openai/gpt-oss-120b is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config poolside/Laguna-S-2.1 is not in the local HF cache
+SKIPPED [2] tests/common/tokenizers.py:47: config unsloth/Muse-Spark-Open-816B-A42B-NVFP4 is not in the local HF cache
+SKIPPED [3] tests/common/tokenizers.py:47: config Qwen/Qwen3-Next-80B-A3B-Instruct is not in the local HF cache
+FAILED tests/cpu/conventions/test_gloo_harness.py::test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[torchrun_default-one_rank]
+FAILED tests/cpu/conventions/test_ep_grad_scoring.py::test_routing_pinned_on_its_own_picks_changes_nothing[gpt_oss]
+FAILED tests/cpu/conventions/test_gloo_harness.py::test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[torchrun_default-two_ranks]
+FAILED tests/cpu/conventions/test_gloo_harness.py::test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[caller_export-one_rank]
+FAILED tests/cpu/conventions/test_gloo_harness.py::test_each_rank_starts_with_torchrun_omp_threads_and_partial_state_keeps_them[caller_export-two_ranks]
+5 failed, 2480 passed, 813 skipped, 799 warnings, 6880 subtests passed in 442.13s (0:07:22)
+GPU_GATE 4 exit 1
+Hint: If the job is still running, use `hf jobs logs -f 6b11b3249a452457e186097b` to stream new logs until it completes.
