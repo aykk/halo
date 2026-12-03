@@ -1,7 +1,9 @@
 """run halo's cpu gates for this checkout on an hf cpu job: the public base tree plus this checkout's changed files
 under halo/ and tests/, then ruff and pytest in the halo image.
 
-usage: python run_cpu_tests.py <pytest paths and options>
+usage: python run_cpu_tests.py [--detach] <pytest paths and options>
+
+--detach prints the job id and returns; read the result later with `hf jobs logs <id>`.
 """
 import base64
 import io
@@ -43,17 +45,19 @@ def main() -> None:
     manifest = (ROOT / "competition" / "submission.yaml").read_text(encoding="utf-8")
     base = re.search(r'^base_commit: "([0-9a-f]{40})"$', manifest, re.M).group(1)
     files = changed_files(base)
+    pytest_args = [arg for arg in sys.argv[1:] if arg != "--detach"]
+    detach = ["--detach"] if "--detach" in sys.argv else []
     python_files = " ".join(path for path in files if path.endswith(".py"))
     job = (
         "git clone --quiet https://github.com/whitecircle/halo.git /tmp/halo && cd /tmp/halo && "
         f"git checkout --quiet {base} && echo $OVERLAY_B64 | base64 -d | tar -xz && export PYTHONPATH=/tmp/halo; "
         f"ruff check {python_files}; echo CPU_GATE ruff check exit $?; "
         f"ruff format --check {python_files}; echo CPU_GATE ruff format exit $?; "
-        f"pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(sys.argv[1:])}; echo CPU_GATE pytest exit $?"
+        f"pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(pytest_args)}; echo CPU_GATE pytest exit $?"
     )
     print("overlay:", ", ".join(files))
     command = [
-        sys.executable, "-m", "huggingface_hub.cli.hf", "jobs", "run", "--name", "halo-cpu-gates",
+        sys.executable, "-m", "huggingface_hub.cli.hf", "jobs", "run", *detach, "--name", "halo-cpu-gates",
         "--flavor", "cpu-xl", "--timeout", "40m", "-e", f"OVERLAY_B64={overlay_b64(files)}",
         IMAGE, "--", "bash", "-lc", job,
     ]  # fmt: skip
