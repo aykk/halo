@@ -13,6 +13,12 @@ Updated 2026-12-03. Line references are to Halo's `competition` branch at `2e91d
   mean of the speedups; a gain within noise counts as 0. Async RL measures trained samples per second and must keep the
   reward curve and the trainer-engine log-prob gap no worse than base.
 
+## Working rules
+
+- Every change is committed and pushed to `work` at once: uniqueness is read from the log of pushed branches, taken
+  about every 30 minutes.
+- This file is updated in the same push as any change of plan, status or evidence.
+
 ## Rules the plan relies on
 
 1. **Rerun budget.** The whole rerun has 30 minutes; the command runs at least twice on base and twice on head, model
