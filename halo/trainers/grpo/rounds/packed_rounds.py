@@ -21,6 +21,7 @@ from halo.trainers.grpo.rounds.packed_rules import (
     reject_unpackable_model,
     reject_unpackable_options,
     resolve_dispatch_ceiling,
+    uses_mask_isolated_rows,
 )
 from halo.trainers.grpo.rounds.row_order import ROW_MEAN_LOSS_TYPES, replacing_trl_shuffle
 
@@ -80,21 +81,26 @@ class PackedRoundMixin:
         # The plan orders the round's rows, and each micro-batch's spans are read from its own mask.
         self._stashes_row_spans = False
         self._packs_microbatches = True
-        self._warm_packed_row_kernels()
+        self._warm_packed_row_kernels(full_bin=uses_mask_isolated_rows(model.config, attn_impl))
         if is_global_main_process():
             logger.info(
                 f"Packed micro-batches: up to {budget} attended tokens per rank in each of at most "
                 f"{self.args.steps_per_generation} slots."
             )
 
-    def _warm_packed_row_kernels(self) -> None:
+    def _warm_packed_row_kernels(self, *, full_bin: bool = False) -> None:
         """COLLECTIVE. A two-document packed forward and backward, so the varlen attention and the delta-rule and conv
-        variants a packed call launches compile and load at construction (:meth:`_warm_scoring_pass`)."""
+        variants a packed call launches compile and load at construction (:meth:`_warm_scoring_pass`). ``full_bin``
+        adds one at the budget, for a mask-built backend that picks a layer's kernel by the row's length."""
         if not torch.cuda.is_available():
             return
         keep = 4
-        ids = torch.zeros(2, 2 * keep, dtype=torch.long, device=self.accelerator.device)
-        self._warm_scoring_pass(ids, keep, compute_entropy=False)
+        lengths = {2 * keep}
+        if full_bin:
+            lengths.add(max(2 * keep, self._packed_microbatch_tokens // 2))
+        for length in sorted(lengths):
+            ids = torch.zeros(2, length, dtype=torch.long, device=self.accelerator.device)
+            self._warm_scoring_pass(ids, keep, compute_entropy=False)
 
     def _plan_round(self, attention_mask: torch.Tensor, num_dummy_rows: int = 0) -> MicrobatchPlan:
         """COLLECTIVE. The round's real rows planned into bins, the world's bin count and widest bin agreed."""

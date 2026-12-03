@@ -291,6 +291,22 @@ def test_the_construction_warm_up_leaves_no_expert_load_for_the_first_bias_updat
     assert router.expert_load_counter is None
 
 
+@pytest.mark.parametrize(
+    ("full_bin", "budget", "expected"),
+    [(False, 64, [(2, 8)]), (True, 64, [(2, 8), (2, 32)]), (True, 12, [(2, 8)])],
+    ids=["varlen backend: the short row alone", "mask-built: adds a full bin", "budget under it: adds none"],
+)
+def test_the_warm_up_adds_a_full_bin_where_the_rows_length_picks_the_kernel(monkeypatch, full_bin, budget, expected):
+    host = object.__new__(DistributedAsyncEnvironmentalGRPOTrainer)
+    host.accelerator = types.SimpleNamespace(device=torch.device("cpu"))
+    host.async_config = types.SimpleNamespace(packed_microbatch_tokens=budget)
+    warmed = []
+    host._warm_scoring_pass = lambda ids, keep, compute_entropy: warmed.append(tuple(ids.shape))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    host._warm_packed_row_kernels(full_bin=full_bin)
+    assert warmed == expected
+
+
 def _refill_host(batch_slots: dict, *, packed=True, training=True):
     host = object.__new__(DistributedAsyncEnvironmentalGRPOTrainer)
     host.model = types.SimpleNamespace(training=training)
