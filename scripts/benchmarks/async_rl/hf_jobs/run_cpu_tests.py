@@ -12,6 +12,7 @@ import gzip
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -65,12 +66,17 @@ def main() -> None:
         f"pytest -m cpu -q --no-header -p no:cacheprovider {' '.join(pytest_args)}; echo CPU_GATE pytest exit $?"
     )
     print("overlay:", ", ".join(files) or "none (untouched base)")
-    command = [
-        sys.executable, "-m", "huggingface_hub.cli.hf", "jobs", "run", *detach, "--name", "halo-cpu-gates",
-        "--flavor", "cpu-xl", "--timeout", timeout, "-e", f"OVERLAY_B64={overlay_b64(base) if files else ''}",
-        IMAGE, "--", "bash", "-lc", job,
-    ]  # fmt: skip
-    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    with tempfile.TemporaryDirectory() as scratch:
+        # a file, as windows caps a command line at 32k characters
+        env_file = Path(scratch) / "overlay.env"
+        env_file.write_text(f"OVERLAY_B64={overlay_b64(base) if files else ''}", encoding="ascii")
+        command = [
+            sys.executable, "-m", "huggingface_hub.cli.hf", "jobs", "run", *detach, "--name", "halo-cpu-gates",
+            "--flavor", "cpu-xl", "--timeout", timeout, "--env-file", str(env_file), IMAGE, "--", "bash", "-lc", job,
+        ]  # fmt: skip
+        result = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False
+        )
     lines = [line for line in (result.stdout + result.stderr).splitlines() if "OVERLAY_B64" not in line]
     print("\n".join(lines[-80:]))
 
