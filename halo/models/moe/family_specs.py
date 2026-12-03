@@ -186,6 +186,9 @@ class MoEFamilySpec:
     # Its forward passes no ``position_ids`` into mask construction, so a packed row on a dense backend runs as
     # one causal sequence.
     dense_packing_leaks: bool = False
+    # Its forward hands the restarting ``position_ids`` of a flattened row to transformers' mask builders, and the mask
+    # keeps every query inside its own document on a mask-built backend: held per row by the family's packed-row test.
+    mask_isolates_packed_rows: bool = False
     # Its attention reads a token's row index, not only relative distance, so a left-padded row scores as another row.
     # A llama-4 query scale is read off the tower's rope parameters instead (:func:`attention_reads_row_positions`).
     attention_reads_row_positions: bool = False
@@ -248,6 +251,7 @@ GEMMA4 = MoEFamilySpec(
     supports_fp32_non_ep_params=False,
     # The sibling router passes only pre-weighted (indices, weights), with nothing to re-derive.
     supports_routing_replay=False,
+    mask_isolates_packed_rows=True,
 )
 # The remote-code revisions spell the expert container ``routed_experts`` and the shared expert in the singular.
 GLM4 = MoEFamilySpec(

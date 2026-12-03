@@ -16,6 +16,7 @@ from halo.trainers.grpo.objective.loss_inputs import IMPORTANCE_RATIO_KEY
 from halo.trainers.grpo.rounds.microbatch_plan import MicrobatchPlan, build_slot_layout, plan_round_microbatches
 from halo.trainers.grpo.rounds.packed_rules import (
     PACKED_KNOB,
+    reject_image_rounds_on_mask_isolated_rows,
     reject_undispatchable_budget,
     reject_unpackable_model,
     reject_unpackable_options,
@@ -67,7 +68,13 @@ class PackedRoundMixin:
             misaligned_accumulation=self._misaligned_accumulation,
         )
         model = self.accelerator.unwrap_model(self.model)
-        reject_unpackable_model(model, effective_attn_implementation(model.config))
+        attn_impl = effective_attn_implementation(model.config)
+        reject_unpackable_model(model, attn_impl)
+        reject_image_rounds_on_mask_isolated_rows(
+            model.config,
+            attn_impl,
+            rounds_carry_images=self._SCORED_BATCHES_CARRY_IMAGES and self._model_accepts_multimodal,
+        )
         reject_undispatchable_budget(self.parallelism_config, budget)
         self._packed_dispatch_ceiling = resolve_dispatch_ceiling(self.parallelism_config)
         # The plan orders the round's rows, and each micro-batch's spans are read from its own mask.

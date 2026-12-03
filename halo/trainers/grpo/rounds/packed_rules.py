@@ -13,11 +13,14 @@ from halo.models.attention.selection import (
     DOCUMENT_ISOLATING_ATTN_IMPLEMENTATIONS,
     is_document_isolating_attn_implementation,
 )
-from halo.models.moe.family_specs import attention_reads_row_positions
+from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING
+from halo.models.moe.family_specs import attention_reads_row_positions, find_moe_family_spec_for_config
 from halo.trainers.construction.training_args_overrides import uses_evaluation
 from halo.trainers.grpo.rounds.row_order import reject_microbatch_dependent_objective
 
 PACKED_KNOB = "packed_microbatch_tokens"
+# Mask-built backends a family packs on once its spec says its mask keeps a flattened row's documents apart.
+MASK_BUILT_ATTN_IMPLEMENTATIONS = ("sdpa", SDPA_FLEX_SLIDING)
 
 
 def reject_unpackable_options(
@@ -57,6 +60,12 @@ def reject_unpackable_options(
         )
 
 
+def uses_mask_isolated_rows(config, attn_impl: str | None) -> bool:
+    """Whether a packed row of this model reaches a mask-built backend its family keeps the documents apart on."""
+    spec = find_moe_family_spec_for_config(config)
+    return attn_impl in MASK_BUILT_ATTN_IMPLEMENTATIONS and spec is not None and spec.mask_isolates_packed_rows
+
+
 def reject_unpackable_model(model, attn_impl: str | None) -> None:
     """Refuse a model or backend whose packed row would cross documents silently, change the objective, or lose
     attention sinks. No opt-in: an RL step that mixes documents corrupts the policy gradient without a trace."""
@@ -67,12 +76,13 @@ def reject_unpackable_model(model, attn_impl: str | None) -> None:
             f"{knob} is refused for model_type={getattr(config, 'model_type', None)!r}: its attention reads a token's "
             f"row index, which a flattened row changes. Unset {knob}."
         )
-    if not is_document_isolating_attn_implementation(attn_impl):
+    if not (is_document_isolating_attn_implementation(attn_impl) or uses_mask_isolated_rows(config, attn_impl)):
         raise ValueError(
             f"{knob} needs an attention backend that reads the row's documents off its position_ids, but this model "
             f"resolved to attn_implementation={attn_impl!r}: a dense kernel builds an [N, N] mask over the flattened "
             f"micro-batch and, for several families, attends across its rows. Use one of "
-            f"{list(DOCUMENT_ISOLATING_ATTN_IMPLEMENTATIONS)} or unset {knob}."
+            f"{list(DOCUMENT_ISOLATING_ATTN_IMPLEMENTATIONS)} or unset {knob}; a family whose mask is held to keep the "
+            f"documents apart also packs on {list(MASK_BUILT_ATTN_IMPLEMENTATIONS)}."
         )
     reject_multi_document_rows(
         config,
@@ -96,6 +106,17 @@ def resolve_dispatch_ceiling(parallelism_config) -> int | None:
     if parallelism_config.ep_size <= 1:
         return None
     return aligned_dispatch_ceiling(spans_domains=parallelism_config.requires_rdma)
+
+
+def reject_image_rounds_on_mask_isolated_rows(config, attn_impl: str | None, *, rounds_carry_images: bool) -> None:
+    """Refuse a trainer whose rounds can carry images where the family packs through its text tower's mask: an image
+    row takes the full-logits forward, which no bin holds, and the mask is held on text rows alone."""
+    if rounds_carry_images and uses_mask_isolated_rows(config, attn_impl):
+        raise ValueError(
+            f"{PACKED_KNOB} packs model_type={getattr(config, 'model_type', None)!r} on attn_implementation="
+            f"{attn_impl!r} through its text tower's mask, which is held on text rows alone, and this trainer's rounds "
+            f"can carry images. Train text-only rounds (environmental GRPO) or unset {PACKED_KNOB}."
+        )
 
 
 def reject_undispatchable_budget(parallelism_config, budget: int) -> None:
