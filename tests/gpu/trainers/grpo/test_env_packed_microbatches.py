@@ -29,9 +29,14 @@ model the loader builds (grouped-GEMM expert layers at ``ep_size = 1``) takes ch
    nothing compiles after the construction warm-up;
 8. changing one row's tokens moves that row's packed scores and no other row's.
 
-Checks 2 to 4 run on the same tower with its MoE block off, as transformers loads it, under FSDP2 against its fp32
-per-row window. A random router's near-ties flip between bf16 and fp32, which leaves the fp32 window of the MoE no
-reference, and the loader's expert layers hold a process group no copy can be made of.
+The gradient checks run on the same tower with its MoE block off, as transformers loads it, under FSDP2 (the
+loader's expert layers hold a process group no fp32 copy can be made of):
+
+9. in fp32, where no kernel's rounding separates the two, the packed window's gradient equals the per-row window's,
+   and without the row-mean rescale it is off by the rows-per-bin factor;
+10. the bf16 packed window keeps check 2 and stays as close to the fp32 per-row window as the bf16 per-row window
+    does. The tiny tower's bf16 window sits half its norm from fp32, a bar the control of check 4 cannot clear, so
+    that control is check 9's.
 
     torchrun --nproc_per_node=2 tests/gpu/trainers/grpo/test_env_packed_microbatches.py [--moe | --gemma]
 """
@@ -41,6 +46,8 @@ import types
 from unittest.mock import patch
 
 import torch
+from torch._C._dynamo.eval_frame import _debug_get_cache_entry_list
+from torch.nn.attention.flex_attention import flex_attention
 from transformers import AutoModelForCausalLM
 
 from halo.distributed.expert_parallel.moe_layer.layer import named_ep_layers
@@ -69,7 +76,13 @@ from tests.common.length_deal import (
     world_accelerator,
 )
 from tests.common.models import QWEN3_0_6B
-from tests.common.packed_grad_floor import build_fp32_reference, judge_packed_grads
+from tests.common.numerics import relative_l2
+from tests.common.packed_grad_floor import (
+    CONTROL_MARGIN,
+    IDENTICAL_WINDOW_TOLERANCE,
+    build_fp32_reference,
+    judge_packed_grads,
+)
 from tests.common.rank_log import log, log_all
 from tests.common.rank_rounds import reversed_order_round
 from tests.common.routing import (
@@ -322,6 +335,66 @@ def _load_dense_gemma_with_fp32_reference(ctx, tokenizer, attn: str):
     return model.train(), reference_model
 
 
+def _distance(got: list[torch.Tensor], want: list[torch.Tensor]) -> float:
+    return relative_l2(dict(enumerate(got)), dict(enumerate(want)))
+
+
+def _check_gemma_windows(model, reference_model, batch: dict, checks: dict, metrics: dict) -> None:
+    plan = _plan(batch, MOE_BUDGET)
+    assert 1 < plan.num_bins < SLOTS, f"the budget should leave both bins and no-op slots, got {plan.num_bins}"
+    exact = _window(reference_model, batch)[1]
+    exact_packed = _window(reference_model, batch, plan=plan)[1]
+    row_mean = _window(reference_model, batch, loss_type=ROW_MEAN_LOSS)[1]
+    row_mean_packed = _window(reference_model, batch, plan=plan, loss_type=ROW_MEAN_LOSS)[1]
+    row_mean_unscaled = _window(reference_model, batch, plan=plan, scaled=False, loss_type=ROW_MEAN_LOSS)[1]
+    metrics.update(
+        fp32_packed_vs_per_row=_distance(exact_packed, exact),
+        fp32_row_mean_packed_vs_per_row=_distance(row_mean_packed, row_mean),
+        fp32_row_mean_unscaled_vs_per_row=_distance(row_mean_unscaled, row_mean),
+    )
+    checks["fp32_packed_window_equals_per_row"] = metrics["fp32_packed_vs_per_row"] <= IDENTICAL_WINDOW_TOLERANCE
+    checks["fp32_row_mean_packed_window_equals_per_row"] = (
+        metrics["fp32_row_mean_packed_vs_per_row"] <= IDENTICAL_WINDOW_TOLERANCE
+    )
+    checks["negative_control_unscaled_row_mean_grads_are_off"] = metrics[
+        "fp32_row_mean_unscaled_vs_per_row"
+    ] > CONTROL_MARGIN * max(metrics["fp32_row_mean_packed_vs_per_row"], IDENTICAL_WINDOW_TOLERANCE)
+
+    loss_s, grads_s = _window(model, batch)
+    grads_f = _window(model, batch, seed=FLOOR_SEED)[1]
+    loss_p, grads_p = _window(model, batch, plan=plan)
+    verdict = judge_packed_grads(grads_s, grads_f, grads_p, grads_p, exact)
+    # The same per-row window on plain sdpa: how far two kernels of one forward sit apart, for the record.
+    flex, model.config._attn_implementation = model.config._attn_implementation, "sdpa"
+    try:
+        grads_sdpa = _window(model, batch)[1]
+    finally:
+        model.config._attn_implementation = flex
+    metrics.update(
+        loss_per_row=loss_s,
+        loss_packed=loss_p,
+        bf16_packed_vs_per_row=_distance(grads_p, grads_s),
+        bf16_sdpa_vs_flex_per_row=_distance(grads_sdpa, grads_s),
+        bf16_sdpa_per_row_vs_fp32=_distance(grads_sdpa, exact),
+        bins=plan.num_bins,
+        rows_per_bin=plan.rows_per_bin,
+        **verdict.metrics,
+    )
+    log_all(
+        f"  fp32 packed vs per-row {metrics['fp32_packed_vs_per_row']:.3e}, row-mean "
+        f"{metrics['fp32_row_mean_packed_vs_per_row']:.3e}, its unscaled control "
+        f"{metrics['fp32_row_mean_unscaled_vs_per_row']:.3e}"
+    )
+    log_all(
+        f"  bf16 packed {verdict.packed_err:.3e} vs floor {verdict.floor:.3e} from fp32, cosine {verdict.cosine:.5f}, "
+        f"packed vs per-row {metrics['bf16_packed_vs_per_row']:.3e}, sdpa vs flex per-row "
+        f"{metrics['bf16_sdpa_vs_flex_per_row']:.3e}"
+    )
+    checks["loss_matches_per_row"] = abs(loss_p - loss_s) <= 5e-3 * max(1.0, abs(loss_s))
+    checks["grads_inside_the_floor"] = verdict.inside_the_floor
+    checks["grads_point_the_same_way"] = verdict.points_the_same_way
+
+
 def run_gemma(ctx) -> dict:
     model, tokenizer = _load_gemma_policy(ctx)
     vocab = len(tokenizer)
@@ -333,11 +406,13 @@ def run_gemma(ctx) -> dict:
     ids, mask, keep = stacked(batch)
     checks, metrics = {}, {}
 
-    def graphs(phase: str) -> int:
-        metrics[f"graphs_after_{phase}"] = torch._dynamo.utils.counters["stats"]["unique_graphs"]
-        return metrics[f"graphs_after_{phase}"]
+    def flex_graphs(phase: str) -> int:
+        """Compiled variants of FlexAttention alone: the head's log-prob tiles compile theirs at the first loss
+        forward on either path."""
+        metrics[f"flex_graphs_after_{phase}"] = len(_debug_get_cache_entry_list(flex_attention.__code__))
+        return metrics[f"flex_graphs_after_{phase}"]
 
-    graphs("load")
+    flex_graphs("load")
     plan = _plan(batch, MOE_BUDGET)
     order = torch.tensor(plan.order, device=ctx.device)
 
@@ -355,7 +430,7 @@ def run_gemma(ctx) -> dict:
     # FSDP2's own hooks finish each backward here, as in every window below.
     warmed._finish_fsdp2_backward = lambda _model: None
     warmed._warm_packed_row_kernels(full_bin=True)
-    compiled = graphs("warm_up")
+    compiled = flex_graphs("warm_up")
 
     def recompute_matches_per_row_on_the_family_kernels():
         per_row_host = host()
@@ -364,7 +439,6 @@ def run_gemma(ctx) -> dict:
         matmul = sdpa_flex_sliding._matmul_global_attention
         with torch.no_grad():
             per_row = per_row_host._scored_rows(model, ids, mask, keep, None)
-        graphs("per_row_recompute")
         with (
             kernel_calls() as calls,
             patch.object(
@@ -374,7 +448,7 @@ def run_gemma(ctx) -> dict:
             ),
         ):
             packed = packed_scores(ids)
-        graphs("packed_recompute")
+        flex_graphs("recompute")
         real = mask[:, -keep:].bool()
         diff = (packed - per_row).abs()[real].mean().item()
         metrics.update(recompute_mean_abs_diff=diff, flex_calls=calls[attn], matmul_calls=len(matmul_calls))
@@ -399,13 +473,13 @@ def run_gemma(ctx) -> dict:
         assert metrics["victim_drift"] > 1e-3, "the edit must reach the row it changed"
 
     def nothing_compiles_after_the_warm_up():
-        compiled_by_the_end = graphs("windows")
-        assert compiled_by_the_end == compiled, f"{compiled_by_the_end} compiled graphs after the warm-up's {compiled}"
+        by_the_end = flex_graphs("windows")
+        assert compiled > 0, "premise: the warm-up compiled no FlexAttention graph"
+        assert by_the_end == compiled, f"{by_the_end} FlexAttention graphs after the warm-up's {compiled}"
 
     record_check(checks, "recompute_matches_per_row", recompute_matches_per_row_on_the_family_kernels)
     record_check(checks, "changing_one_row_moves_no_other", changing_one_row_moves_no_other)
-    graphs("isolation")
-    _check_window(dense_model, reference_model, batch, MOE_BUDGET, checks, metrics)
+    _check_gemma_windows(dense_model, reference_model, batch, checks, metrics)
     record_check(checks, "nothing_compiles_after_the_warm_up", nothing_compiles_after_the_warm_up)
     return {"checks": checks, "metrics": metrics}
 
