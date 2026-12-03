@@ -1,0 +1,124 @@
+# the coding benchmark sized for the rerun: four launches with fresh servers inside 30 minutes. every token cap of
+# gemma4-26b-codeforces.yaml halved, 64 episodes a step, 2 steps. model, parallelism, environment and loss keys from
+# examples/grpo/environmental/gemma4/vllm/gemma4-26b-a4b-code-contests-full-ep1.yaml. changed from the recipe: the
+# dataset, no audit judge, capped turns and episodes, a short grade, fewer episodes a step, no eval, tensorboard.
+# launch as the recipe: 2 vllm servers on gpus 4-7 at ports 8000 and 8001, the trainer on gpus 0-3.
+
+model_name_or_path: google/gemma-4-26B-A4B-it
+model_revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52
+chat_template: jinja-templates/gemma4/gemma4-reasoning-effort.jinja
+force_chat_template: true
+attn_implementation: sdpa
+
+expert_parallel_size: 1
+fsdp_reshard_after_forward: true
+
+use_peft: false
+
+environment_type: codeforces
+# 1 submission + 3 scratchpad runs + one spare turn, as the qwen development config
+max_turns: 5
+environment_kwargs:
+  language: python
+  # grading is cpu time inside the round: keep it short so generation, not the sandbox, sets the round
+  timeout_per_test: 2
+  max_grading_seconds: 30
+  stop_on_first_failure: true
+  max_observation_chars: 2000
+  reasoning_effort: random
+  max_length_cutoff_recoveries: 2
+  reasoning_effort_profiles:
+    low: {reasoning_budget: 40000, reasoning_price: 0.008, max_submissions: 1, max_test_calls: 2}
+    medium: {reasoning_budget: 50000, reasoning_price: 0.006, max_submissions: 2, max_test_calls: 4}
+    high: {reasoning_budget: 60000, reasoning_price: 0.004, max_submissions: 3, max_test_calls: 6}
+  submission_reward: 0.1
+  verdict_detail: outcome
+  resubmission_penalty: 0.2
+  no_tool_use_penalty: 0.2
+  turn_overflow_penalty: 0.35
+  length_cutoff_penalty: 0.08
+  tool_error_penalty: 0.05
+# the rerun has no key for the recipe's audit judge
+rewards:
+  - source: environment
+
+# 8 actors a rank: the job sees every core of its host, ray sizes its pools by that, and a launch at 96 died
+# before its first round
+rollout_actor_budget: 32
+max_concurrent_rollouts: 50
+
+# the recipe's two servers
+rollout_server_configs:
+- url: "http://localhost:8000"
+  group_port: 51216
+- url: "http://localhost:8001"
+  group_port: 51217
+
+rollout_connection_timeout: 180.0
+request_timeout: 1200.0
+max_retries: 1
+episode_timeout: 2700
+
+rollout_temperature: 1.0
+rollout_top_p: 1.0
+# half of gemma4-26b-codeforces.yaml's caps, the turn, its answer room and the episode alike
+rollout_max_tokens: 1024
+rollout_max_answer_tokens: 512
+rollout_max_episode_tokens: 3072
+rollout_reasoning_end_token: "<channel|>"
+reasoning_floor: 0.25
+reasoning_price_cap: 0.28
+
+# halo's own overlap is part of the base
+enable_prefetch: true
+
+dataset:
+- 4yk/code-contests-codeforces-verifiable-rl:r1500-2600
+max_prompt_length: null
+
+num_generations: 8
+use_chunked_grpo_logprobs: true
+loss_type: dapo
+beta: 0.0
+num_iterations: 1
+epsilon: 0.2
+isr_geo_band_min: 0.95
+isr_geo_band_max: 1.05
+isr_veto_min: 1.0e-4
+isr_opsm_delta: 0.05
+skip_update_masked_frac: 0.4
+early_stop_on_skipped_updates: true
+scale_rewards_std_floor: 0.2
+num_generations_eval: 1
+scale_rewards: batch
+drop_degenerate_groups: true
+balance_token_mass: true
+top_entropy_quantile: 1.0
+mask_truncated_completions: false
+
+# 4 ranks x 16 = 64 episodes a step, two groups a rank (the recipe trains 96, which does not fit the rerun)
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+max_steps: 2
+# the recipe's rate: the policy must not drift inside a measured window
+learning_rate: 2.0e-07
+lr_scheduler_type: constant
+warmup_steps: 0
+seed: 42
+data_seed: 42
+
+moe_balancing: none
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+fp32_grad_reduce: true
+
+output_dir: /tmp/out
+eval_strategy: "no"
+eval_on_start: false
+save_strategy: "no"
+
+logging_steps: 1
+logging_first_step: true
+report_to: [tensorboard]
+log_phase_times: true

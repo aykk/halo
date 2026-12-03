@@ -1,6 +1,6 @@
 """per-launch tables of one comparison, from the AA_STEP lines of its trainer job log.
 
-usage: python aa_table.py <trainer.log> [samples per step, default 48]
+usage: python aa_table.py <trainer.log> [samples per step, default 48] [first measured step, default 3]
 """
 
 import json
@@ -32,7 +32,7 @@ def print_table(headers: list[str], rows: list[list[str]]) -> None:
         print("  ".join(cells).rstrip())
 
 
-def main(path: str, samples_per_step: int = 48) -> None:
+def main(path: str, samples_per_step: int = 48, from_step: int = 3) -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     found = defaultdict(list)
     with open(path, encoding="utf-8", errors="replace") as handle:
@@ -46,9 +46,9 @@ def main(path: str, samples_per_step: int = 48) -> None:
     }
     rows = []
     for tag, steps in launches.items():
-        # steps 3 on, as the kit's scorer measures: the wall at index i closes step i + 2
-        window = step_walls(steps)[1:]
-        measured = [step for step in steps if step["step"] >= 3]
+        # the scorer's window: the wall at index i closes step i + 2
+        window = step_walls(steps)[from_step - 2 :]
+        measured = [step for step in steps if step["step"] >= from_step]
         update = statistics.fmean(sum(scalar(step, f"phase_time/{phase}_s") for phase in UPDATE) for step in measured)
         rows.append(
             [
@@ -77,10 +77,10 @@ def main(path: str, samples_per_step: int = 48) -> None:
     ]
     print_table(["launch", *(f"step {number}" for number in range(2, most + 1))], rows)
 
-    print("\nupdate by phase (s), mean of steps 3 to last:")
+    print(f"\nupdate by phase (s), mean of steps {from_step} to last:")
     rows = []
     for tag, steps in launches.items():
-        measured = [step for step in steps if step["step"] >= 3]
+        measured = [step for step in steps if step["step"] >= from_step]
         rows.append(
             [
                 tag,
@@ -93,4 +93,4 @@ def main(path: str, samples_per_step: int = 48) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], *(int(arg) for arg in sys.argv[2:3]))
+    main(sys.argv[1], *(int(arg) for arg in sys.argv[2:4]))

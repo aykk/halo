@@ -9,6 +9,8 @@ HEAD_COMMIT=${HEAD_COMMIT:-$BASE_COMMIT}
 ORDER=${ORDER:-"base head head base base head"}
 RANKS=${RANKS:-2}
 SERVER_COUNT=${SERVER_COUNT:-1}
+# the first step of the scorer's window: the kit's 3, or 2 for a launch of two steps
+FROM_STEP=${FROM_STEP:-3}
 # trainer and server gpus together, the count the kit's rate divides by
 GPUS=${GPUS:-3}
 # the job sees every core of its host and is granted fewer
@@ -44,12 +46,17 @@ else
 fi
 mkdir -p /tmp/logs /tmp/results
 
-# one config for both sides: the payload's, plus the servers this job group started
-{
-  cat /tmp/payload/bench.yaml
-  echo "rollout_server_configs:"
-  for n in $(seq 0 $((SERVER_COUNT - 1))); do echo "- url: \"http://$HOST:$((8000 + n))\""; done
-} > "$CONFIG"
+# one config for both sides: the payload's as it is where it names its servers (a config a rerun launches with no
+# script around it), else the payload's plus the servers this job group started
+if grep -q '^rollout_server_configs:' /tmp/payload/bench.yaml; then
+  cp /tmp/payload/bench.yaml "$CONFIG"
+else
+  {
+    cat /tmp/payload/bench.yaml
+    echo "rollout_server_configs:"
+    for n in $(seq 0 $((SERVER_COUNT - 1))); do echo "- url: \"http://$HOST:$((8000 + n))\""; done
+  } > "$CONFIG"
+fi
 
 healthy() {
   for n in $(seq 0 $((SERVER_COUNT - 1))); do
@@ -102,7 +109,8 @@ for side in $ORDER; do
   echo "AA_PACKED $i $side $(grep -a -m1 -o 'Packed micro-batches.*' "$log" | cut -c1-200 || true)"
   # the base's scorer scores both sides, so the head's own copy never scores the head
   python /tmp/base/scripts/benchmarks/reference/rl_metrics.py grpo-environmental "$out" --config "$CONFIG" \
-    --gpus "$GPUS" --log "$log" --out "/tmp/results/$i-$side.json" --tree "$tree" || fail "scorer refused launch $i"
+    --gpus "$GPUS" --log "$log" --out "/tmp/results/$i-$side.json" --tree "$tree" --from-step "$FROM_STEP" \
+    || fail "scorer refused launch $i"
   python /tmp/payload/job/dump_scalars.py "$out" | sed "s/^BASELINE_STEP /AA_STEP $i-$side /"
   # launch 1 fetched the model and the dataset; every later launch reads the same cached copies
   export HF_HUB_OFFLINE=1

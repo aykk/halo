@@ -2,7 +2,8 @@
 
 usage: python launch_aa.py <name> [--model qwen|gemma] [--config <file under configs/>] [--order "base head ..."]
     [--head-diff] [--env KEY=VALUE]... [--trainer-flavor h200x4] [--server-flavor h200x4] [--servers 2]
-    [--server-flags "..."] [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]] [--dry-run]
+    [--server-flags "..."] [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]] [--from-step 3]
+    [--dry-run]
 
 --one-node runs servers and trainer in one job of that flavor, the server image's files unpacked beside the trainer's:
 the trainer takes --ranks gpus (default half) and the servers share the rest.
@@ -127,6 +128,7 @@ def main() -> None:
         "SERVER_COUNT": str(servers),
         "GPUS": str(ranks + server_gpus),
         "CORES": str(VCPUS_PER_GPU * ranks - SPARE_VCPUS),
+        "FROM_STEP": option("--from-step", "3"),
         **dict(pair.split("=", 1) for pair in options("--env")),
     }
     if one_node:
