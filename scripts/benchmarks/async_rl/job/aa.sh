@@ -141,6 +141,11 @@ for side in $ORDER; do
   kill "$memory_sampler" "$task_sampler" "$engine_sampler" $ready_watch 2>/dev/null
   # seconds from the trainer's start to each startup phase, and the engines' load over the launch
   echo "AA_STARTUP $i $side $(python3 /tmp/payload/job/telemetry.py startup "$log.ts" "$start")"
+  # STARTUP_TRACE prints the trainer's log lines up to its first step, each at its second from the start, once each
+  if [ -n "${STARTUP_TRACE:-}" ]; then
+    awk -v t0="$start" '/'"'"'loss'"'"'/ { exit } / - (INFO|WARNING) - / { text = substr($0, index($0, " - ") + 3, 150); if (!seen[text]++) printf "AA_TRACE %d %s\n", $1 - t0, text }' \
+      "$log.ts" | head -n 200
+  fi
   echo "AA_ENGINES $i $side $(python3 /tmp/payload/job/telemetry.py engines "/tmp/logs/$i-$side.engines")"
   echo "AA_TASKS_PEAK $i $side $(sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 1 | cut -c1-300)"
   peaks=$(awk -F', ' '$2 > peak[$1] { peak[$1] = $2 } END { for (gpu in peak) print gpu ":" peak[gpu] }' "/tmp/logs/$i-$side.mem" | sort -n)
