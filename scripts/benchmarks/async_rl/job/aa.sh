@@ -98,8 +98,19 @@ for side in $ORDER; do
   out=/tmp/out/$i-$side
   log=/tmp/logs/$i-$side.log
   server_start=$(date +%s)
-  fresh_servers || fail "servers not healthy before launch $i"
-  echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))"
+  if [ -n "${OVERLAP_START:-}" ]; then
+    # the trainer starts beside the fresh servers and waits for them itself, through rollout_connection_timeout
+    curl -sf -m 120 "$CONTROL/restart" >/dev/null || fail "servers did not restart before launch $i"
+    ( until healthy; do sleep 2; done; echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))" ) &
+    ready_watch=$! overlap="--rollout_connection_timeout 900"
+  else
+    fresh_servers || fail "servers not healthy before launch $i"
+    echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))"
+    ready_watch="" overlap=""
+  fi
+  # each engine's running and waiting requests, kv use and generated tokens, every 5 s
+  python3 /tmp/payload/job/telemetry.py sample "$HOST" "$SERVER_COUNT" > "/tmp/logs/$i-$side.engines" 2>/dev/null &
+  engine_sampler=$!
   cd "$tree"
   echo "AA_LAUNCH $i $side commit $(git rev-parse HEAD) imports $(PYTHONPATH=$tree python -c 'import halo; print(halo.__file__)')"
   start=$(date +%s)
@@ -122,10 +133,14 @@ for side in $ORDER; do
   pin=""
   [ "$CORES" -gt 0 ] && pin="taskset -c 0-$((CORES - 1))"
   env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree $pin torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
-    "$CONFIG" --output_dir="$out" ${TRAINER_ARGS:-} > "$log" 2>&1 \
+    "$CONFIG" --output_dir="$out" ${TRAINER_ARGS:-} $overlap 2>&1 \
+    | tee "$log" | python3 -u /tmp/payload/job/telemetry.py stamp > "$log.ts" \
     || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; echo "AA_TASKS_PEAK"; sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 5 | cut -c1-300; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
-  kill "$memory_sampler" "$task_sampler" 2>/dev/null
+  kill "$memory_sampler" "$task_sampler" "$engine_sampler" $ready_watch 2>/dev/null
+  # seconds from the trainer's start to each startup phase, and the engines' load over the launch
+  echo "AA_STARTUP $i $side $(python3 /tmp/payload/job/telemetry.py startup "$log.ts" "$start")"
+  echo "AA_ENGINES $i $side $(python3 /tmp/payload/job/telemetry.py engines "/tmp/logs/$i-$side.engines")"
   echo "AA_TASKS_PEAK $i $side $(sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 1 | cut -c1-300)"
   peaks=$(awk -F', ' '$2 > peak[$1] { peak[$1] = $2 } END { for (gpu in peak) print gpu ":" peak[gpu] }' "/tmp/logs/$i-$side.mem" | sort -n)
   echo "AA_PEAK_MIB $i $side" $peaks

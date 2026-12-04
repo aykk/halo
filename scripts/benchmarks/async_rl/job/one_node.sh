@@ -52,6 +52,10 @@ bash /tmp/payload/job/aa.sh
 code=$?
 echo "AA_SERVER_LOG"
 grep -a -E "init engine|Model loading took|Traceback|Error" /tmp/servers.log | cut -c1-300 | sort | uniq -c | sort -rn | head -n 20
+# each restart's engine phases, where a fresh server's start goes
+echo "AA_SERVER_PHASES"
+grep -a -E "Starting vLLM|Model loading took|torch.compile take|Graph capturing finished|init engine|Application startup complete" \
+  /tmp/servers.log | cut -c1-220 | tail -n 120
 if [ "$code" -ne 0 ]; then
   # an engine error's cause sits above the api server's traceback, which fills the tail
   echo "AA_SERVER_ERROR_CONTEXT"
