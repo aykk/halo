@@ -102,7 +102,16 @@ for side in $ORDER; do
   if [ -n "${OVERLAP_START:-}" ]; then
     # the trainer starts beside the fresh servers and waits for them itself, through rollout_connection_timeout
     curl -sf -m 120 "$CONTROL/restart" >/dev/null || fail "servers did not restart before launch $i"
-    ( until healthy; do sleep 2; done; echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))" ) &
+    # a server that dies or hangs at start stops the trainer at once, not after its 900 s wait
+    (
+      for _ in $(seq 1 $(( ${SERVER_WAIT:-1200} / 2 ))); do
+        healthy && { echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))"; exit 0; }
+        curl -sf -m 5 "$CONTROL/alive" >/dev/null || break
+        sleep 2
+      done
+      echo "AA_SERVER_DIED"
+      pkill -f torchrun
+    ) &
     ready_watch=$! overlap="--rollout_connection_timeout=900"
   else
     fresh_servers || fail "servers not healthy before launch $i"
