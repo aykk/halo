@@ -46,5 +46,10 @@ bash /tmp/payload/job/aa.sh
 code=$?
 echo "AA_SERVER_LOG"
 grep -a -E "init engine|Model loading took|Traceback|Error" /tmp/servers.log | cut -c1-300 | sort | uniq -c | sort -rn | head -n 20
-[ "$code" -eq 0 ] || tail -n 60 /tmp/servers.log | cut -c1-400
+if [ "$code" -ne 0 ]; then
+  # an engine error's cause sits above the api server's traceback, which fills the tail
+  echo "AA_SERVER_ERROR_CONTEXT"
+  grep -a -n -B 25 -m 1 -E "Error|cancelled" /tmp/servers.log | cut -c1-400
+  tail -n 60 /tmp/servers.log | cut -c1-400
+fi
 exit "$code"
