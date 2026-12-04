@@ -79,7 +79,8 @@ healthy() {
 fresh_servers() {
   curl -sf -m 120 "$CONTROL/restart" >/dev/null || return 1
   sleep 5
-  for _ in $(seq 1 240); do
+  # SERVER_WAIT caps the wait in seconds: a server that hangs at start costs no more than that
+  for _ in $(seq 1 $(( ${SERVER_WAIT:-1200} / 5 ))); do
     healthy && return 0
     curl -sf -m 5 "$CONTROL/alive" >/dev/null || { echo "AA_SERVER_DIED"; return 1; }
     sleep 5
@@ -102,7 +103,7 @@ for side in $ORDER; do
     # the trainer starts beside the fresh servers and waits for them itself, through rollout_connection_timeout
     curl -sf -m 120 "$CONTROL/restart" >/dev/null || fail "servers did not restart before launch $i"
     ( until healthy; do sleep 2; done; echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))" ) &
-    ready_watch=$! overlap="--rollout_connection_timeout 900"
+    ready_watch=$! overlap="--rollout_connection_timeout=900"
   else
     fresh_servers || fail "servers not healthy before launch $i"
     echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))"
@@ -128,7 +129,7 @@ for side in $ORDER; do
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
     | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
-  # TRAINER_ARGS overrides config keys on both sides alike, for a development point (a step count, a prefetch depth)
+  # TRAINER_ARGS overrides config keys on both sides alike (--key=value), for a development point (a step count)
   # CORES=0 leaves the trainer unpinned, for a host that grants every core it shows
   pin=""
   [ "$CORES" -gt 0 ] && pin="taskset -c 0-$((CORES - 1))"
