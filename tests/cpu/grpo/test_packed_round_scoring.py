@@ -96,6 +96,32 @@ def test_the_packed_build_scores_one_call_per_bin_not_one_per_row():
     assert 1 < len(calls) <= _SLOTS and sum(calls) == len(_LENGTHS)
 
 
+def test_the_loss_slots_leave_out_rows_without_a_loss_token_that_the_scoring_pass_still_scores():
+    """Rows 0 and 1 form a degenerate group and row 2 is a negative-only turn under a positive advantage: no loss
+    token is left on them, so no slot trains them, yet the no-grad pass, whose IS metrics read every row, scores them."""
+    scored = []
+
+    def recording(model, ids, mask, keep, compute_entropy=False):
+        scored.append(ids.size(0))
+        return _rowwise_scores(model, ids, mask, keep)
+
+    rows = [row(list(range(3, 3 + n)), sampling=[-0.1] * n, negative_only=i == 2) for i, n in enumerate(_LENGTHS)]
+    host = batch_host(rows, torch.zeros(1), training=True, is_correction=True)
+    host.args.steps_per_generation = _SLOTS
+    host.async_config = AsyncRolloutConfig(train_on_sampled_tokens=False, packed_microbatch_tokens=16)
+    host._get_per_token_logps_and_entropies = recording
+    host._packs_microbatches, host._packed_dispatch_ceiling = True, None
+    host._broadcast_tensors_from_tp_leader = lambda tensors: tensors
+    host._get_tp_or_etp_process_group = lambda: None
+    slots = build(host, [episode(r) for r in (1.0, 1.0, *_REWARDS[2:])])
+    assert sum(scored) == len(_LENGTHS), "the no-grad pass must still score the rows the loss leaves out"
+    slot_rows = slots[SLOT_ROWS_KEY]
+    assert sorted(slot_rows[slot_rows >= 0].tolist()) == list(range(3, len(_LENGTHS)))
+    store = host._round_store
+    assert store is not None and store["advantages"].size(0) == len(_LENGTHS), "the round store keeps every row"
+    assert not (store["completion_mask"][:3] * store["tool_mask"][:3]).any()
+
+
 @pytest.fixture
 def llama_scoring_host():
     host = scoring_host(tiny_llama(_VOCAB, 0), None, chunks=_SLOTS, accelerator=single_process_accelerator())

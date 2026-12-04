@@ -15,6 +15,7 @@ from halo.trainers.grpo.rounds.microbatch_plan import (
     first_fit_decreasing,
     local_bin_count,
     partition_rows,
+    plan_round_microbatches,
 )
 from tests.common.length_deal import (
     PACKED_DENSE_BUDGET,
@@ -111,6 +112,36 @@ def test_a_round_with_no_row_anywhere_still_runs_one_inert_bin(monkeypatch):
     assert all(plan.num_bins == 1 and plan.rows_per_bin == 1 and plan.bins == ((),) for plan in plans)
     rows, active = build_slot_layout(plans[0])
     assert rows == [-1] * SLOTS and active[-1] == 1
+
+
+def _attention(lengths: list[int], dummy_rows: int = 0) -> torch.Tensor:
+    mask = (torch.arange(max(lengths)) < torch.tensor(lengths)[:, None]).long()
+    return torch.cat([mask, torch.zeros(dummy_rows, mask.size(1), dtype=torch.long)])
+
+
+def test_rows_without_a_loss_token_hold_no_bin_and_keep_their_round_index(monkeypatch):
+    monkeypatch.setattr(plan_module, "rank_max", lambda values: values)
+    lengths = _lengths(10, 4, high=60)
+    trained = torch.tensor([1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 0], dtype=torch.bool)
+    kept = [0, 2, 3, 6, 7, 9]
+    plan = plan_round_microbatches(_attention(lengths, 2), 2, budget=120, slots=SLOTS, ceiling=None, trained=trained)
+    assert sorted(plan.order) == kept and plan.round_rows == 12
+    assert plan.num_bins == len(first_fit_decreasing([lengths[row] for row in kept], 120))
+    assert all(sum(lengths[row] for row in rows) <= max(120, max(lengths)) for rows in plan.bins)
+    every = plan_round_microbatches(_attention(lengths, 2), 2, budget=120, slots=SLOTS, ceiling=None)
+    assert sorted(every.order) == list(range(10)), "without a trained mask every real row holds a bin"
+
+
+def test_a_rank_with_no_trained_row_runs_its_peers_bins_on_filler(monkeypatch):
+    per_rank = [_lengths(9, 6, high=400), []]
+    monkeypatch.setattr(plan_module, "rank_max", _World(per_rank, 800, None).rank_max)
+    untrained = torch.zeros(3, dtype=torch.bool)
+    plan = plan_round_microbatches(_attention([5, 9, 3]), 0, budget=800, slots=SLOTS, ceiling=None, trained=untrained)
+    needed = len(first_fit_decreasing(per_rank[0], 800))
+    assert plan.num_bins == needed > 1 and all(not rows for rows in plan.bins)
+    rows, active = build_slot_layout(plan)
+    assert set(rows) == {-1} and sum(active) == needed * plan.rows_per_bin
+    assert all(active[-plan.rows_per_bin :]), "the window's last slot must be real"
 
 
 def test_a_multi_turn_round_that_needs_more_bins_than_slots_is_relaxed_never_refused(monkeypatch):

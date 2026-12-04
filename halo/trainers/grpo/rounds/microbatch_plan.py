@@ -111,15 +111,26 @@ def agree_microbatch_geometry(
 
 
 def plan_round_microbatches(
-    attention_mask: torch.Tensor, num_dummy_rows: int, *, budget: int, slots: int, ceiling: int | None
+    attention_mask: torch.Tensor,
+    num_dummy_rows: int,
+    *,
+    budget: int,
+    slots: int,
+    ceiling: int | None,
+    trained: torch.Tensor | None = None,
 ) -> MicrobatchPlan:
     """COLLECTIVE. :func:`agree_microbatch_geometry` over the round's rows, read off their ``[rows, width]`` attention
-    mask. The last ``num_dummy_rows`` rows pad the round across ranks and hold no bin."""
+    mask. The last ``num_dummy_rows`` rows pad the round across ranks and hold no bin, nor does a row ``trained``
+    marks ``False``: a row with no loss token adds nothing to the loss or its gradient."""
     attended = attention_mask.sum(dim=1).clamp(min=MIN_ROW_TOKENS)
-    real_rows = attended.numel() - num_dummy_rows
-    return agree_microbatch_geometry(
-        attended[:real_rows].tolist(), budget, slots=slots, ceiling=ceiling, round_rows=attended.numel()
+    held = torch.arange(attended.numel() - num_dummy_rows, device=attended.device)
+    if trained is not None:
+        held = held[trained[: held.numel()].bool()]
+    plan = agree_microbatch_geometry(
+        attended[held].tolist(), budget, slots=slots, ceiling=ceiling, round_rows=attended.numel()
     )
+    rows = held.tolist()
+    return dataclasses.replace(plan, bins=tuple(tuple(rows[row] for row in bin_rows) for bin_rows in plan.bins))
 
 
 def build_slot_layout(plan: MicrobatchPlan) -> tuple[list[int], list[int]]:

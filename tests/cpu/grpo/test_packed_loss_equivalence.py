@@ -11,6 +11,7 @@ import pytest
 import torch
 from trl import GRPOConfig
 
+from halo.trainers.grpo.rounds.microbatch_plan import plan_round_microbatches
 from halo.trainers.grpo.rounds.packed_rounds import LOSS_SCALE_KEY, SLOT_IS_ACTIVE_KEY
 from halo.trainers.grpo.rounds.row_order import (
     MICROBATCH_INVARIANT_LOSS_TYPES,
@@ -55,7 +56,7 @@ def _legacy(batch: dict, loss_type: str, iterations: int) -> tuple[float, list[t
     return train_window(host, batch)
 
 
-def _packed(batch: dict, loss_type: str, iterations: int, *, scaled: bool = True):
+def _packed(batch: dict, loss_type: str, iterations: int, *, scaled: bool = True, plan=None):
     host = packed_host(
         tiny_llama(_VOCAB, 0),
         slots=_SLOTS,
@@ -65,7 +66,7 @@ def _packed(batch: dict, loss_type: str, iterations: int, *, scaled: bool = True
     )
     if not scaled:
         host._scale_packed_loss = lambda loss, inputs: loss
-    return train_window(host, batch, _plan(batch))
+    return train_window(host, batch, plan or _plan(batch))
 
 
 _close = partial(windows_close, rel=1e-5, grad_rtol=1e-4)
@@ -97,6 +98,46 @@ def test_without_the_rescale_only_the_token_global_losses_survive_packing(loss_t
     assert _close((raw[0] * exact, [g * exact for g in raw[1]]), legacy)
     off = rows * ga / _ROWS
     assert not _close((raw[0] * off, [g * off for g in raw[1]]), legacy), "num_iterations would multiply the gradient"
+
+
+def _round_with_untrained_rows() -> tuple[dict, torch.Tensor]:
+    """A round in which four rows carry no loss token: two left out of both masks (a dropped trajectory's) and two of
+    the loss mask alone (a negative-only turn under a non-negative advantage). Returns it and the rows that train."""
+    batch = _round()
+    for row in (1, 6):
+        batch["completion_mask"][row] = 0
+        batch["tool_mask"][row] = 0
+    for row in (3, 11):
+        batch["tool_mask"][row] = 0
+    loss_mask = batch["completion_mask"] * batch["tool_mask"]
+    batch["num_items_in_batch"] = loss_mask.sum()
+    return batch, loss_mask.any(dim=1)
+
+
+def _trained_plan(batch: dict, trained: torch.Tensor):
+    attention = torch.cat([batch["prompt_mask"], batch["completion_mask"]], dim=1)
+    return plan_round_microbatches(attention, 0, budget=_BUDGET, slots=_SLOTS, ceiling=None, trained=trained)
+
+
+@pytest.mark.parametrize("iterations", [1, 2])
+@pytest.mark.parametrize("loss_type", _ADMITTED)
+def test_a_window_without_its_rows_that_carry_no_loss_token_equals_the_full_window(loss_type, iterations):
+    batch, trained = _round_with_untrained_rows()
+    plan = _trained_plan(batch, trained)
+    assert sorted(plan.order) == trained.nonzero().flatten().tolist() and trained.sum() == _ROWS - 4
+    full = _packed(batch, loss_type, iterations, plan=plan_for(batch, _BUDGET, _SLOTS, _ROWS))
+    assert abs(full[0]) > 1e-4, "a vanishing loss compares nothing"
+    assert _close(_packed(batch, loss_type, iterations, plan=plan), full)
+    assert _close(full, _legacy(batch, loss_type, iterations))
+
+
+def test_leaving_out_a_row_that_carries_a_loss_token_changes_the_window():
+    """Negative control of the equality above: the comparison sees a single trained row go missing."""
+    batch, trained = _round_with_untrained_rows()
+    full = _packed(batch, "dapo", 1, plan=_trained_plan(batch, trained))
+    short = trained.clone()
+    short[int(trained.nonzero()[0])] = False
+    assert not _close(_packed(batch, "dapo", 1, plan=_trained_plan(batch, short)), full)
 
 
 def test_bnpos_loss_reads_which_rows_share_a_bin():

@@ -242,6 +242,10 @@ class StepBatchMixin:
             num_generations,
             mode,
         )
+        if plan is not None:
+            # The scoring passes binned every row, as the IS metrics read them all; the loss bins only rows with a loss
+            # token. Gated like the first plan, so every rank agrees this one too.
+            plan = self._plan_round(step.attention_mask, num_dummy_rows, trained=loss_mask.any(dim=1))
 
         result = {
             "prompt_ids": step.prompt_ids,
@@ -590,7 +594,8 @@ class StepBatchMixin:
         world = self._world_metrics
         completion_mask, negative_only, device = step.completion_mask, step.negative_only, step.completion_mask.device
         (tool_mask,) = narrow_loss_masks(negative_only & (advantages >= 0), step.tool_mask)
-        # Excluded rows still run the forward, so every rank's collective sequence matches.
+        # Excluded rows keep their rows: the scoring passes read every row, and a packed round's loss plan, agreed
+        # world-wide, leaves them out of the loss forward.
         if mode == "train":
             # An env-invalid episode's forced failure-reward advantage is noise, so its tokens go too.
             drop_traj = ~valid_mask

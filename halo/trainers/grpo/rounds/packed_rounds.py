@@ -102,14 +102,18 @@ class PackedRoundMixin:
             ids = torch.zeros(2, length, dtype=torch.long, device=self.accelerator.device)
             self._warm_scoring_pass(ids, keep, compute_entropy=False)
 
-    def _plan_round(self, attention_mask: torch.Tensor, num_dummy_rows: int = 0) -> MicrobatchPlan:
-        """COLLECTIVE. The round's real rows planned into bins, the world's bin count and widest bin agreed."""
+    def _plan_round(
+        self, attention_mask: torch.Tensor, num_dummy_rows: int = 0, trained: torch.Tensor | None = None
+    ) -> MicrobatchPlan:
+        """COLLECTIVE. The round's real rows planned into bins (only those ``trained`` marks, where given), the
+        world's bin count and widest bin agreed."""
         return plan_round_microbatches(
             attention_mask,
             num_dummy_rows,
             budget=self._packed_microbatch_tokens,
             slots=self.args.steps_per_generation,
             ceiling=self._packed_dispatch_ceiling,
+            trained=trained,
         )
 
     @contextlib.contextmanager
