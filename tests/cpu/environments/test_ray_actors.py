@@ -274,6 +274,55 @@ async def test_a_type_registered_in_this_process_builds_in_the_actors(isolated_r
         ray.shutdown()
 
 
+async def test_a_prestarted_pool_is_the_one_the_start_drives():
+    """The actors a rank prestarts are the ones its manager drives: a second spawn would boot the pool twice and leave
+    the first alive beside it, holding its processes until the job ends."""
+    if ray.is_initialized():
+        ray.shutdown()
+    ray.init(**ray_init_kwargs(num_cpus=2))
+    try:
+        ray_actors.prestart_environment_actors(1, "react_math", {"max_turns": 3})
+        prestarted = [actor._actor_id for actor in ray_actors._prestarted.actors]
+        manager = RolloutManager(1, "react_math", {"max_turns": 3}, ["http://localhost:8000"], RolloutConfig(), 1)
+        await asyncio.wait_for(manager.start(), 60)
+        assert [actor._actor_id for actor in manager._actors] == prestarted
+        assert ray_actors._prestarted is None, "a pool once adopted must not be handed to a second manager"
+        await asyncio.wait_for(manager.shutdown(), 30)
+    finally:
+        ray.shutdown()
+
+
+async def test_a_prestarted_pool_of_another_shape_is_killed_and_a_new_one_starts():
+    """A pool built for another config would run episodes the trainer did not configure; left alive, nothing stops it."""
+    if ray.is_initialized():
+        ray.shutdown()
+    ray.init(**ray_init_kwargs(num_cpus=2))
+    try:
+        ray_actors.prestart_environment_actors(1, "react_math", {"max_turns": 5})
+        stale = ray_actors._prestarted.actors[0]
+        manager = RolloutManager(1, "react_math", {"max_turns": 3}, ["http://localhost:8000"], RolloutConfig(), 1)
+        await asyncio.wait_for(manager.start(), 60)
+        assert manager._actors[0]._actor_id != stale._actor_id
+        with pytest.raises(ray.exceptions.RayActorError):
+            await asyncio.wait_for(stale.shutdown.remote(), 30)
+        await asyncio.wait_for(manager.shutdown(), 30)
+    finally:
+        ray.shutdown()
+
+
+def test_a_prestart_that_fails_leaves_the_start_to_the_trainer(monkeypatch):
+    """A raise on one rank before the trainer exists would leave its peers waiting in the next collective; the manager's
+    own start fails where every rank joins."""
+
+    def refuse(*_args):
+        raise RuntimeError("no actor today")
+
+    monkeypatch.setattr(ray, "is_initialized", lambda: True)
+    monkeypatch.setattr(ray_actors, "_spawn_pool", refuse)
+    ray_actors.prestart_environment_actors(1, "react_math", {})
+    assert ray_actors._prestarted is None
+
+
 async def test_a_pool_whose_actors_never_build_fails_its_start_and_kills_them():
     """Unbounded, the start would hold rank 0 while its peers wait in the next collective; left alive, the blocked
     actors would hold the trainer's teardown, whose shutdown call they never run."""

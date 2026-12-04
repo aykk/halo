@@ -13,6 +13,12 @@ class RolloutPoolPlan:
     warnings: tuple[str, ...]
 
 
+def actors_per_rank(num_workers: int, *, shared_cluster: bool, rollout_ranks: int, rollout_ranks_per_node: int) -> int:
+    """The budget is per node on a local Ray, split over that node's rollout ranks, and cluster-wide on a shared one,
+    split over every rollout rank; a rank gets at least one actor."""
+    return max(1, num_workers // (rollout_ranks if shared_cluster else rollout_ranks_per_node))
+
+
 def resolve_rollout_pool(
     *,
     num_workers: int,
@@ -32,7 +38,12 @@ def resolve_rollout_pool(
         scope, divisor = "the shared Ray cluster", rollout_ranks
     else:
         scope, divisor = "each node's local Ray", rollout_ranks_per_node
-    actors = max(1, num_workers // divisor)
+    actors = actors_per_rank(
+        num_workers,
+        shared_cluster=shared_cluster,
+        rollout_ranks=rollout_ranks,
+        rollout_ranks_per_node=rollout_ranks_per_node,
+    )
     if actors < min(MIN_ACTORS_PER_RANK, rows_per_round):
         warnings.append(
             f"rollout_actor_budget ({num_workers}) over {divisor} rollout ranks of {scope} leaves {actors} actor(s) "

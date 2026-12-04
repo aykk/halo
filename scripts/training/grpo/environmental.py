@@ -89,6 +89,8 @@ from halo.environments.rollout_config import (
     verify_template_reads_preserve_thinking,
     verify_template_states_effort,
 )
+from halo.environments.rollouts.ray_actors import prestart_environment_actors
+from halo.environments.rollouts.rollout_pool import actors_per_rank
 from halo.model_loading.parallel.frozen_models import (
     load_reference_model_for_on_policy_grpo,
     reject_unfit_on_policy_reference,
@@ -101,7 +103,7 @@ from halo.models.moe.config_fields import has_routed_experts
 from halo.models.moe.family_specs import llama_4_query_scale_start
 from halo.runtime.collectives import barrier, combine_across_ranks
 from halo.runtime.consensus import rank0_verdict
-from halo.runtime.ranks import is_global_main_process
+from halo.runtime.ranks import get_global_world_size, get_local_world_size, is_global_main_process
 from halo.trainers.grpo.environmental.environmental_rules import (
     reject_unsupported_score_centering,
     reject_whole_trajectory_render_of_rewritten_view,
@@ -403,6 +405,19 @@ def main():
         row_sources=(async_config,),
     )
     parallelism_config = context.parallelism_config
+    # The environment actors boot in their own processes while this one loads the model and waits on its servers, a
+    # minute a launch the trainer otherwise spends after both. Where TP or ETP leaves a rank no pool, the trainer starts
+    # it as before.
+    if not (parallelism_config.is_tp_mode or parallelism_config.is_expert_tp_mode):
+        workers = actors_per_rank(
+            async_config.rollout_actor_budget,
+            shared_cluster=async_config.ray_address is not None,
+            rollout_ranks=get_global_world_size(),
+            rollout_ranks_per_node=get_local_world_size(),
+        )
+        prestart_environment_actors(
+            workers, env_config.environment_type, env_settings, ray_address=async_config.ray_address
+        )
 
     # The family's verdict, before the datasets, the load and the server preflights it would pay for first.
     checkpoint_config, _ = probe_checkpoint(

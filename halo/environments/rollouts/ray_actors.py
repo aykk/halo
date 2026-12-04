@@ -406,6 +406,67 @@ class EnvironmentActor:
                 logger.warning("Actor %s: environment close failed", self.actor_id, exc_info=True)
 
 
+@dataclass
+class _PrestartedPool:
+    """A rank's actors started before its trainer existed, with their builds in flight."""
+
+    num_workers: int
+    env_type: Any
+    env_config: dict[str, Any]
+    pause_clock: Any
+    actors: list
+    builds: list
+
+
+_prestarted: _PrestartedPool | None = None
+
+
+def _spawn_pool(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> tuple[Any, list, list]:
+    """The pause clock, the actors and their scorer builds, each started and none awaited."""
+    # Prefer this node, or a shared cluster scatters this rank's actors. `soft` alone pins an actor to a live
+    # but saturated node indefinitely; `_spill_on_unavailable` makes the affinity a preference.
+    strategy = NodeAffinitySchedulingStrategy(
+        node_id=ray.get_runtime_context().get_node_id(), soft=True, _spill_on_unavailable=True
+    )
+    pause_clock = _RemoteEnginePauseClock.options(scheduling_strategy=strategy).remote()
+    actor_cls = EnvironmentActor.options(scheduling_strategy=strategy)
+    actors = [actor_cls.remote(i, env_type, env_config, pause_clock) for i in range(num_workers)]
+    return pause_clock, actors, [actor.build_scorers.remote() for actor in actors]
+
+
+def prestart_environment_actors(
+    num_workers: int, env_type: EnvironmentSpec, env_config: dict[str, Any], *, ray_address: str | None = None
+) -> None:
+    """Start this rank's environment actors and their builds now, so they boot in their own processes while the
+    trainer loads its model and waits on its servers; the RolloutManager that starts the same pool adopts them. A
+    failure here only logs: the manager's own start then spawns the pool and fails where every rank joins."""
+    global _prestarted
+    try:
+        if not ray.is_initialized():
+            ray.init(**ray_init_kwargs(address=ray_address))
+        spec = resolve_environment(env_type) if isinstance(env_type, str) else env_type
+        pause_clock, actors, builds = _spawn_pool(num_workers, spec, env_config)
+    except Exception as exc:
+        logger.warning(f"Environment actors not prestarted, the trainer starts them: {exc}")
+        return
+    _prestarted = _PrestartedPool(num_workers, spec, env_config, pause_clock, actors, builds)
+    logger.info(f"Prestarted {num_workers} environment actors")
+
+
+def _take_prestarted(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> _PrestartedPool | None:
+    """The prestarted pool when it is the one asked for. Another is killed: no manager would ever drive or stop it."""
+    global _prestarted
+    pool, _prestarted = _prestarted, None
+    if pool is None:
+        return None
+    if (pool.num_workers, pool.env_type, pool.env_config) == (num_workers, env_type, env_config):
+        return pool
+    logger.warning("The prestarted environment actors are not the pool asked for; killed, a new pool starts")
+    for actor in (*pool.actors, pool.pause_clock):
+        ray.kill(actor)
+    return None
+
+
 class RolloutManager:
     """Parallel rollout collection: bounded concurrency plus round-robin over both actors and server URLs."""
 
@@ -488,19 +549,15 @@ class RolloutManager:
         if not ray.is_initialized():
             # Local-mode fallback for direct library use; entry scripts have already initialized Ray with ray_address.
             ray.init(**ray_init_kwargs())
-        # Prefer this node, or a shared cluster scatters this rank's actors. `soft` alone pins an actor to a live
-        # but saturated node indefinitely; `_spill_on_unavailable` makes the affinity a preference.
-        strategy = NodeAffinitySchedulingStrategy(
-            node_id=ray.get_runtime_context().get_node_id(), soft=True, _spill_on_unavailable=True
-        )
-        self._actor_pause_clock = _RemoteEnginePauseClock.options(scheduling_strategy=strategy).remote()
-        actor_cls = EnvironmentActor.options(scheduling_strategy=strategy)
-        self._actors = [
-            actor_cls.remote(i, self.env_type, self.env_config, self._actor_pause_clock)
-            for i in range(self.num_workers)
-        ]
+        pool = _take_prestarted(self.num_workers, self.env_type, self.env_config)
+        if pool is None:
+            self._actor_pause_clock, self._actors, builds = _spawn_pool(
+                self.num_workers, self.env_type, self.env_config
+            )
+        else:
+            self._actor_pause_clock, self._actors, builds = pool.pause_clock, pool.actors, pool.builds
         self._started = True
-        built = asyncio.gather(*(actor.build_scorers.remote() for actor in self._actors))
+        built = asyncio.gather(*builds)
         try:
             # Bounded as an episode is: an actor Ray cannot place, or a constructor that hangs, would hold the start.
             await asyncio.wait_for(built, self.rollout_config.episode_timeout)

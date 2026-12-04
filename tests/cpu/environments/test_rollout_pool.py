@@ -4,7 +4,7 @@ cluster (budget cluster-wide), from one rank to 512."""
 
 import pytest
 
-from halo.environments.rollouts.rollout_pool import MIN_ACTORS_PER_RANK, resolve_rollout_pool
+from halo.environments.rollouts.rollout_pool import MIN_ACTORS_PER_RANK, actors_per_rank, resolve_rollout_pool
 
 
 def _resolve(*, ranks, address, workers=256, per_node=8, rows=24, eval_rows=None, cap=None):
@@ -76,3 +76,12 @@ def test_a_default_single_node_run_warns_of_nothing():
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+@pytest.mark.parametrize("address", [False, True])
+@pytest.mark.parametrize("ranks", [1, 4, 8, 16, 512])
+def test_the_prestart_sizes_the_pool_the_trainer_resolves(ranks, address):
+    """The entry script prestarts actors_per_rank actors and the trainer adopts them only at the size it resolves: a
+    mismatch would boot the pool twice."""
+    sized = actors_per_rank(256, shared_cluster=address, rollout_ranks=ranks, rollout_ranks_per_node=min(ranks, 8))
+    assert sized == _resolve(ranks=ranks, address=address).actors_per_rank
