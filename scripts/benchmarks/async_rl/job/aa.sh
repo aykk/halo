@@ -51,12 +51,16 @@ fi
 mkdir -p /tmp/logs /tmp/results
 
 # one config for both sides: the payload's as it is where it names its servers (a config a rerun launches with no
-# script around it), else the payload's plus the servers this job group started
-if grep -q '^rollout_server_configs:' /tmp/payload/bench.yaml; then
+# script around it), else the payload's plus the servers this job group started; a list of another length gives way
+if grep -q '^rollout_server_configs:' /tmp/payload/bench.yaml \
+  && [ "$(grep -c '^- url:' /tmp/payload/bench.yaml)" -eq "$SERVER_COUNT" ]; then
   cp /tmp/payload/bench.yaml "$CONFIG"
 else
   {
-    cat /tmp/payload/bench.yaml
+    python3 -c "import sys, yaml
+config = yaml.safe_load(open('/tmp/payload/bench.yaml'))
+config.pop('rollout_server_configs', None)
+sys.stdout.write(yaml.safe_dump(config, sort_keys=False))"
     echo "rollout_server_configs:"
     # group ports below the ephemeral range: with four servers a default port in it was already taken
     for n in $(seq 0 $((SERVER_COUNT - 1))); do
@@ -113,11 +117,12 @@ for side in $ORDER; do
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
     | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
+  # TRAINER_ARGS overrides config keys on both sides alike, for a development point (a step count, a prefetch depth)
   # CORES=0 leaves the trainer unpinned, for a host that grants every core it shows
   pin=""
   [ "$CORES" -gt 0 ] && pin="taskset -c 0-$((CORES - 1))"
   env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree $pin torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
-    "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
+    "$CONFIG" --output_dir="$out" ${TRAINER_ARGS:-} > "$log" 2>&1 \
     || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; echo "AA_TASKS_PEAK"; sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 5 | cut -c1-300; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
   kill "$memory_sampler" "$task_sampler" 2>/dev/null
