@@ -42,8 +42,10 @@ exit hangs.
 
 The environmental GRPO entry script starts each rank's actors right after the process group, so they boot while the
 model loads and the trainer waits on its servers (57 s of a Gemma launch's start ran after both before). The
-`RolloutManager` that starts the same pool, by actor count, environment and config, adopts them; a pool of another
-shape is killed and a new one started. Under TP or ETP, where a rank may lead no pool, the trainer starts it as before.
+`RolloutManager` that starts the same pool, by actor count, environment and the config as it was at the prestart,
+adopts them; a pool of another shape is killed and a new one started, and one no trainer adopted is killed when the
+launch ends. A prestart that fails only logs, leaving the start to the trainer. Under TP or ETP, where a rank may lead
+no pool, the trainer starts it as before.
 
 `EnvironmentActor` is declared `@ray.remote(max_restarts=-1)` and nothing more:
 
