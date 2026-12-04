@@ -36,6 +36,7 @@ UNPACK = "mkdir -p /tmp/payload && echo $PAYLOAD_B64 | base64 -d | tar -xz -C /t
 FLAVOR_GPUS = {"h200": 1, "h200x2": 2, "h200x4": 4, "h200x8": 8}
 # a flavor grants 23 vcpus a gpu; the trainer leaves a few to the job's own processes
 VCPUS_PER_GPU, SPARE_VCPUS = 23, 6
+TRAINER_PATHS = ("halo", "scripts/training")
 MODELS = {
     "qwen": {
         "id": "Qwen/Qwen3-4B-Instruct-2507",
@@ -127,8 +128,9 @@ def describe() -> Job:
     if "--head-diff" in sys.argv:
         manifest = (REPO / "competition" / "submission.yaml").read_text(encoding="utf-8")
         base = re.search(r'^base_commit: "([0-9a-f]{40})"$', manifest, re.M).group(1)
-        print("head diff:", ", ".join(changed_files(base, ("halo",))))
-        overlay = overlay_b64(base, ("halo",))
+        # the trainer's code: the package and its entry scripts, never the harness under scripts/benchmarks
+        print("head diff:", ", ".join(changed_files(base, TRAINER_PATHS)))
+        overlay = overlay_b64(base, TRAINER_PATHS)
     serve_args = (
         f"{model['id']} --revision {model['revision']} --dtype auto "
         '--weight-transfer-config \'{"backend":"nccl"}\' --return-tokens-as-token-ids '
