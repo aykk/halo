@@ -54,7 +54,11 @@ else
   {
     cat /tmp/payload/bench.yaml
     echo "rollout_server_configs:"
-    for n in $(seq 0 $((SERVER_COUNT - 1))); do echo "- url: \"http://$HOST:$((8000 + n))\""; done
+    # group ports below the ephemeral range: with four servers a default port in it was already taken
+    for n in $(seq 0 $((SERVER_COUNT - 1))); do
+      echo "- url: \"http://$HOST:$((8000 + n))\""
+      echo "  group_port: $((29600 + n))"
+    done
   } > "$CONFIG"
 fi
 

@@ -26,7 +26,10 @@ SERVER_ENV=(
   PATH="$PACKAGES/vllm:$ROOT/usr/local/cuda/bin:$PATH" CUDA_HOME="$ROOT/usr/local/cuda"
   LD_LIBRARY_PATH="$ROOT/usr/local/cuda/lib64" VLLM_NCCL_SO_PATH="$PACKAGES/nvidia/nccl/lib/libnccl.so.2"
   VLLM_USE_V2_MODEL_RUNNER=1 VLLM_ENFORCE_STRICT_TOOL_CALLING=0 VLLM_SERVER_DEV_MODE=1 NCCL_P2P_LEVEL=NVL
+  # torch sizes its thread pools by the host's cores; four servers of them exhaust the job's thread limit
+  OMP_NUM_THREADS="${SERVER_THREADS:-8}" MKL_NUM_THREADS="${SERVER_THREADS:-8}"
 )
+echo "AA_LIMITS threads $(ulimit -u) pids $(cat /sys/fs/cgroup/pids.max 2>/dev/null || echo unknown) cores $(nproc)"
 ls -la "$ROOT"/usr/bin/python3* 2>&1 | cut -c1-160
 # fail here, before a trainer waits on servers that cannot start
 env "${SERVER_ENV[@]}" "$PY" -c "import torch, vllm; print('AA_SERVER_STACK', vllm.__version__, torch.__version__, torch.cuda.is_available())"   || { echo "AA_FAILED the server stack does not import from $ROOT"; exit 1; }
