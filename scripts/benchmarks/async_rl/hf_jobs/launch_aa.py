@@ -21,6 +21,7 @@ import sys
 import tarfile
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 from run_gates import changed_files, overlay_b64
 
@@ -90,12 +91,29 @@ def run(args: list[str]) -> None:
         raise SystemExit(result.returncode)
 
 
-def main() -> None:
-    name = sys.argv[1]
+class Job(NamedTuple):
+    """the comparison the arguments name, for whatever runs it: hf jobs here, modal in modal_aa.py."""
+
+    group: str
+    timeout: str
+    trainer_flavor: str
+    server_flavor: str
+    servers: int
+    one_node: str
+    ranks: int
+    server_gpus: int
+    payload: str
+    overlay: str
+    server_script: str
+    serve_args: str
+    trainer_env: dict[str, str]
+
+    def one_node_command(self) -> str:
+        return f"{UNPACK} && bash /tmp/payload/job/one_node.sh {self.serve_args}"
+
+
+def describe() -> Job:
     model = MODELS[option("--model", "qwen")]
-    extra = ["--dry-run"] if "--dry-run" in sys.argv else ["--detach"]
-    group = f"halo-aa-{name}"
-    timeout = option("--timeout", TIMEOUT)
     trainer_flavor = option("--trainer-flavor", model["trainer_flavor"])
     server_flavor = option("--server-flavor", model["server_flavor"])
     servers = int(option("--servers", str(model["servers"])))
@@ -105,15 +123,12 @@ def main() -> None:
         server_gpus = FLAVOR_GPUS[one_node] - ranks
     else:
         ranks, server_gpus = FLAVOR_GPUS[trainer_flavor], FLAVOR_GPUS[server_flavor]
-    payload = f"PAYLOAD_B64={payload_b64(option('--config', model['config']), model['templates'])}"
-    server_check = "--server-check" in sys.argv
-    server_script = "server_check.py" if server_check else "server_loop.py"
     overlay = ""
     if "--head-diff" in sys.argv:
         manifest = (REPO / "competition" / "submission.yaml").read_text(encoding="utf-8")
         base = re.search(r'^base_commit: "([0-9a-f]{40})"$', manifest, re.M).group(1)
         print("head diff:", ", ".join(changed_files(base, ("halo",))))
-        overlay = f"\nOVERLAY_B64={overlay_b64(base, ('halo',))}"
+        overlay = overlay_b64(base, ("halo",))
     serve_args = (
         f"{model['id']} --revision {model['revision']} --dtype auto "
         '--weight-transfer-config \'{"backend":"nccl"}\' --return-tokens-as-token-ids '
@@ -133,44 +148,64 @@ def main() -> None:
     }
     if one_node:
         trainer_env |= {"SERVER_IMAGE": SERVER_IMAGE, "GPUS_PER_SERVER": str(server_gpus // servers)}
+    return Job(
+        group=f"halo-aa-{sys.argv[1]}",
+        timeout=option("--timeout", TIMEOUT),
+        trainer_flavor=trainer_flavor,
+        server_flavor=server_flavor,
+        servers=servers,
+        one_node=one_node,
+        ranks=ranks,
+        server_gpus=server_gpus,
+        payload=payload_b64(option("--config", model["config"]), model["templates"]),
+        overlay=overlay,
+        server_script="server_check.py" if "--server-check" in sys.argv else "server_loop.py",
+        serve_args=serve_args,
+        trainer_env=trainer_env,
+    )
+
+
+def main() -> None:
+    job = describe()
+    extra = ["--dry-run"] if "--dry-run" in sys.argv else ["--detach"]
+    group, timeout, servers, per_server = job.group, job.timeout, job.servers, job.server_gpus // job.servers
+    env_args = [part for key, value in job.trainer_env.items() for part in ("-e", f"{key}={value}")]
     with tempfile.TemporaryDirectory() as scratch:
         # files, as windows caps a command line at 32k characters
         server_file, trainer_file = Path(scratch) / "server.env", Path(scratch) / "trainer.env"
-        server_file.write_text(payload, encoding="ascii")
-        trainer_file.write_text(payload + overlay, encoding="ascii")
+        server_file.write_text(f"PAYLOAD_B64={job.payload}", encoding="ascii")
+        overlay = f"\nOVERLAY_B64={job.overlay}" if job.overlay else ""
+        trainer_file.write_text(f"PAYLOAD_B64={job.payload}{overlay}", encoding="ascii")
         server = [
-            "jobs", "run", *extra, "--name", f"{group}-vllm", "--flavor", server_flavor, "--timeout", timeout,
+            "jobs", "run", *extra, "--name", f"{group}-vllm", "--flavor", job.server_flavor, "--timeout", timeout,
             "--network-group", group, "--network-alias", "vllm", "--env-file", str(server_file),
-            "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}",
-            "-e", f"GPUS_PER_SERVER={server_gpus // servers}",
+            "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}", "-e", f"GPUS_PER_SERVER={per_server}",
             SERVER_IMAGE, "--",
-            "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{server_script} vllm serve {serve_args}",
+            "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{job.server_script} vllm serve {job.serve_args}",
         ]  # fmt: skip
         trainer = [
-            "jobs", "run", *extra, "--name", f"{group}-trainer", "--flavor", trainer_flavor, "--timeout", timeout,
-            "--network-group", group, "--env-file", str(trainer_file),
-            *(part for key, value in trainer_env.items() for part in ("-e", f"{key}={value}")),
+            "jobs", "run", *extra, "--name", f"{group}-trainer", "--flavor", job.trainer_flavor, "--timeout", timeout,
+            "--network-group", group, "--env-file", str(trainer_file), *env_args,
             TRAINER_IMAGE, "--",
             "bash", "-lc", f"{UNPACK} && bash /tmp/payload/job/aa.sh",
         ]  # fmt: skip
-        if one_node:
-            job = [
-                "jobs", "run", *extra, "--name", f"{group}-one-node", "--flavor", one_node, "--timeout", timeout,
-                "--env-file", str(trainer_file),
-                *(part for key, value in trainer_env.items() for part in ("-e", f"{key}={value}")),
+        if job.one_node:
+            one = [
+                "jobs", "run", *extra, "--name", f"{group}-one-node", "--flavor", job.one_node, "--timeout", timeout,
+                "--env-file", str(trainer_file), *env_args,
                 TRAINER_IMAGE, "--",
-                "bash", "-lc", f"{UNPACK} && bash /tmp/payload/job/one_node.sh {serve_args}",
+                "bash", "-lc", job.one_node_command(),
             ]  # fmt: skip
             print(
-                f"one job ({group}) on {one_node}: {ranks} ranks, {servers} x {server_gpus // servers} gpu, {trainer_env}"
+                f"one job ({group}) on {job.one_node}: {job.ranks} ranks, {servers} x {per_server} gpu, {job.trainer_env}"
             )
-            run(job)
+            run(one)
             return
-        print(f"server job ({group}): {servers} x {server_gpus // servers} gpu on {server_flavor}")
+        print(f"server job ({group}): {servers} x {per_server} gpu on {job.server_flavor}")
         run(server)
-        if server_check:
+        if job.server_script == "server_check.py":
             return
-        print(f"trainer job ({group}): {ranks} ranks on {trainer_flavor}, env {trainer_env}")
+        print(f"trainer job ({group}): {job.ranks} ranks on {job.trainer_flavor}, env {job.trainer_env}")
         run(trainer)
 
 

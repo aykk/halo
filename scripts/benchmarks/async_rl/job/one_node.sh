@@ -9,11 +9,16 @@ SERVER_IMAGE=${SERVER_IMAGE:?the server image to unpack}
 RANKS=${RANKS:?trainer ranks}
 CRANE=https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz
 
-mkdir -p "$ROOT" /tmp/crane
-curl -fsSL "$CRANE" | tar -xz -C /tmp/crane crane || { echo "AA_FAILED crane download"; exit 1; }
-start=$(date +%s)
-/tmp/crane/crane export "$SERVER_IMAGE" - | tar -x -C "$ROOT" || { echo "AA_FAILED server image export"; exit 1; }
-echo "AA_SERVER_FILES $(( $(date +%s) - start )) s, $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
+# an image that carries the files already (modal_aa.py's) skips the export
+if [ -x "$ROOT/usr/bin/python3.12" ]; then
+  echo "AA_SERVER_FILES in the image"
+else
+  mkdir -p "$ROOT" /tmp/crane
+  curl -fsSL "$CRANE" | tar -xz -C /tmp/crane crane || { echo "AA_FAILED crane download"; exit 1; }
+  start=$(date +%s)
+  /tmp/crane/crane export "$SERVER_IMAGE" - | tar -x -C "$ROOT" || { echo "AA_FAILED server image export"; exit 1; }
+  echo "AA_SERVER_FILES $(( $(date +%s) - start )) s, $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
+fi
 
 # the compose files' no-fabric recipe, the same on both sides
 export NCCL_IB_DISABLE=1 NCCL_NET=Socket NCCL_SOCKET_IFNAME='^docker,veth'
