@@ -292,6 +292,29 @@ async def test_a_prestarted_pool_is_the_one_the_start_drives():
         ray.shutdown()
 
 
+def test_a_prestart_from_synchronous_code_spawns_the_pool_its_manager_adopts():
+    """The entry script prestarts from plain code, with no loop running, where Ray's first export of the actor class
+    reads its aiohttp session property; the pool must still start and be adopted."""
+    if ray.is_initialized():
+        ray.shutdown()
+    ray.init(**ray_init_kwargs(num_cpus=2))
+    try:
+        ray_actors.prestart_environment_actors(1, "react_math", {"max_turns": 3})
+        assert ray_actors._prestarted is not None, "the prestart fell back to the trainer's start"
+        prestarted = [actor._actor_id for actor in ray_actors._prestarted.actors]
+        manager = RolloutManager(1, "react_math", {"max_turns": 3}, ["http://localhost:8000"], RolloutConfig(), 1)
+
+        async def drive():
+            await asyncio.wait_for(manager.start(), 60)
+            adopted = [actor._actor_id for actor in manager._actors]
+            await asyncio.wait_for(manager.shutdown(), 30)
+            return adopted
+
+        assert asyncio.run(drive()) == prestarted
+    finally:
+        ray.shutdown()
+
+
 async def test_a_prestarted_pool_of_another_shape_is_killed_and_a_new_one_starts():
     """A pool built for another config would run episodes the trainer did not configure; left alive, nothing stops it."""
     if ray.is_initialized():

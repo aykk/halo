@@ -417,6 +417,7 @@ class _PrestartedPool:
     pause_clock: Any
     actors: list
     builds: list
+    loop: asyncio.AbstractEventLoop | None = None
 
 
 _prestarted: _PrestartedPool | None = None
@@ -443,6 +444,10 @@ def _spawn_pool(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> 
         raise
 
 
+async def _spawn_in_loop(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> tuple[Any, list, list]:
+    return _spawn_pool(num_workers, env_type, env_config)
+
+
 def prestart_environment_actors(
     num_workers: int, env_type: EnvironmentSpec, env_config: dict[str, Any], *, ray_address: str | None = None
 ) -> None:
@@ -458,11 +463,22 @@ def prestart_environment_actors(
         if not ray.is_initialized():
             ray.init(**ray_init_kwargs(address=ray_address))
         spec = resolve_environment(env_type) if isinstance(env_type, str) else env_type
-        pause_clock, actors, builds = _spawn_pool(num_workers, spec, snapshot)
+        # Ray pickles the actor class at its first spawn, which reads the class's aiohttp session property, and that
+        # needs a running loop: the manager spawns inside its own, a prestart from plain code inside one it keeps
+        # beside the pool.
+        loop = None
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+        if loop is None:
+            pause_clock, actors, builds = _spawn_pool(num_workers, spec, snapshot)
+        else:
+            pause_clock, actors, builds = loop.run_until_complete(_spawn_in_loop(num_workers, spec, snapshot))
     except Exception as exc:
         logger.warning(f"Environment actors not prestarted, the trainer starts them: {exc}")
         return
-    _prestarted = _PrestartedPool(num_workers, spec, snapshot, pause_clock, actors, builds)
+    _prestarted = _PrestartedPool(num_workers, spec, snapshot, pause_clock, actors, builds, loop)
     logger.info(f"Prestarted {num_workers} environment actors")
 
 
