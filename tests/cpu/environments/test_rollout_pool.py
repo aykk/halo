@@ -74,10 +74,6 @@ def test_a_default_single_node_run_warns_of_nothing():
     assert plan.warnings == ()
 
 
-if __name__ == "__main__":
-    raise SystemExit(pytest.main([__file__, "-v"]))
-
-
 @pytest.mark.parametrize("address", [False, True])
 @pytest.mark.parametrize("ranks", [1, 4, 8, 16, 512])
 def test_the_prestart_sizes_the_pool_the_trainer_resolves(ranks, address):
@@ -85,3 +81,7 @@ def test_the_prestart_sizes_the_pool_the_trainer_resolves(ranks, address):
     mismatch would boot the pool twice."""
     sized = actors_per_rank(256, shared_cluster=address, rollout_ranks=ranks, rollout_ranks_per_node=min(ranks, 8))
     assert sized == _resolve(ranks=ranks, address=address).actors_per_rank
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

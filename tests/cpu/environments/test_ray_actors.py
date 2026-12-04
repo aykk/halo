@@ -310,6 +310,112 @@ async def test_a_prestarted_pool_of_another_shape_is_killed_and_a_new_one_starts
         ray.shutdown()
 
 
+@pytest.fixture
+def stub_spawn(monkeypatch):
+    """A spawn that records the config each pool was built with and the handles killed, with no Ray at all."""
+    built, killed = [], []
+
+    def spawn(num_workers, env_type, env_config):
+        built.append(json.loads(json.dumps(env_config)))
+        return f"clock{len(built)}", [f"actor{len(built)}"] * num_workers, []
+
+    monkeypatch.setattr(ray, "is_initialized", lambda: True)
+    monkeypatch.setattr(ray, "kill", killed.append)
+    monkeypatch.setattr(ray_actors, "_spawn_pool", spawn)
+    monkeypatch.setattr(ray_actors, "_prestarted", None)
+    return built, killed
+
+
+def test_a_config_changed_after_the_prestart_gets_a_new_pool(stub_spawn):
+    """The actors hold the config as it was at the prestart; one changed since, nested kwargs included, must not be
+    served by them."""
+    built, killed = stub_spawn
+    config = {"max_turns": 3, "environment_kwargs": {"turns": 3}}
+    ray_actors.prestart_environment_actors(1, "react_math", config)
+    config["environment_kwargs"]["turns"] = 5
+    assert ray_actors._take_prestarted(1, ray_actors.resolve_environment("react_math"), config) is None
+    assert built == [{"max_turns": 3, "environment_kwargs": {"turns": 3}}]
+    assert killed == ["actor1", "clock1"]
+
+
+def test_an_equal_config_built_apart_is_adopted(stub_spawn):
+    ray_actors.prestart_environment_actors(1, "react_math", {"max_turns": 3})
+    pool = ray_actors._take_prestarted(1, ray_actors.resolve_environment("react_math"), {"max_turns": 3})
+    assert pool is not None and pool.actors == ["actor1"]
+
+
+def test_a_launch_that_ends_unadopted_kills_its_pool_and_a_retry_starts_its_own(stub_spawn, monkeypatch):
+    """A launch that fails before its trainer leaves the pool to the context's exit; a retry in the same process,
+    whose own prestart fails, must not inherit the dead launch's actors."""
+    _, killed = stub_spawn
+    with pytest.raises(RuntimeError, match="preflight"):
+        with ray_actors.prestarted_environment_actors(1, "react_math", {"max_turns": 3}):
+            raise RuntimeError("a server preflight refused the run")
+    assert killed == ["actor1", "clock1"] and ray_actors._prestarted is None
+
+    def refuse(*_args):
+        raise RuntimeError("no actor today")
+
+    monkeypatch.setattr(ray_actors, "_spawn_pool", refuse)
+    with ray_actors.prestarted_environment_actors(1, "react_math", {"max_turns": 3}):
+        assert ray_actors._take_prestarted(1, ray_actors.resolve_environment("react_math"), {"max_turns": 3}) is None
+
+
+def test_a_spawn_that_fails_midway_kills_what_it_submitted(monkeypatch):
+    killed = []
+
+    class _Actor:
+        submitted = 0
+
+        @classmethod
+        def options(cls, **_):
+            return cls
+
+        @classmethod
+        def remote(cls, *_args):
+            cls.submitted += 1
+            if cls.submitted == 2:
+                raise RuntimeError("the second submission fails")
+            return f"actor{cls.submitted}"
+
+    class _Clock:
+        @staticmethod
+        def options(**_):
+            return SimpleNamespace(remote=lambda: "clock")
+
+    monkeypatch.setattr(ray, "kill", killed.append)
+    monkeypatch.setattr(ray, "get_runtime_context", lambda: SimpleNamespace(get_node_id=lambda: "node"))
+    monkeypatch.setattr(ray_actors, "NodeAffinitySchedulingStrategy", lambda **_: None)
+    monkeypatch.setattr(ray_actors, "EnvironmentActor", _Actor)
+    monkeypatch.setattr(ray_actors, "_RemoteEnginePauseClock", _Clock)
+    with pytest.raises(RuntimeError, match="second submission"):
+        ray_actors._spawn_pool(3, "react_math", {})
+    assert killed == ["actor1", "clock"]
+
+
+async def test_an_adopted_pool_whose_build_fails_fails_the_start():
+    """The build a prestart left in flight fails where the start awaits it, inside the trainer's guarded start, as a
+    pool the start spawned itself would."""
+
+    class _Refused:
+        def __init__(self, **_):
+            raise RuntimeError("this environment refuses to build")
+
+    if ray.is_initialized():
+        ray.shutdown()
+    ray.init(**ray_init_kwargs(num_cpus=2))
+    try:
+        ray_actors.prestart_environment_actors(1, (_Refused, {}), {})
+        assert ray_actors._prestarted is not None
+        manager = RolloutManager(1, (_Refused, {}), {}, ["http://localhost:8000"], RolloutConfig(), 1)
+        with pytest.raises(ray.exceptions.RayError, match="refuses to build"):
+            await asyncio.wait_for(manager.start(), 60)
+        assert ray_actors._prestarted is None
+        await asyncio.wait_for(manager.shutdown(), 30)
+    finally:
+        ray.shutdown()
+
+
 def test_a_prestart_that_fails_leaves_the_start_to_the_trainer(monkeypatch):
     """A raise on one rank before the trainer exists would leave its peers waiting in the next collective; the manager's
     own start fails where every rank joins."""
@@ -319,6 +425,7 @@ def test_a_prestart_that_fails_leaves_the_start_to_the_trainer(monkeypatch):
 
     monkeypatch.setattr(ray, "is_initialized", lambda: True)
     monkeypatch.setattr(ray_actors, "_spawn_pool", refuse)
+    monkeypatch.setattr(ray_actors, "_prestarted", None)
     ray_actors.prestart_environment_actors(1, "react_math", {})
     assert ray_actors._prestarted is None
 

@@ -3,6 +3,7 @@ and :class:`RolloutManager` fans prompts across actors and server URLs under a b
 
 import asyncio
 import contextlib
+import copy
 import hashlib
 import inspect
 import logging
@@ -430,8 +431,16 @@ def _spawn_pool(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> 
     )
     pause_clock = _RemoteEnginePauseClock.options(scheduling_strategy=strategy).remote()
     actor_cls = EnvironmentActor.options(scheduling_strategy=strategy)
-    actors = [actor_cls.remote(i, env_type, env_config, pause_clock) for i in range(num_workers)]
-    return pause_clock, actors, [actor.build_scorers.remote() for actor in actors]
+    actors: list = []
+    try:
+        for i in range(num_workers):
+            actors.append(actor_cls.remote(i, env_type, env_config, pause_clock))
+        return pause_clock, actors, [actor.build_scorers.remote() for actor in actors]
+    except BaseException:
+        # A submission that fails midway leaves no actor that nothing would ever drive or stop.
+        for actor in (*actors, pause_clock):
+            ray.kill(actor)
+        raise
 
 
 def prestart_environment_actors(
@@ -441,16 +450,44 @@ def prestart_environment_actors(
     trainer loads its model and waits on its servers; the RolloutManager that starts the same pool adopts them. A
     failure here only logs: the manager's own start then spawns the pool and fails where every rank joins."""
     global _prestarted
+    discard_prestarted_actors()
+    # The actors get this copy and adoption compares against it: the caller's dict, nested kwargs included, can change
+    # before the trainer asks for its pool.
+    snapshot = copy.deepcopy(env_config)
     try:
         if not ray.is_initialized():
             ray.init(**ray_init_kwargs(address=ray_address))
         spec = resolve_environment(env_type) if isinstance(env_type, str) else env_type
-        pause_clock, actors, builds = _spawn_pool(num_workers, spec, env_config)
+        pause_clock, actors, builds = _spawn_pool(num_workers, spec, snapshot)
     except Exception as exc:
         logger.warning(f"Environment actors not prestarted, the trainer starts them: {exc}")
         return
-    _prestarted = _PrestartedPool(num_workers, spec, env_config, pause_clock, actors, builds)
+    _prestarted = _PrestartedPool(num_workers, spec, snapshot, pause_clock, actors, builds)
     logger.info(f"Prestarted {num_workers} environment actors")
+
+
+def discard_prestarted_actors() -> None:
+    """Kill a prestarted pool no manager adopted: a launch that failed before its trainer started leaves it, and a
+    retry in the same process must neither inherit it nor run beside it."""
+    global _prestarted
+    pool, _prestarted = _prestarted, None
+    if pool is None:
+        return
+    for actor in (*pool.actors, pool.pause_clock):
+        with contextlib.suppress(Exception):
+            ray.kill(actor)
+
+
+@contextlib.contextmanager
+def prestarted_environment_actors(
+    num_workers: int, env_type: EnvironmentSpec, env_config: dict[str, Any], *, ray_address: str | None = None
+) -> Iterator[None]:
+    """The prestart for the length of one launch: whatever its trainer did not adopt is killed when it ends."""
+    prestart_environment_actors(num_workers, env_type, env_config, ray_address=ray_address)
+    try:
+        yield
+    finally:
+        discard_prestarted_actors()
 
 
 def _take_prestarted(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> _PrestartedPool | None:
@@ -463,7 +500,8 @@ def _take_prestarted(num_workers: int, env_type: Any, env_config: dict[str, Any]
         return pool
     logger.warning("The prestarted environment actors are not the pool asked for; killed, a new pool starts")
     for actor in (*pool.actors, pool.pause_clock):
-        ray.kill(actor)
+        with contextlib.suppress(Exception):
+            ray.kill(actor)
     return None
 
 
