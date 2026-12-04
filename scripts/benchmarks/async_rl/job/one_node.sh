@@ -29,7 +29,8 @@ SERVER_ENV=(
   # torch sizes its thread pools by the host's cores; four servers of them exhaust the job's thread limit
   OMP_NUM_THREADS="${SERVER_THREADS:-8}" MKL_NUM_THREADS="${SERVER_THREADS:-8}"
 )
-echo "AA_LIMITS threads $(ulimit -u) pids $(cat /sys/fs/cgroup/pids.max 2>/dev/null || echo unknown) cores $(nproc)"
+echo "AA_LIMITS threads $(ulimit -u) pids $(cat /sys/fs/cgroup/pids.max 2>/dev/null || echo unknown) cores $(nproc)" \
+  "stack_kib $(ulimit -s) threads_max $(cat /proc/sys/kernel/threads-max) memory $(cat /sys/fs/cgroup/memory.max 2>/dev/null)"
 ls -la "$ROOT"/usr/bin/python3* 2>&1 | cut -c1-160
 # fail here, before a trainer waits on servers that cannot start
 env "${SERVER_ENV[@]}" "$PY" -c "import torch, vllm; print('AA_SERVER_STACK', vllm.__version__, torch.__version__, torch.cuda.is_available())"   || { echo "AA_FAILED the server stack does not import from $ROOT"; exit 1; }

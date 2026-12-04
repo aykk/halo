@@ -23,6 +23,10 @@ CONFIG=/tmp/bench.yaml
 # ray sizes its pools by the host's cores and runs out of threads
 export RAY_num_server_call_thread=2 RAY_prestart_worker_first_driver=0
 export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 NUMEXPR_NUM_THREADS=8 RAYON_NUM_THREADS=8
+# glibc gives each thread a stack of the stack limit: a large limit makes pthread_create fail with EAGAIN under ray's
+# thread count ("can't start new thread"), which stopped two launches
+ulimit -s 8192 2>/dev/null
+echo "AA_STACK_KIB $(ulimit -s)"
 
 fail() { echo "AA_FAILED $1"; curl -s -m 20 "$CONTROL/stop" >/dev/null; exit 1; }
 
@@ -98,6 +102,13 @@ for side in $ORDER; do
   # the gpus' peak memory over the launch, sampled: the trainer's are the first RANKS
   nvidia-smi --query-gpu=index,memory.used --format=csv,noheader,nounits -l 5 > "/tmp/logs/$i-$side.mem" 2>/dev/null &
   memory_sampler=$!
+  # the job's task count over the launch, and the commands holding the most tasks: a launch that runs out of threads
+  # shows which process took them
+  while :; do
+    echo "$(date +%s) $(cat /sys/fs/cgroup/pids.current 2>/dev/null) $(ps -eLo comm --no-headers | sort | uniq -c | sort -rn | head -n 3 | tr -s ' ' | tr '\n' ';')"
+    sleep 2
+  done > "/tmp/logs/$i-$side.tasks" 2>/dev/null &
+  task_sampler=$!
   # a launch the job's timeout cuts still leaves its finished steps in the job log
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
@@ -107,9 +118,10 @@ for side in $ORDER; do
   [ "$CORES" -gt 0 ] && pin="taskset -c 0-$((CORES - 1))"
   env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree $pin torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
     "$CONFIG" --output_dir="$out" > "$log" 2>&1 \
-    || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; fail "launch $i ($side) exited non-zero"; }
+    || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; echo "AA_TASKS_PEAK"; sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 5 | cut -c1-300; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
-  kill "$memory_sampler" 2>/dev/null
+  kill "$memory_sampler" "$task_sampler" 2>/dev/null
+  echo "AA_TASKS_PEAK $i $side $(sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 1 | cut -c1-300)"
   peaks=$(awk -F', ' '$2 > peak[$1] { peak[$1] = $2 } END { for (gpu in peak) print gpu ":" peak[gpu] }' "/tmp/logs/$i-$side.mem" | sort -n)
   echo "AA_PEAK_MIB $i $side" $peaks
   echo "AA_LAUNCH_WALL $i $side $(( $(date +%s) - start ))"

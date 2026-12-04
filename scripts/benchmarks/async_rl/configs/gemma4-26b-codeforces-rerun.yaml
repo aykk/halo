@@ -47,12 +47,13 @@ rewards:
 rollout_actor_budget: 32
 max_concurrent_rollouts: 50
 
-# the recipe's two servers
+# the recipe's two servers, by address: two launches naming localhost ran out of threads before their first round,
+# and the group ports sit below the ephemeral range, where a default one was once taken
 rollout_server_configs:
-- url: "http://localhost:8000"
-  group_port: 51216
-- url: "http://localhost:8001"
-  group_port: 51217
+- url: "http://127.0.0.1:8000"
+  group_port: 29600
+- url: "http://127.0.0.1:8001"
+  group_port: 29601
 
 rollout_connection_timeout: 180.0
 request_timeout: 1200.0
