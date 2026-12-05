@@ -9,13 +9,19 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: google/gemma-4-26B-A4B-it
 - Category (optimization tracks): async-rl
 - Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
+- Best-use tracks: modal
 - Team lead: @aykk
 - Branch of the public fork that holds the final code: <!-- for example work -->
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+Halo's on-policy GRPO trainers can pack a round's rows into bins of up to a token budget and run one backbone call
+per bin (`packed_microbatch_tokens`), but refused Gemma 4, whose attention builds a dense mask. Gemma 4's mask keeps
+every query of a flattened row inside its own document, so a family-spec flag admits it
+(`halo/models/moe/family_specs.py`, `halo/trainers/grpo/rounds/`), held by a packed-row test. Rows with no loss token
+leave the loss bins and stay in the scoring passes (`halo/trainers/grpo/environmental/step_batch.py`). The environment
+actors start while the model loads (`halo/environments/rollouts/ray_actors.py`). `HALO_PACKED_MICROBATCH_TOKENS` gives
+the budget to a config that sets none, so one command runs per row on the base commit and packed on ours.
 
 ## Result
 
@@ -32,11 +38,16 @@ count, model, sequence length, batch size, seed, repeats. Then one line per meas
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+Nothing outside Halo. The packing is Halo's own packed micro-batches, which the base commit already runs for families
+on varlen attention. This submission admits Gemma 4 to it.
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+- One model, one config, one node. No other family was measured.
+- Generation bounds our step, so the gain moves with the rollout servers' speed.
+- Rounds that can carry images are refused under packing for Gemma 4: the mask is held on text rows alone.
+- Every run used one container holding both images' files. Nothing ran on the two-container layout of
+  `docker-compose.vllm.yml`.
 
 ## Acknowledgment
 

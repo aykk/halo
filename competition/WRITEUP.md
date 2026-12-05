@@ -1,0 +1,109 @@
+# Packed rounds for Gemma 4 in async GRPO
+
+<!-- Facts for the public writeup, drawn from competition/PLAN.md on branch `work` and the logs it names. aykk and
+Ted put them in their own words before publishing. Every number says where it was measured. Lines marked OPEN are
+not settled. -->
+
+Team lead: @aykk. Team: @aykk, @Ungter. Track `opt-gemma`, category `async-rl`, measured on H200.
+
+## What changed and why
+
+Halo's environmental GRPO trainer runs each row of a training round as its own backbone call, three times: the loss
+forward, its checkpoint recompute and the no-grad recompute. Halo can pack a round's rows into bins of up to a token
+budget and run one flattened call per bin (`packed_microbatch_tokens`), but it refused Gemma 4, whose attention builds
+a dense mask and reads no document boundaries off a varlen kernel.
+
+Three changes, 10 files and 232 added lines under `halo/`:
+
+1. Gemma 4 packs. Its forward hands the restarting `position_ids` of a flattened row to the mask builders, and the
+   mask keeps every query inside its own document. A family-spec flag (`mask_isolates_packed_rows`) admits it on
+   `sdpa` and `sdpa_flex_sliding`; rounds that can carry images are refused; the warm-up adds a call at the budget.
+   `HALO_PACKED_MICROBATCH_TOKENS` gives the budget to a config that sets none, so one command runs per row on the
+   base commit and packed on ours.
+2. Rows with no loss token leave the loss bins. Such a row adds nothing to the loss or its gradient. The scoring
+   passes keep every row, since the importance-sampling metrics read them all.
+3. The environment actors start while the model loads. The entry script starts each rank's Ray actors right after
+   the process group, and the trainer adopts the pool it would have built.
+
+## Workload
+
+- Model `google/gemma-4-26B-A4B-it` at revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52`, full fine-tune.
+- 8 H200 on one node: the trainer on 4 (FSDP2), two vLLM servers at tensor-parallel 2 on the other 4, the split of
+  Halo's recipe `examples/grpo/environmental/gemma4/vllm/gemma4-26b-a4b-code-contests-full-ep1.yaml`.
+- Config `scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml`: the recipe with every token cap
+  halved (1,024 a turn, 3,072 an episode), 64 episodes a step, 2 steps, seed 42, no eval.
+- Dataset `4yk/code-contests-codeforces-verifiable-rl`, config `r1500-2600`, built by Halo's own
+  `prepare_code_dataset.py` at the base commit from `open-r1/codeforces` (`hf_jobs/build_dataset.sh`). Not FineWeb:
+  the category is RL on an environment, and Halo's Gemma recipe trains on code contests.
+- Both sides run with `HALO_PACKED_MICROBATCH_TOKENS=16384`. The base ignores a variable it does not read.
+- Scored by the base commit's own kit on both sides: `rl_metrics.py grpo-environmental` reads samples per second per
+  GPU from step 2, and `judge_rl_point` judges the gain against the noise between launches and checks reward,
+  generation length and the trainer-engine log-prob gap.
+
+## Result
+
+Measured on Modal, 8 H200 in one container, Dec 4, three launches a side in the order base head head base base head,
+changes 1 and 2 against the base. Plan row D4, log `judged-modal/`.
+
+| | Launch 1 | Launch 2 | Launch 3 |
+|---|---|---|---|
+| Base, samples/s per GPU | 0.110 | 0.113 | 0.113 |
+| Ours, samples/s per GPU | 0.289 | 0.283 | 0.268 |
+| Base, step 2 in seconds | 70.8 | 68.8 | 69.1 |
+| Ours, step 2 in seconds | 25.8 | 26.3 | 27.9 |
+
+Gain 2.51x, outside the noise margin of 9.4%. Checks: reward median -0.644 (lowest allowed -0.703), log-prob gap
+0.00118 (highest allowed 0.00131), generation length 3,014 (lowest allowed 2,810).
+
+What the number is: one interval after the first step, per launch. It is not job wall time, not sustained throughput
+and not a reward curve.
+
+Other measurements, none judged, by their row in `competition/PLAN.md`:
+
+- D2, change 2 alone, one step a launch on HF Jobs. The update took 22.8 and 26.1 s against 30.5 and 32.0 s with
+  packing only. The step did not move, because generation sets it.
+- D9b, change 3, one cold launch on Modal. Training start to first prefetch took 6 s against 66 s, and the launch
+  316 s against 364 s.
+- D9a, where our step goes, two launches. 5.1 and 6.9 s waiting on generation, 12.9 and 10.0 s update, 4.7 and 5.0 s
+  re-scoring, 1.8 and 1.7 s weight push. The base never waits on generation.
+
+Tried and dropped, each with its log:
+
+- D7, one server at tensor-parallel 4. It did not start in the one-node harness, 3 times of 3.
+- D3, four servers at tensor-parallel 1. Episodes took 35.2 to 36.5 s against 31.0 to 34.4 s.
+- D9b and D9d, the trainer and its prestarted actors started beside the servers. It crashed 2 of 3 cold starts.
+- D10, Gemma 4's draft model for speculative decoding. 1.165x over the mean plain round and 1.04x over the warm one,
+  with the two plain rounds 27% apart, and up to 140 s more per server start.
+- D11, servers on their own CPU cores under a synthetic load. No recovery.
+- D12, cheaper log-probs. The rollouts' request costs 7.8% of decode on one server. No patch written.
+- D9d and D9e, a CUDA-graph cap of 32 on the servers. 81 s off a cold server start and 47 s off a warm one, measured
+  once each, and steps of 29.0 to 30.6 s against 27.0 to 29.9 s without it.
+
+## How to reproduce
+
+OPEN: `run.command` waits on the organizers' answer about server start and the 30-minute rerun. The harness is
+`scripts/benchmarks/async_rl/` (`hf_jobs/modal_aa.py`, `job/one_node.sh`, `job/aa.sh`).
+
+## Limits
+
+- One model, one config, one node. No other family was measured.
+- The gain is on a step that generation bounds on our side: a faster server would widen it, a slower one narrow it.
+- The rerun's 2 + 2 launches with fresh servers took 32.6 min with the trainer started beside the servers and are
+  estimated at 35.5 to 36 min with the servers started first, against 30 (D9a, D9e).
+- Nothing ran on the two-container layout of `docker-compose.vllm.yml`. Every run used one container holding both
+  images' files.
+
+## What it builds on
+
+- Halo's packed micro-batches, already in Halo for families on varlen attention. Change 1 admits one more family.
+- Third-party: `google/gemma-4-26B-A4B-it`, `open-r1/codeforces`, vLLM 0.32.0 inside Halo's public images
+  `halo:hopper-1.3.0` and `halo:vllm-0.32.0-1.3.0`.
+
+## Platforms used
+
+- Modal: every Gemma comparison from Dec 4 on, in one container of 8 H200 (`hf_jobs/modal_aa.py`), and the server
+  screens on 2 H200 (`hf_jobs/modal_spec_bench.py`). $178.21 metered by Dec 5.
+- Hugging Face Jobs: the Qwen3-4B development runs, the CPU and GPU test gates, and the Gemma profiles and rehearsal
+  on `h200x4` and `h200x8`, before the move to Modal. About $147 of 150 credits (estimate from balances read).
+- Hugging Face Hub: the dataset above.
+- OPEN: coding agents and models used by each of us, for `agents` in the manifest.
