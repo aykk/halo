@@ -99,6 +99,8 @@ for side in $ORDER; do
   out=/tmp/out/$i-$side
   log=/tmp/logs/$i-$side.log
   server_start=$(date +%s)
+  # the wall clock of the restart, against the server log's own timestamps
+  echo "AA_SERVER_START_UTC $i $(date -u +%m-%d) $(date -u +%T)"
   if [ -n "${OVERLAP_START:-}" ]; then
     # the trainer starts beside the fresh servers and waits for them itself, through rollout_connection_timeout
     curl -sf -m 120 "$CONTROL/restart" >/dev/null || fail "servers did not restart before launch $i"

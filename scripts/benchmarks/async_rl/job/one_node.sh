@@ -56,6 +56,13 @@ grep -a -E "init engine|Model loading took|Traceback|Error" /tmp/servers.log | c
 echo "AA_SERVER_PHASES"
 grep -a -E "Starting vLLM|Model loading took|torch.compile take|Graph capturing finished|init engine|Application startup complete" \
   /tmp/servers.log | cut -c1-220 | tail -n 120
+# the first start's timestamped lines, up to every server's startup: where a cold start's minutes go (imports, engine
+# and worker start, download, weights, profiling, compile, graphs), against AA_SERVER_START_UTC
+echo "AA_SERVER_STARTUP"
+awk -v want="${SERVER_COUNT:-1}" '
+  /Application startup complete/ { if (++done >= want) exit }
+  /[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ && !/Capturing CUDA graphs|it\/s\]|s\/it\]/ { print substr($0, 1, 240) }
+' /tmp/servers.log | head -n 500
 if [ "$code" -ne 0 ]; then
   # an engine error's cause sits above the api server's traceback, which fills the tail
   echo "AA_SERVER_ERROR_CONTEXT"
