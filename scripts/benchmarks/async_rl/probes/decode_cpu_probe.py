@@ -1,17 +1,19 @@
-"""whether cpu contention slows a rollout server's decode, and whether cores of its own undo it. runs beside a healthy
+"""what slows a rollout server's decode: the host's load, or the log-probs the trainer asks for. runs beside a healthy
 vllm server, in its container, on the standard library alone, so any harness can ship it as one file.
 
 usage: python decode_cpu_probe.py [--port 8000] [--server-pid PID] [--prompts-file chats.json] [--episodes 32]
-                                  [--max-tokens 1024] [--server-cores 4] [--burners N]
+                                  [--max-tokens 1024] [--server-cores 4] [--burners N] [--no-load]
 
 each round is one wave of two-turn episodes at temperature 1.0 and top_p 1.0 (modal_spec_bench.py's episode) and
 prints DECODE_CPU with its tokens/s, the cores each server process used and the gpus' mean utilization:
-  warm-up      left out of the summary
-  alone        the server and nothing else
-  logprobs     a log-prob for each sampled token, as the trainer's rollouts ask
-  contended    a busy process on every core, as a trainer sharing the host
-  pinned       the same busy processes kept off the server's own cores
-  alone-again  the spread between identical rounds
+  warm-up       left out of the summary
+  alone         the server and nothing else
+  logprobs      every episode asks a log-prob for each sampled token
+  logprobs-one  one episode asks: a cost the engine pays per batch stays, a cost it pays per request goes
+  trainer       the trainer's capture fields (logprobs, top_logprobs 0, return_token_ids)
+  contended     a busy process on every core, as a trainer sharing the host (not under --no-load)
+  pinned        the same busy processes kept off the server's own cores (not under --no-load)
+  alone-again   the spread between identical rounds
 """
 
 import argparse
@@ -125,9 +127,9 @@ def mean_gpu_utilization(sampler: subprocess.Popen | None) -> dict[str, int] | N
     return {index: round(sum(values) / len(values)) for index, values in samples.items()} or None
 
 
-def episode(port: int, model: str, prompt: list[dict], max_tokens: int, logprobs: bool) -> int:
-    """one two-turn episode; the tokens it generated."""
-    sampling = {"model": model, "max_tokens": max_tokens, "temperature": 1.0, "top_p": 1.0, "logprobs": logprobs}
+def episode(port: int, model: str, prompt: list[dict], max_tokens: int, capture: dict) -> int:
+    """one two-turn episode, `capture` added to both requests; the tokens it generated."""
+    sampling = {"model": model, "max_tokens": max_tokens, "temperature": 1.0, "top_p": 1.0} | capture
     first = post(port, "/v1/chat/completions", sampling | {"messages": prompt})
     reply = first["choices"][0]["message"].get("content") or ""
     history = [*prompt, {"role": "assistant", "content": reply}, {"role": "user", "content": FEEDBACK}]
@@ -136,13 +138,16 @@ def episode(port: int, model: str, prompt: list[dict], max_tokens: int, logprobs
 
 
 def run_round(
-    label: str, args: argparse.Namespace, work: list[list[dict]], pids: dict[int, str], logprobs: bool = False
+    label: str, args: argparse.Namespace, work: list[list[dict]], pids: dict[int, str], capture: list[dict]
 ) -> dict:
+    """one wave of `work`; `capture` holds each episode's extra request fields, the last one repeated."""
+    captures = [capture[min(index, len(capture) - 1)] for index in range(len(work))]
     # one sampler process for the round: a new nvidia-smi each second would load a core of its own
     sampler = subprocess.Popen(GPU_QUERY, stdout=subprocess.PIPE, text=True) if shutil.which(GPU_QUERY[0]) else None
     before, start = cpu_seconds(pids), time.time()
     with ThreadPoolExecutor(len(work)) as pool:
-        tokens = sum(pool.map(lambda prompt: episode(args.port, args.model, prompt, args.max_tokens, logprobs), work))
+        jobs = zip(work, captures, strict=True)
+        tokens = sum(pool.map(lambda job: episode(args.port, args.model, job[0], args.max_tokens, job[1]), jobs))
     wall = time.time() - start
     after = cpu_seconds(pids)
     result = {
@@ -169,6 +174,7 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--server-cores", type=int, default=4, help="cores the pinned round gives the server")
     parser.add_argument("--burners", type=int, default=0, help="busy processes; default: one per core")
+    parser.add_argument("--no-load", action="store_true", help="leave the contended and pinned rounds out")
     args = parser.parse_args()
 
     cores = sorted(os.sched_getaffinity(0))
@@ -188,20 +194,27 @@ def main() -> None:
         flush=True,
     )
 
-    run_round("warm-up", args, work, pids)
-    results = [run_round("alone", args, work, pids), run_round("logprobs", args, work, pids, logprobs=True)]
-    burners = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(burner_count)]
-    try:
-        results.append(run_round("contended", args, work, pids))
-        set_affinity(pids, own)
-        for burner in burners:
-            os.sched_setaffinity(burner.pid, rest)
-        results.append(run_round("pinned", args, work, pids))
-    finally:
-        for burner in burners:
-            burner.kill()
-        set_affinity(pids, set(cores))
-    results.append(run_round("alone-again", args, work, pids))
+    plain, logprobs = {}, {"logprobs": True}
+    run_round("warm-up", args, work, pids, [plain])
+    results = [
+        run_round("alone", args, work, pids, [plain]),
+        run_round("logprobs", args, work, pids, [logprobs]),
+        run_round("logprobs-one", args, work, pids, [logprobs, plain]),
+        run_round("trainer", args, work, pids, [logprobs | {"top_logprobs": 0, "return_token_ids": True}]),
+    ]
+    if not args.no_load:
+        burners = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(burner_count)]
+        try:
+            results.append(run_round("contended", args, work, pids, [plain]))
+            set_affinity(pids, own)
+            for burner in burners:
+                os.sched_setaffinity(burner.pid, rest)
+            results.append(run_round("pinned", args, work, pids, [plain]))
+        finally:
+            for burner in burners:
+                burner.kill()
+            set_affinity(pids, set(cores))
+    results.append(run_round("alone-again", args, work, pids, [plain]))
     alone = (results[0]["tokens_per_s"] + results[-1]["tokens_per_s"]) / 2
     summary = {result["round"]: round(result["tokens_per_s"] / alone, 3) for result in results}
     print(f"DECODE_CPU_SUMMARY {json.dumps(summary)} of the mean alone round", flush=True)
