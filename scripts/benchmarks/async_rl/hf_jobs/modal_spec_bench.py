@@ -14,7 +14,7 @@ each round prints SPEC_BENCH with its wall seconds, generated tokens, tokens/s a
 share of drafted tokens. the container's timeout caps the spend: 2 h200s for --timeout minutes at most.
 
 --cpu-probe runs probes/decode_cpu_probe.py beside one plain server instead, in 32 cores as a modal_aa.py job
-gets, and prints the container's cpu quota and throttling around it.
+gets, and prints the container's cpu quota and throttling around it; --probe-args "..." passes flags to the probe.
 """
 
 import json
@@ -184,7 +184,7 @@ def cgroup_cpu() -> str:
 
 
 @app.function(gpu="H200:2", cpu=32, memory=131072, timeout=60 * 60)
-def cpu_probe(template: str, probe: str, prompts: list, max_tokens: int, extra: list) -> int:
+def cpu_probe(template: str, probe: str, prompts: list, max_tokens: int, extra: list, probe_args: list) -> int:
     """probes/decode_cpu_probe.py beside one plain server, in the 32 cores a modal_aa.py job is granted."""
     Path("/tmp/gemma4.jinja").write_text(template, encoding="utf-8")
     Path("/tmp/decode_cpu_probe.py").write_text(probe, encoding="utf-8")
@@ -194,7 +194,7 @@ def cpu_probe(template: str, probe: str, prompts: list, max_tokens: int, extra: 
         print(f"CPU_PROBE_CGROUP before {cgroup_cpu()}", flush=True)
         command = [sys.executable, "/tmp/decode_cpu_probe.py", "--port", str(PORT), "--server-pid", str(process.pid)]
         code = subprocess.run(
-            [*command, "--prompts-file", "/tmp/chats.json", "--max-tokens", str(max_tokens)], check=False
+            [*command, "--prompts-file", "/tmp/chats.json", "--max-tokens", str(max_tokens), *probe_args], check=False
         ).returncode
         print(f"CPU_PROBE_CGROUP after {cgroup_cpu()}", flush=True)
         return code
@@ -225,7 +225,7 @@ def main() -> None:
         print(f"cpu probe: {len(prompts)} prompts, cap {timeout // 60} min")
         with modal.enable_output(), app.run():
             code = cpu_probe.with_options(timeout=timeout).remote(
-                template, probe, prompts, int(option("--max-tokens", "1024")), extra
+                template, probe, prompts, int(option("--max-tokens", "1024")), extra, option("--probe-args", "").split()
             )
         print(f"CPU_PROBE_EXIT {code}")
         raise SystemExit(code)
