@@ -36,7 +36,7 @@ the rollout-server contract.
 """
 
 import asyncio
-import contextlib
+import atexit
 import logging
 from collections.abc import Sequence
 
@@ -90,7 +90,7 @@ from halo.environments.rollout_config import (
     verify_template_reads_preserve_thinking,
     verify_template_states_effort,
 )
-from halo.environments.rollouts.ray_actors import prestarted_environment_actors
+from halo.environments.rollouts.ray_actors import discard_prestarted_actors, prestart_environment_actors
 from halo.environments.rollouts.rollout_pool import actors_per_rank
 from halo.model_loading.parallel.frozen_models import (
     load_reference_model_for_on_policy_grpo,
@@ -409,8 +409,6 @@ def main():
     # The environment actors boot in their own processes while this one loads the model and waits on its servers, a
     # minute a launch the trainer otherwise spends after both. Where TP or ETP leaves a rank no pool, the trainer starts
     # it as before.
-    # Whatever the trainer does not adopt is killed when the launch ends, failed or not.
-    prestart = contextlib.nullcontext()
     if not (parallelism_config.is_tp_mode or parallelism_config.is_expert_tp_mode):
         workers = actors_per_rank(
             async_config.rollout_actor_budget,
@@ -418,177 +416,173 @@ def main():
             rollout_ranks=get_global_world_size(),
             rollout_ranks_per_node=get_local_world_size(),
         )
-        prestart = prestarted_environment_actors(
+        prestart_environment_actors(
             workers, env_config.environment_type, env_settings, ray_address=async_config.ray_address
         )
-    with prestart:
-        # The family's verdict, before the datasets, the load and the server preflights it would pay for first.
-        checkpoint_config, _ = probe_checkpoint(
-            model_config.model_name_or_path,
-            revision=model_config.model_revision,
-            trust_remote_code=model_config.trust_remote_code,
-        )
-        reject_unsyncable_config(
-            checkpoint_config,
-            async_config.rollout_backend,
-            async_config.rollout_weight_precision,
-            adapter_sync=async_config.rollout_adapter_sync,
-        )
+        # Whatever the trainer does not adopt is killed when the launch ends, failed or not.
+        atexit.register(discard_prestarted_actors)
 
-        # The trainer gets dataset_presharded so it does not re-shard a per-rank load.
-        ds, dataset_presharded = load_script_datasets(
-            args,
-            parallelism_config,
-            conversation_field=args.prompt_field,
-            conversation_knob="prompt_field",
-        )
-        # process_dataset prunes to prompt/answer/context_fields, so an image column would vanish and train on text alone.
-        with render_column_checks_across_ranks(str(args.dataset), sharded=dataset_presharded):
-            reject_image_columns(ds, "Environmental GRPO")
-        reject_missing_carried_columns(args, ds, sharded=dataset_presharded)
+    # The family's verdict, before the datasets, the load and the server preflights it would pay for first.
+    checkpoint_config, _ = probe_checkpoint(
+        model_config.model_name_or_path,
+        revision=model_config.model_revision,
+        trust_remote_code=model_config.trust_remote_code,
+    )
+    reject_unsyncable_config(
+        checkpoint_config,
+        async_config.rollout_backend,
+        async_config.rollout_weight_precision,
+        adapter_sync=async_config.rollout_adapter_sync,
+    )
 
-        # Trajectories are collated into padded batches.
-        requested_attn = grpo_row_attn_implementation(
-            model_config,
-            grpo_config,
-            packed_microbatches=async_config.packed_microbatch_tokens is not None,
-            sinks_reset=args.reset_sinks,
-            checkpoint_config=checkpoint_config,
-        )
-        reject_unfit_on_policy_reference(model_config, grpo_config, parallelism_config)
-        model, tokenizer = load_model_and_tokenizer(
-            context, grpo_config, model_config, args, attn_default=requested_attn
-        )
+    # The trainer gets dataset_presharded so it does not re-shard a per-rank load.
+    ds, dataset_presharded = load_script_datasets(
+        args,
+        parallelism_config,
+        conversation_field=args.prompt_field,
+        conversation_knob="prompt_field",
+    )
+    # process_dataset prunes to prompt/answer/context_fields, so an image column would vanish and train on text alone.
+    with render_column_checks_across_ranks(str(args.dataset), sharded=dataset_presharded):
+        reject_image_columns(ds, "Environmental GRPO")
+    reject_missing_carried_columns(args, ds, sharded=dataset_presharded)
 
-        # A trajectory is bounded by the context window, not max_completion_length: TRL reads it as the dr_grpo
-        # normalization constant only.
-        grpo_config.max_completion_length = async_config.rollout_max_tokens
+    # Trajectories are collated into padded batches.
+    requested_attn = grpo_row_attn_implementation(
+        model_config,
+        grpo_config,
+        packed_microbatches=async_config.packed_microbatch_tokens is not None,
+        sinks_reset=args.reset_sinks,
+        checkpoint_config=checkpoint_config,
+    )
+    reject_unfit_on_policy_reference(model_config, grpo_config, parallelism_config)
+    model, tokenizer = load_model_and_tokenizer(context, grpo_config, model_config, args, attn_default=requested_attn)
 
-        # The trainer raises on a trajectory past the window rather than truncating.
-        tokenizer = apply_tokenizer_window(args, model, tokenizer, resolve_model_context_window(model, tokenizer))
+    # A trajectory is bounded by the context window, not max_completion_length: TRL reads it as the dr_grpo
+    # normalization constant only.
+    grpo_config.max_completion_length = async_config.rollout_max_tokens
 
-        peft_config = configure_adapter_training(args, model, model_config, "CAUSAL_LM")
-        log_model_info(model, tokenizer)
+    # The trainer raises on a trajectory past the window rather than truncating.
+    tokenizer = apply_tokenizer_window(args, model, tokenizer, resolve_model_context_window(model, tokenizer))
 
-        processed_ds = process_dataset(args, tokenizer, ds)
-        train_dataset = processed_ds["train"]
-        eval_dataset = processed_ds.get("test")
+    peft_config = configure_adapter_training(args, model, model_config, "CAUSAL_LM")
+    log_model_info(model, tokenizer)
 
-        log_script_dataset_examples({"train": train_dataset, "test": eval_dataset}, tokenizer, args, grpo_config)
+    processed_ds = process_dataset(args, tokenizer, ds)
+    train_dataset = processed_ds["train"]
+    eval_dataset = processed_ds.get("test")
 
-        if async_config.model_name is None:
-            async_config.model_name = model_config.model_name_or_path
+    log_script_dataset_examples({"train": train_dataset, "test": eval_dataset}, tokenizer, args, grpo_config)
 
-        # All ranks raise together. A single turn (prompt budget, including the env's preamble, plus per-turn generation)
-        # has to fit; the multi-turn worst case is advisory.
-        max_turns = probe_env.max_turns
-        verify_rollout_template(
-            async_config, probe_env, tokenizer, gather_dataset_reasoning_efforts(args, processed_ds)
-        )
-        template_kwargs = probe_template_kwargs(async_config, probe_env)
-        prompt_budget = (args.max_prompt_length or 0) + measure_env_prompt_overhead(
-            probe_env, tokenizer, template_kwargs
-        )
-        full_trajectory_tokens = prompt_budget + worst_case_generation(async_config, max_turns)
-        verify_context_window(
+    if async_config.model_name is None:
+        async_config.model_name = model_config.model_name_or_path
+
+    # All ranks raise together. A single turn (prompt budget, including the env's preamble, plus per-turn generation)
+    # has to fit; the multi-turn worst case is advisory.
+    max_turns = probe_env.max_turns
+    verify_rollout_template(async_config, probe_env, tokenizer, gather_dataset_reasoning_efforts(args, processed_ds))
+    template_kwargs = probe_template_kwargs(async_config, probe_env)
+    prompt_budget = (args.max_prompt_length or 0) + measure_env_prompt_overhead(probe_env, tokenizer, template_kwargs)
+    full_trajectory_tokens = prompt_budget + worst_case_generation(async_config, max_turns)
+    verify_context_window(
+        async_config.get_server_urls(),
+        single_turn_tokens=prompt_budget + async_config.rollout_max_tokens,
+        full_trajectory_tokens=full_trajectory_tokens,
+        backend=async_config.rollout_backend,
+        connection_timeout=async_config.rollout_connection_timeout,
+    )
+    verify_turn_deadline(
+        async_config.get_server_urls(),
+        async_config.rollout_max_tokens,
+        async_config.request_timeout,
+        backend=async_config.rollout_backend,
+        connection_timeout=async_config.rollout_connection_timeout,
+    )
+    verify_server_flags(
+        async_config.get_server_urls(),
+        server_requirements(async_config, probe_env, model),
+        backend=async_config.rollout_backend,
+        connection_timeout=async_config.rollout_connection_timeout,
+    )
+    if async_config.rollout_sync_topology == "single_group":
+        verify_group_servers(
             async_config.get_server_urls(),
-            single_turn_tokens=prompt_budget + async_config.rollout_max_tokens,
-            full_trajectory_tokens=full_trajectory_tokens,
             backend=async_config.rollout_backend,
             connection_timeout=async_config.rollout_connection_timeout,
         )
-        verify_turn_deadline(
+    verify_served_template(async_config, probe_env, tokenizer)
+    # The IS ratio divides by the engine's logprobs: they must be the sampling distribution's.
+    verify_sampler_logprob_reference(
+        async_config.get_server_urls(),
+        temperature=async_config.rollout_temperature,
+        top_p=async_config.rollout_top_p,
+        top_k=async_config.rollout_top_k,
+        min_p=async_config.rollout_min_p,
+        repetition_penalty=async_config.rollout_repetition_penalty,
+        sequence_ratio_active=async_config.build_isr_mask_config().sums_sequence_logratio,
+        backend=async_config.rollout_backend,
+        connection_timeout=async_config.rollout_connection_timeout,
+    )
+    # The engine re-score reads each train row off the prompt log-probs: they must not depend on the batch.
+    if async_config.isr_engine_reference:
+        verify_engine_prompt_logprobs(
             async_config.get_server_urls(),
-            async_config.rollout_max_tokens,
-            async_config.request_timeout,
-            backend=async_config.rollout_backend,
-            connection_timeout=async_config.rollout_connection_timeout,
-        )
-        verify_server_flags(
-            async_config.get_server_urls(),
-            server_requirements(async_config, probe_env, model),
-            backend=async_config.rollout_backend,
-            connection_timeout=async_config.rollout_connection_timeout,
-        )
-        if async_config.rollout_sync_topology == "single_group":
-            verify_group_servers(
-                async_config.get_server_urls(),
-                backend=async_config.rollout_backend,
-                connection_timeout=async_config.rollout_connection_timeout,
-            )
-        verify_served_template(async_config, probe_env, tokenizer)
-        # The IS ratio divides by the engine's logprobs: they must be the sampling distribution's.
-        verify_sampler_logprob_reference(
-            async_config.get_server_urls(),
-            temperature=async_config.rollout_temperature,
-            top_p=async_config.rollout_top_p,
-            top_k=async_config.rollout_top_k,
-            min_p=async_config.rollout_min_p,
-            repetition_penalty=async_config.rollout_repetition_penalty,
-            sequence_ratio_active=async_config.build_isr_mask_config().sums_sequence_logratio,
-            backend=async_config.rollout_backend,
-            connection_timeout=async_config.rollout_connection_timeout,
-        )
-        # The engine re-score reads each train row off the prompt log-probs: they must not depend on the batch.
-        if async_config.isr_engine_reference:
-            verify_engine_prompt_logprobs(
-                async_config.get_server_urls(),
-                tokenizer,
-                backend=async_config.rollout_backend,
-                connection_timeout=async_config.rollout_connection_timeout,
-            )
-
-        # A bad judge URL/key/model would mark every episode invalid and train on zero advantage.
-        verify_backend_on_rank0(
-            probe_env.verify_backend, f"Environment backend of environment_type={env_config.environment_type!r}"
-        )
-        # The KL reference TRL would otherwise build; None where the run holds none. After the server preflights, so a
-        # misconfigured server fails before a second model load.
-        ref_model = load_reference_model_for_on_policy_grpo(
-            args,
-            model_config,
-            grpo_config,
-            parallelism_config,
             tokenizer,
-            peft_config=peft_config,
-            reset_sinks=args.reset_sinks,
-            attn_default=requested_attn,
+            backend=async_config.rollout_backend,
+            connection_timeout=async_config.rollout_connection_timeout,
         )
 
-        grpo_config.reward_weights = [1.0]
+    # A bad judge URL/key/model would mark every episode invalid and train on zero advantage.
+    verify_backend_on_rank0(
+        probe_env.verify_backend, f"Environment backend of environment_type={env_config.environment_type!r}"
+    )
+    # The KL reference TRL would otherwise build; None where the run holds none. After the server preflights, so a
+    # misconfigured server fails before a second model load.
+    ref_model = load_reference_model_for_on_policy_grpo(
+        args,
+        model_config,
+        grpo_config,
+        parallelism_config,
+        tokenizer,
+        peft_config=peft_config,
+        reset_sinks=args.reset_sinks,
+        attn_default=requested_attn,
+    )
 
-        barrier()
+    grpo_config.reward_weights = [1.0]
 
-        callbacks = configure_balancing_and_build_callbacks(
-            args,
-            grpo_config,
-            model,
-            context,
-            # A trajectory accumulates every turn, so MFU would be reported against a length batches routinely exceed.
-            max_seq_len=full_trajectory_tokens,
-        )
-        export_processor = load_export_processor(model_config, args, tokenizer)
-        trainer = DistributedAsyncEnvironmentalGRPOTrainer(
-            model=model,
-            args=grpo_config,
-            train_dataset=train_dataset,
-            eval_dataset=eval_dataset,
-            processing_class=tokenizer,
-            peft_config=peft_config,
-            ref_model=ref_model,
-            callbacks=callbacks,
-            async_config=async_config,
-            environment_config=env_config,
-            save_completions=args.save_completions,
-            **distributed_trainer_kwargs(args, parallelism_config, dataset_presharded=dataset_presharded),
-        )
-        trainer.export_processing_class = export_processor
-        run_trainer(
-            trainer,
-            context,
-            method_name=f"Environmental GRPO ({env_config.environment_type})",
-            extra_start_log=rollout_start_log(env_settings, async_config),
-        )
+    barrier()
+
+    callbacks = configure_balancing_and_build_callbacks(
+        args,
+        grpo_config,
+        model,
+        context,
+        # A trajectory accumulates every turn, so MFU would be reported against a length batches routinely exceed.
+        max_seq_len=full_trajectory_tokens,
+    )
+    export_processor = load_export_processor(model_config, args, tokenizer)
+    trainer = DistributedAsyncEnvironmentalGRPOTrainer(
+        model=model,
+        args=grpo_config,
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
+        processing_class=tokenizer,
+        peft_config=peft_config,
+        ref_model=ref_model,
+        callbacks=callbacks,
+        async_config=async_config,
+        environment_config=env_config,
+        save_completions=args.save_completions,
+        **distributed_trainer_kwargs(args, parallelism_config, dataset_presharded=dataset_presharded),
+    )
+    trainer.export_processing_class = export_processor
+    run_trainer(
+        trainer,
+        context,
+        method_name=f"Environmental GRPO ({env_config.environment_type})",
+        extra_start_log=rollout_start_log(env_settings, async_config),
+    )
 
 
 if __name__ == "__main__":
