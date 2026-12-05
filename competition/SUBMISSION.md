@@ -43,10 +43,10 @@ on varlen attention. This submission admits Gemma 4 to it.
 
 ## Limits
 
-- One model, one config, one node. No other family was measured.
+- The judged comparison is one model, one config, one node. No other family was measured with these changes.
 - Generation bounds our step, so the gain moves with the rollout servers' speed.
 - Rounds that can carry images are refused under packing for Gemma 4: the mask is held on text rows alone.
-- Every run used one container holding both images' files. Nothing ran on the two-container layout of
+- The judged comparison ran in one container holding both images' files. Nothing ran through
   `docker-compose.vllm.yml`.
 
 ## Acknowledgment
