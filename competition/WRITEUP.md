@@ -55,7 +55,7 @@ changes 1 and 2 against the base. Plan row D4, log `judged-modal/`.
 | Base, step 2 in seconds | 70.8 | 68.8 | 69.1 |
 | Ours, step 2 in seconds | 25.8 | 26.2 | 27.9 |
 
-Gain 2.51x, outside the noise margin of 9.4%. All four checks passed: workload, reward median -0.644 (lowest allowed
+Gain 2.507x, outside the noise margin of 9.4%. All four checks passed: workload, reward median -0.644 (lowest allowed
 -0.703), log-prob gap 0.00118 (highest allowed 0.00131), generation length 3,014 (lowest allowed 2,810).
 
 What the number is: one interval after the first step, per launch. It is not job wall time, not sustained throughput
