@@ -1,6 +1,7 @@
 """screen gemma 4 speculative decoding on one rollout server before a trainer run pays for it: one modal container
-of the server image on 2 h200s (the rerun's tp 2 server), the same `vllm serve` flags as launch_aa.py's gemma
-servers, and rounds of two-turn episodes at the rollouts' sampling, in the order plain, draft, plain.
+with the server image's files, run as one_node.sh runs them, on 2 h200s (the rerun's tp 2 server), the same
+`vllm serve` flags as launch_aa.py's gemma servers, and rounds of two-turn episodes at the rollouts' sampling, in
+the order plain, draft, plain.
 
 usage: python modal_spec_bench.py [--prompts 4] [--generations 8] [--draft-tokens 3] [--max-tokens 1024]
                                   [--extra "<more vllm serve flags, every round>"] [--timeout 25]
@@ -25,6 +26,13 @@ from pathlib import Path
 import modal
 
 SERVER_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
+TRAINER_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
+CRANE = (
+    "https://github.com/google/go-containerregistry/releases/latest/download/go-containerregistry_Linux_x86_64.tar.gz"
+)
+# the server image's files, unpacked as one_node.sh runs them: modal reads no python version from the server image
+ROOT = "/opt/vllm-root"
+PACKAGES = f"{ROOT}/usr/local/lib/python3.12/dist-packages"
 MODEL = "google/gemma-4-26B-A4B-it"
 REVISION = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
 DRAFT = "google/gemma-4-26B-A4B-it-assistant"
@@ -33,7 +41,14 @@ TEMPLATE = "jinja-templates/gemma4/gemma4-reasoning-effort.jinja"
 FEEDBACK = "Your program failed on test 1 (wrong answer). Find the bug and send a corrected full solution."
 PORT = 8000
 
-app = modal.App("halo-spec-bench", image=modal.Image.from_registry(SERVER_IMAGE).entrypoint([]))
+# modal_aa.py's image, so modal reuses its build: the trainer image with the server image's files under ROOT
+image = modal.Image.from_registry(TRAINER_IMAGE).run_commands(
+    "mkdir -p /opt/vllm-root /tmp/crane",
+    f"curl -fsSL {CRANE} | tar -xz -C /tmp/crane crane",
+    f"/tmp/crane/crane export {SERVER_IMAGE} - | tar -x -C /opt/vllm-root; test -x /opt/vllm-root/usr/bin/python3.12",
+    "rm -rf /tmp/crane",
+)
+app = modal.App("halo-spec-bench", image=image)
 
 
 def option(flag: str, default: str) -> str:
@@ -62,13 +77,28 @@ def spec_counters() -> tuple[float, float]:
 
 def serve(flags: list[str]) -> subprocess.Popen:
     command = [
-        "vllm", "serve", MODEL, "--revision", REVISION, "--port", str(PORT), "--tensor-parallel-size", "2",
+        f"{ROOT}/usr/bin/python3.12", f"{ROOT}/usr/local/bin/vllm", "serve", MODEL, "--revision", REVISION,
+        "--port", str(PORT), "--tensor-parallel-size", "2",
         "--dtype", "auto", "--weight-transfer-config", '{"backend":"nccl"}', "--return-tokens-as-token-ids",
         "--logprobs-mode", "processed_logprobs", "--moe-backend", "triton", "--gpu-memory-utilization", "0.85",
         "--enable-auto-tool-choice", "--tool-call-parser", "gemma4", "--reasoning-parser", "gemma4",
         "--chat-template", "/tmp/gemma4.jinja", *flags,
     ]  # fmt: skip
-    env = os.environ | {"VLLM_SERVER_DEV_MODE": "1", "VLLM_USE_V2_MODEL_RUNNER": "1", "OMP_NUM_THREADS": "8"}
+    # one_node.sh's SERVER_ENV: the server image's interpreter and packages by their real paths
+    env = os.environ | {
+        "PYTHONHOME": f"{ROOT}/usr",
+        "PYTHONPATH": f"{ROOT}/opt/vllm_patches:{ROOT}/opt/nccl_compat:{PACKAGES}",
+        "PATH": f"{PACKAGES}/vllm:{ROOT}/usr/local/cuda/bin:{os.environ['PATH']}",
+        "CUDA_HOME": f"{ROOT}/usr/local/cuda",
+        "LD_LIBRARY_PATH": f"{ROOT}/usr/local/cuda/lib64",
+        "VLLM_NCCL_SO_PATH": f"{PACKAGES}/nvidia/nccl/lib/libnccl.so.2",
+        "VLLM_SERVER_DEV_MODE": "1",
+        "VLLM_USE_V2_MODEL_RUNNER": "1",
+        "VLLM_ENFORCE_STRICT_TOOL_CALLING": "0",
+        "NCCL_P2P_LEVEL": "NVL",
+        "OMP_NUM_THREADS": "8",
+        "MKL_NUM_THREADS": "8",
+    }
     process = subprocess.Popen(command, env=env, start_new_session=True)
     start = time.time()
     while time.time() - start < 900:
