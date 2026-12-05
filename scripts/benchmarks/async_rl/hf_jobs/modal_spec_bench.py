@@ -12,6 +12,9 @@ top_p 1.0. plain keeps prefix caching on, as the rerun does; the draft round tur
 (agent-docs/infrastructure/rollout-servers.md, "Prefix caching"), so the lost cache counts against the draft.
 each round prints SPEC_BENCH with its wall seconds, generated tokens, tokens/s and, under the draft, the accepted
 share of drafted tokens. the container's timeout caps the spend: 2 h200s for --timeout minutes at most.
+
+--cpu-probe runs probes/decode_cpu_probe.py beside one plain server instead, in 32 cores as a modal_aa.py job
+gets, and prints the container's cpu quota and throttling around it.
 """
 
 import json
@@ -169,6 +172,37 @@ def bench(template: str, prompts: list, generations: int, draft_tokens: int, max
     return results
 
 
+def cgroup_cpu() -> str:
+    """the container's cpu quota and throttling so far, which core affinity alone does not bound."""
+    parts = []
+    for name in ("cpu.max", "cpu.stat"):
+        try:
+            parts.append(f"{name}: " + " ".join(Path(f"/sys/fs/cgroup/{name}").read_text().split()))
+        except OSError:
+            parts.append(f"{name}: unreadable")
+    return f"affinity {len(os.sched_getaffinity(0))} cores, " + "; ".join(parts)
+
+
+@app.function(gpu="H200:2", cpu=32, memory=131072, timeout=60 * 60)
+def cpu_probe(template: str, probe: str, prompts: list, max_tokens: int, extra: list) -> int:
+    """probes/decode_cpu_probe.py beside one plain server, in the 32 cores a modal_aa.py job is granted."""
+    Path("/tmp/gemma4.jinja").write_text(template, encoding="utf-8")
+    Path("/tmp/decode_cpu_probe.py").write_text(probe, encoding="utf-8")
+    Path("/tmp/chats.json").write_text(json.dumps(prompts), encoding="utf-8")
+    process = serve(["--enable-prefix-caching", *extra])
+    try:
+        print(f"CPU_PROBE_CGROUP before {cgroup_cpu()}", flush=True)
+        command = [sys.executable, "/tmp/decode_cpu_probe.py", "--port", str(PORT), "--server-pid", str(process.pid)]
+        code = subprocess.run(
+            [*command, "--prompts-file", "/tmp/chats.json", "--max-tokens", str(max_tokens)], check=False
+        ).returncode
+        print(f"CPU_PROBE_CGROUP after {cgroup_cpu()}", flush=True)
+        return code
+    finally:
+        os.killpg(process.pid, 15)
+        process.wait(timeout=120)
+
+
 def codeforces_prompts(count: int) -> list[list[dict]]:
     """the first rows' problems as one-message chats, through the hub's public rows api: no token, no datasets install."""
     url = (
@@ -184,6 +218,17 @@ def main() -> None:
     repo = Path(__file__).resolve().parents[4]
     prompts = codeforces_prompts(int(option("--prompts", "4")))
     timeout = int(option("--timeout", "25")) * 60
+    if "--cpu-probe" in sys.argv:
+        probe = (Path(__file__).resolve().parents[1] / "probes" / "decode_cpu_probe.py").read_text(encoding="utf-8")
+        template = (repo / TEMPLATE).read_text(encoding="utf-8")
+        extra = option("--extra", "").split()
+        print(f"cpu probe: {len(prompts)} prompts, cap {timeout // 60} min")
+        with modal.enable_output(), app.run():
+            code = cpu_probe.with_options(timeout=timeout).remote(
+                template, probe, prompts, int(option("--max-tokens", "1024")), extra
+            )
+        print(f"CPU_PROBE_EXIT {code}")
+        raise SystemExit(code)
     args = (
         (repo / TEMPLATE).read_text(encoding="utf-8"),
         prompts,
