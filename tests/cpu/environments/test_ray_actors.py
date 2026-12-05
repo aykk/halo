@@ -368,20 +368,23 @@ def test_an_equal_config_built_apart_is_adopted(stub_spawn):
 
 
 def test_a_launch_that_ends_unadopted_kills_its_pool_and_a_retry_starts_its_own(stub_spawn, monkeypatch):
-    """A launch that fails before its trainer leaves the pool to the context's exit; a retry in the same process,
-    whose own prestart fails, must not inherit the dead launch's actors."""
+    """A launch that fails before its trainer leaves the pool to the entry script's final discard; a retry in the same
+    process, whose own prestart fails, must not inherit the dead launch's actors."""
     _, killed = stub_spawn
     with pytest.raises(RuntimeError, match="preflight"):
-        with ray_actors.prestarted_environment_actors(1, "react_math", {"max_turns": 3}):
+        try:
+            ray_actors.prestart_environment_actors(1, "react_math", {"max_turns": 3})
             raise RuntimeError("a server preflight refused the run")
+        finally:
+            ray_actors.discard_prestarted_actors()
     assert killed == ["actor1", "clock1"] and ray_actors._prestarted is None
 
     def refuse(*_args):
         raise RuntimeError("no actor today")
 
     monkeypatch.setattr(ray_actors, "_spawn_pool", refuse)
-    with ray_actors.prestarted_environment_actors(1, "react_math", {"max_turns": 3}):
-        assert ray_actors._take_prestarted(1, ray_actors.resolve_environment("react_math"), {"max_turns": 3}) is None
+    ray_actors.prestart_environment_actors(1, "react_math", {"max_turns": 3})
+    assert ray_actors._take_prestarted(1, ray_actors.resolve_environment("react_math"), {"max_turns": 3}) is None
 
 
 def test_a_spawn_that_fails_midway_kills_what_it_submitted(monkeypatch):

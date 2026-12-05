@@ -494,18 +494,6 @@ def discard_prestarted_actors() -> None:
             ray.kill(actor)
 
 
-@contextlib.contextmanager
-def prestarted_environment_actors(
-    num_workers: int, env_type: EnvironmentSpec, env_config: dict[str, Any], *, ray_address: str | None = None
-) -> Iterator[None]:
-    """The prestart for the length of one launch: whatever its trainer did not adopt is killed when it ends."""
-    prestart_environment_actors(num_workers, env_type, env_config, ray_address=ray_address)
-    try:
-        yield
-    finally:
-        discard_prestarted_actors()
-
-
 def _take_prestarted(num_workers: int, env_type: Any, env_config: dict[str, Any]) -> _PrestartedPool | None:
     """The prestarted pool when it is the one asked for. Another is killed: no manager would ever drive or stop it."""
     global _prestarted

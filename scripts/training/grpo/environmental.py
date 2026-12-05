@@ -36,7 +36,6 @@ the rollout-server contract.
 """
 
 import asyncio
-import atexit
 import logging
 from collections.abc import Sequence
 
@@ -419,8 +418,6 @@ def main():
         prestart_environment_actors(
             workers, env_config.environment_type, env_settings, ray_address=async_config.ray_address
         )
-        # Whatever the trainer does not adopt is killed when the launch ends, failed or not.
-        atexit.register(discard_prestarted_actors)
 
     # The family's verdict, before the datasets, the load and the server preflights it would pay for first.
     checkpoint_config, _ = probe_checkpoint(
@@ -586,4 +583,8 @@ def main():
 
 
 if __name__ == "__main__":
-    with_distributed_teardown(main)()
+    try:
+        with_distributed_teardown(main)()
+    finally:
+        # A prestarted pool the trainer did not adopt is killed when the launch ends, failed or not.
+        discard_prestarted_actors()
