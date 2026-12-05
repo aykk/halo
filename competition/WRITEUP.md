@@ -103,8 +103,9 @@ OPEN: `run.command` waits on the organizers' answer about server start and the 3
 - The judged comparison is one model, one config, one node. No other family was measured with these changes.
 - The gain is on a step that generation bounds on our side: a faster server would widen it, a slower one narrow it.
 - At the benchmark's token caps the model solves nothing. In the judged run 98 to 100% of episodes ended at a cap, the
-  solve rate was 0, every group failed, and 88 to 93% of rows carried no loss token. Change 2's saving rests on that
-  share.
+  solve rate was 0 and every group failed. 88 to 93% of rows were negative-only, and 35 to 59% of those still reached
+  the loss, so 36 to 61% of all rows carried no loss token, a lower bound. Change 2's saving rests on that share. The
+  caps were set before change 2 existed.
 - The gain moves with the workload's size. The two other sizes read, neither judged, are in the list above.
 - The rerun's 2 + 2 launches with fresh servers took 32.6 min with the trainer started beside the servers, the
   container's own start of about a minute left out. With the servers started first they are estimated, not measured,
