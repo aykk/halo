@@ -50,7 +50,7 @@ changes 1 and 2 against the base. Plan row D4, log `judged-modal/`.
 | Base, samples/s per GPU | 0.110 | 0.113 | 0.113 |
 | Ours, samples/s per GPU | 0.289 | 0.283 | 0.268 |
 | Base, step 2 in seconds | 70.8 | 68.8 | 69.1 |
-| Ours, step 2 in seconds | 25.8 | 26.3 | 27.9 |
+| Ours, step 2 in seconds | 25.8 | 26.2 | 27.9 |
 
 Gain 2.51x, outside the noise margin of 9.4%. Checks: reward median -0.644 (lowest allowed -0.703), log-prob gap
 0.00118 (highest allowed 0.00131), generation length 3,014 (lowest allowed 2,810).
