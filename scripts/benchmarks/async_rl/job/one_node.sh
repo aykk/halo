@@ -63,6 +63,10 @@ awk -v want="${SERVER_COUNT:-1}" '
   /Application startup complete/ { if (++done >= want) exit }
   /[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ && !/Capturing CUDA graphs|it\/s\]|s\/it\]/ { print substr($0, 1, 240) }
 ' /tmp/servers.log | head -n 500
+# every restart's milestones, timestamped: the warm starts the section above leaves out
+echo "AA_SERVER_MILESTONES"
+grep -a -E "version [0-9]+\.[0-9]+|Initializing a V1 LLM engine|parallel_state.py.*rank=|Loading weights took|Model loading took|Multi-modal warmup|torch.compile took|Graph capturing finished|init engine|Starting vLLM server" \
+  /tmp/servers.log | grep -a -E "[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]" | cut -c1-200 | tail -n 200
 if [ "$code" -ne 0 ]; then
   # an engine error's cause sits above the api server's traceback, which fills the tail
   echo "AA_SERVER_ERROR_CONTEXT"
