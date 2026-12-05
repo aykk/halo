@@ -64,12 +64,17 @@ events, about 2 s longer.
 
 Other measurements, none judged, by their row in `competition/PLAN.md`:
 
+- A3b, change 1 at twice these token caps and 96 episodes a step, on two machines with a weight push of 23 to 26 s,
+  one launch a side. 1.60x.
+- The rehearsal, change 1 at these token caps and 96 episodes a step on one node, two launches a side, read at step
+  3. 2.97x.
 - D2, change 2 alone, one step a launch on HF Jobs. The update took 22.8 and 26.1 s against 30.5 and 32.0 s with
   packing only. The step did not move, because generation sets it.
 - D9b, change 3, one cold launch on Modal. Training start to first prefetch took 6 s against 66 s, and the launch
   316 s against 364 s.
-- D9a, where our step goes, two launches. 5.1 and 6.9 s waiting on generation, 12.9 and 10.0 s in the loss forward
-  and backward, 4.7 and 5.0 s re-scoring, 1.8 and 1.7 s weight push. The base's second step did not wait on
+- D9a, where our step goes, two launches. 5.1 and 6.9 s waiting on generation, 4.1 and 3.2 s loss forward, 12.9 and
+  10.0 s backward micro-steps, 4.7 and 5.0 s re-scoring. These add up to the trainer's step time. The weight push,
+  1.8 and 1.7 s, falls outside it and inside the scorer's interval. The base's second step did not wait on
   generation.
 
 Tried and dropped, each with its log:
@@ -97,6 +102,10 @@ OPEN: `run.command` waits on the organizers' answer about server start and the 3
 
 - The judged comparison is one model, one config, one node. No other family was measured with these changes.
 - The gain is on a step that generation bounds on our side: a faster server would widen it, a slower one narrow it.
+- At the benchmark's token caps the model solves nothing. In the judged run 98 to 100% of episodes ended at a cap, the
+  solve rate was 0, every group failed, and 88 to 93% of rows carried no loss token. Change 2's saving rests on that
+  share.
+- The gain moves with the workload's size. The two other sizes read, neither judged, are in the list above.
 - The rerun's 2 + 2 launches with fresh servers took 32.6 min with the trainer started beside the servers, the
   container's own start of about a minute left out. With the servers started first they are estimated, not measured,
   at 35.5 to 36 min, against 30. Plan rows D9a and D9e.
