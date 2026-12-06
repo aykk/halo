@@ -23,9 +23,16 @@ class PackedMicrobatchMixin(PackedRoundMixin):
         TOPK_LOGPS_KEY: NO_CANDIDATE_LOGP,
     }
 
+    # The budget HALO_PACKED_MICROBATCH_TOKENS offered a config that declares none, once this run took it.
+    _offered_packed_microbatch_tokens: int | None = None
+
     @property
     def _packed_microbatch_tokens(self) -> int | None:
-        return self.async_config.packed_microbatch_tokens
+        declared = self.async_config.packed_microbatch_tokens
+        return declared if declared is not None else self._offered_packed_microbatch_tokens
+
+    def _adopt_packed_budget(self, budget: int) -> None:
+        self._offered_packed_microbatch_tokens = budget
 
     def _configure_packed_microbatches(self) -> None:
         super()._configure_packed_microbatches(length_ordered=self.async_config.length_ordered_microbatches)

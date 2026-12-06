@@ -5,22 +5,26 @@ the setups the packed path cannot hold are refused at construction."""
 
 import ast
 import inspect
+import logging
 import textwrap
 import types
 
 import pytest
 import torch
+import yaml
 from trl import GRPOTrainer
 
 import halo.trainers.grpo.online as online_module
 import halo.trainers.grpo.rounds.packed_rounds as packed_rounds
 from halo.diagnostics.phase_timers import PhaseTimers
 from halo.trainers.distillation.sdpg import DistributedSDPGTrainer
+from halo.trainers.grpo.environmental.trainer import DistributedAsyncEnvironmentalGRPOTrainer
 from halo.trainers.grpo.logprob_scoring import LogprobScoringMixin
 from halo.trainers.grpo.online import DistributedOnlineGRPOTrainer
 from halo.trainers.grpo.rounds.packed_rounds import PackedRoundMixin
 from tests.common.length_deal import random_ragged_round, single_process_accelerator, stacked, tiny_llama
 from tests.common.online_rounds import old_policy_pass, online_host, train_online_window
+from tests.common.repo import REPO_ROOT
 
 _VOCAB = 64
 _ROWS, _SLOTS, _BUDGET = 16, 4, 40
@@ -215,6 +219,98 @@ def test_an_unset_budget_changes_nothing():
     host = _configured(DistributedOnlineGRPOTrainer, _packed_microbatch_tokens=None)
     host._configure_packed_microbatches()
     assert host._packs_microbatches is False
+
+
+_ENV = "HALO_PACKED_MICROBATCH_TOKENS"
+
+
+def _configure_offered(host, monkeypatch, caplog, budget: str = "4096") -> list[str]:
+    """Configure under the variable alone; the warnings naming it."""
+    monkeypatch.setenv(_ENV, budget)
+    with caplog.at_level(logging.WARNING, logger=packed_rounds.__name__):
+        host._configure_packed_microbatches()
+    return [record.getMessage() for record in caplog.records if _ENV in record.getMessage()]
+
+
+def test_an_offered_budget_packs_a_run_that_passes_every_refusal(monkeypatch, caplog):
+    host = _configured(DistributedOnlineGRPOTrainer, _packed_microbatch_tokens=None)
+    assert _configure_offered(host, monkeypatch, caplog) == []
+    assert host._packs_microbatches is True and host._packed_microbatch_tokens == 4096
+
+
+@pytest.mark.parametrize(
+    ("overrides", "args", "match"),
+    [
+        ({}, {"per_device_train_batch_size": 4}, "per_device_train_batch_size: 1"),
+        ({"_use_chunked_grpo_logprobs": False}, {}, "use_chunked_grpo_logprobs: true"),
+        ({}, {"loss_type": "bnpo"}, "loss_type='bnpo'"),
+        ({}, {"gradient_accumulation_steps": 6}, "Align them"),
+    ],
+)
+def test_an_offered_budget_leaves_a_run_it_cannot_pack_per_row_and_says_why(
+    monkeypatch, caplog, overrides, args, match
+):
+    warmed = []
+    monkeypatch.setattr(PackedRoundMixin, "_warm_packed_row_kernels", lambda self, **kwargs: warmed.append(kwargs))
+    host = _configured(DistributedOnlineGRPOTrainer, _packed_microbatch_tokens=None, **overrides)
+    for name, value in args.items():
+        setattr(host.args, name, value)
+    (warning,) = _configure_offered(host, monkeypatch, caplog)
+    assert match in warning
+    assert host._packs_microbatches is False and host._packed_microbatch_tokens is None and warmed == []
+
+
+def test_an_offered_budget_leaves_a_backend_that_keeps_no_document_apart_and_a_refusing_trainer(monkeypatch, caplog):
+    host = _configured(DistributedOnlineGRPOTrainer, _packed_microbatch_tokens=None)
+    host.model.config._attn_implementation = "sdpa"
+    (warning,) = _configure_offered(host, monkeypatch, caplog)
+    assert "reads the row" in warning and host._packs_microbatches is False
+    caplog.clear()
+    host = _configured(DistributedSDPGTrainer, _packed_microbatch_tokens=None)
+    (warning,) = _configure_offered(host, monkeypatch, caplog)
+    assert "DistributedSDPGTrainer" in warning and host._packs_microbatches is False
+
+
+@pytest.mark.parametrize("row", ["gpt-oss-20b-online-grpo-ep2", "muse-glimmer-30b-weight-sync-fsdp2"])
+def test_the_kits_online_rows_stay_per_row_under_an_offered_budget(monkeypatch, caplog, row):
+    """The kit's on-policy rows train four rows a micro-batch, which no packed plan holds: under the variable a head
+    run must load and train them as the base does, not stop at construction."""
+    config = yaml.safe_load(
+        (REPO_ROOT / "scripts" / "benchmarks" / "reference" / "configs" / f"{row}.yaml").read_text()
+    )
+    host = _configured(
+        DistributedOnlineGRPOTrainer,
+        _packed_microbatch_tokens=config.get("packed_microbatch_tokens"),
+        _use_chunked_grpo_logprobs=config.get("use_chunked_grpo_logprobs", False),
+    )
+    host.args.per_device_train_batch_size = config["per_device_train_batch_size"]
+    (warning,) = _configure_offered(host, monkeypatch, caplog)
+    assert "per_device_train_batch_size: 1" in warning or "use_chunked_grpo_logprobs" in warning
+    assert host._packs_microbatches is False and host._packed_microbatch_tokens is None
+
+
+def test_a_declared_budget_is_still_refused_under_the_variable(monkeypatch, caplog):
+    host = _configured(DistributedOnlineGRPOTrainer)
+    host.args.per_device_train_batch_size = 4
+    monkeypatch.setenv(_ENV, "2048")
+    with pytest.raises(ValueError, match="per_device_train_batch_size: 1"):
+        host._configure_packed_microbatches()
+
+
+def test_an_offered_budget_of_one_is_refused(monkeypatch, caplog):
+    host = _configured(DistributedOnlineGRPOTrainer, _packed_microbatch_tokens=None)
+    with pytest.raises(ValueError, match=f"{_ENV}=1 offers no bin"):
+        _configure_offered(host, monkeypatch, caplog, budget="1")
+
+
+def test_the_environmental_trainer_reads_an_adopted_budget_and_its_config_wins():
+    host = object.__new__(DistributedAsyncEnvironmentalGRPOTrainer)
+    host.async_config = types.SimpleNamespace(packed_microbatch_tokens=None)
+    assert host._packed_microbatch_tokens is None
+    host._adopt_packed_budget(2048)
+    assert host._packed_microbatch_tokens == 2048
+    host.async_config.packed_microbatch_tokens = 512
+    assert host._packed_microbatch_tokens == 512
 
 
 def test_sdpg_declares_the_refusal_and_the_online_trainer_configures_after_placing_the_model():

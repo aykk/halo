@@ -1,10 +1,11 @@
 #!/usr/bin/env python
-"""``packed_microbatch_tokens`` is one field of one bundle that both on-policy GRPO configs mix in, validated there,
-filled from ``HALO_PACKED_MICROBATCH_TOKENS`` where a config declares none, and the online script hands it to the
-trainer."""
+"""``packed_microbatch_tokens`` is one field of one bundle that both on-policy GRPO configs mix in, validated there and
+kept as declared, and the online script hands it to the trainer. ``HALO_PACKED_MICROBATCH_TOKENS`` never fills it: the
+trainer takes the variable's budget at construction where the run can pack, so neither script's attention pick reads it."""
 
 import ast
 import dataclasses
+import re
 
 import pytest
 
@@ -36,24 +37,36 @@ def test_the_budget_is_unset_or_an_integer_of_at_least_two(config):
 
 
 @pytest.mark.parametrize("config", _CONFIGS)
-def test_the_env_budget_fills_only_a_config_that_declares_none(config, monkeypatch):
-    monkeypatch.setenv(_ENV, "4096")
-    assert getattr(config(), _KNOB) == 4096
+@pytest.mark.parametrize("raw", ["4096", "1", "0", "", "many"])
+def test_the_env_budget_leaves_the_config_as_declared(config, monkeypatch, raw):
+    monkeypatch.setenv(_ENV, raw)
+    assert getattr(config(), _KNOB) is None
     assert getattr(config(**{_KNOB: 512}), _KNOB) == 512
 
 
-@pytest.mark.parametrize("config", _CONFIGS)
-@pytest.mark.parametrize("raw", ["0", "", "-8", "many"])
-def test_an_env_budget_of_zero_or_no_integer_leaves_the_run_per_row(config, monkeypatch, raw):
-    monkeypatch.setenv(_ENV, raw)
-    assert getattr(config(), _KNOB) is None
+def test_both_scripts_pick_their_attention_from_the_declared_field_alone():
+    """With the variable kept out of the config, a run it offers a budget loads on the base's backend."""
+    scripts = REPO_ROOT / "scripts" / "training" / "grpo"
+    environmental = (scripts / "environmental.py").read_text(encoding="utf-8")
+    online = (scripts / "online.py").read_text(encoding="utf-8")
+    assert "packed_microbatches=async_config.packed_microbatch_tokens is not None" in environmental
+    assert "packed_microbatches=args.packed_microbatch_tokens is not None" in online
 
 
-@pytest.mark.parametrize("config", _CONFIGS)
-def test_an_env_budget_of_one_is_refused_as_the_fields_is(config, monkeypatch):
-    monkeypatch.setenv(_ENV, "1")
-    with pytest.raises(ValueError, match=_KNOB):
-        config()
+def test_only_the_trainer_and_the_rank_check_read_the_env_budget():
+    """A reader before the trainer's construction (a script, a config) would act on a budget the run then leaves."""
+    read = re.compile(rf"default_packed_microbatch_tokens\(|environ[^\n]*{_ENV}|getenv\([^\n]*{_ENV}")
+    readers = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for root in ("halo", "scripts")
+        for path in (REPO_ROOT / root).rglob("*.py")
+        if read.search(path.read_text(encoding="utf-8"))
+    }
+    assert readers == {
+        "halo/env.py",
+        "halo/distributed/rank_uniform_env.py",
+        "halo/trainers/grpo/rounds/packed_rounds.py",
+    }
 
 
 def test_the_online_script_hands_the_knob_to_the_trainer():

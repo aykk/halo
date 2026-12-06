@@ -4,7 +4,6 @@ from dataclasses import dataclass, field, fields, make_dataclass
 from typing import ClassVar, Literal, get_args
 
 from halo.config_validation import ValidatedConfig, differs_from_default, present, require_finite, require_int
-from halo.env import default_packed_microbatch_tokens
 from halo.models.fp8_rollout import RolloutWeightPrecision
 
 _RLRRMode = Literal["hrr", "prr"]
@@ -373,18 +372,13 @@ class PackedMicrobatchArguments(ValidatedConfig):
             "one flattened varlen backbone call each, in place of one call per row. The round's rows are planned "
             "into bins (a row over the budget keeps a bin of its own), every rank runs the world's bin count in the "
             "last slots of the window and no-ops before them, and row-mean losses are rescaled so the objective is "
-            "the per-row one. Null keeps one backbone call per row. Needs use_chunked_grpo_logprobs, "
-            "per_device_train_batch_size 1, a backend that reads documents off position_ids and a family whose rows "
-            "isolate; refused at "
-            "construction otherwise. Null takes HALO_PACKED_MICROBATCH_TOKENS where that is set. See "
+            "the per-row one. Null keeps one backbone call per row, unless HALO_PACKED_MICROBATCH_TOKENS offers a budget, "
+            "which the trainer takes where the run passes every refusal below and leaves, with one warning, where it does "
+            "not. Needs use_chunked_grpo_logprobs, per_device_train_batch_size 1, a backend that reads documents off "
+            "position_ids and a family whose rows isolate; a declared budget is refused at construction otherwise. See "
             "agent-docs/training-methods/async-grpo/performance.md#packed-micro-batches."
         },
     )
-
-    def __post_init__(self) -> None:
-        if self.packed_microbatch_tokens is None:
-            self.packed_microbatch_tokens = default_packed_microbatch_tokens() or None
-        super().__post_init__()
 
     def _validate_fields(self) -> None:
         super()._validate_fields()

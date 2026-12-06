@@ -124,8 +124,10 @@ def weight_sync_gather_ahead() -> int:
 
 
 def default_packed_microbatch_tokens() -> int:
-    """``packed_microbatch_tokens`` of an on-policy GRPO config that declares none, so one config runs per row and
-    packed; ``0``, as unset, leaves it per row."""
+    """The budget offered to an on-policy GRPO run whose config declares no ``packed_microbatch_tokens``: its trainer
+    takes it where the run passes every packing refusal and stays per row, as the base runs, where it does not
+    (:meth:`~halo.trainers.grpo.rounds.packed_rounds.PackedRoundMixin._configure_packed_microbatches`); ``0``, as
+    unset, offers none."""
     return env_non_negative_int("HALO_PACKED_MICROBATCH_TOKENS", 0)
 
 

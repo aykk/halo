@@ -10,6 +10,7 @@ from typing import ClassVar
 
 import torch
 
+from halo.env import default_packed_microbatch_tokens
 from halo.models.attention.selection import effective_attn_implementation
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.grpo.objective.loss_inputs import IMPORTANCE_RATIO_KEY
@@ -23,7 +24,7 @@ from halo.trainers.grpo.rounds.packed_rules import (
     resolve_dispatch_ceiling,
     uses_mask_isolated_rows,
 )
-from halo.trainers.grpo.rounds.row_order import ROW_MEAN_LOSS_TYPES, replacing_trl_shuffle
+from halo.trainers.grpo.rounds.row_order import ROW_MEAN_LOSS_TYPES, reject_trainer_refusal, replacing_trl_shuffle
 
 logger = logging.getLogger(__name__)
 
@@ -58,10 +59,33 @@ class PackedRoundMixin:
 
     def _configure_packed_microbatches(self, *, length_ordered: bool | None = None) -> None:
         """Refuse at construction every setup the packed path cannot hold, then turn it on. ``length_ordered`` is the
-        trainer's ``length_ordered_microbatches`` (``None`` where it has none)."""
+        trainer's ``length_ordered_microbatches`` (``None`` where it has none). A budget the config declares is refused
+        where the run cannot pack; one only ``HALO_PACKED_MICROBATCH_TOKENS`` offers is left there instead, so the run
+        stays per row as the base runs it (:meth:`_offered_packed_budget`)."""
         budget = self._packed_microbatch_tokens
         if budget is None:
-            return
+            budget = self._offered_packed_budget(length_ordered)
+            if budget is None:
+                return
+        else:
+            self._reject_unpackable_run(budget, length_ordered)
+        model = self.accelerator.unwrap_model(self.model)
+        attn_impl = effective_attn_implementation(model.config)
+        self._packed_dispatch_ceiling = resolve_dispatch_ceiling(self.parallelism_config)
+        # The plan orders the round's rows, and each micro-batch's spans are read from its own mask.
+        self._stashes_row_spans = False
+        self._packs_microbatches = True
+        self._warm_packed_row_kernels(full_bin=uses_mask_isolated_rows(model.config, attn_impl))
+        if is_global_main_process():
+            logger.info(
+                f"Packed micro-batches: up to {budget} attended tokens per rank in each of at most "
+                f"{self.args.steps_per_generation} slots."
+            )
+
+    def _reject_unpackable_run(self, budget: int, length_ordered: bool | None) -> None:
+        """Every refusal of the packed path on this trainer, model, backend and parallel layout. None changes the run: the
+        flags, the row order and the warm-up are set only once all pass."""
+        reject_trainer_refusal(type(self), self.PACKED_ROWS_REFUSAL, PACKED_KNOB)
         reject_unpackable_options(
             self.args,
             use_chunked_logprobs=self._use_chunked_grpo_logprobs,
@@ -77,16 +101,31 @@ class PackedRoundMixin:
             rounds_carry_images=self._SCORED_BATCHES_CARRY_IMAGES and self._model_accepts_multimodal,
         )
         reject_undispatchable_budget(self.parallelism_config, budget)
-        self._packed_dispatch_ceiling = resolve_dispatch_ceiling(self.parallelism_config)
-        # The plan orders the round's rows, and each micro-batch's spans are read from its own mask.
-        self._stashes_row_spans = False
-        self._packs_microbatches = True
-        self._warm_packed_row_kernels(full_bin=uses_mask_isolated_rows(model.config, attn_impl))
-        if is_global_main_process():
-            logger.info(
-                f"Packed micro-batches: up to {budget} attended tokens per rank in each of at most "
-                f"{self.args.steps_per_generation} slots."
+
+    def _offered_packed_budget(self, length_ordered: bool | None) -> int | None:
+        """The budget ``HALO_PACKED_MICROBATCH_TOKENS`` offers a config that declares none: adopted where this run passes
+        every refusal, and None, with one warning naming the refusal, where it does not. The script picked the attention
+        backend from the declared field alone, so a run left per row loads and trains as the base does. Every input is
+        rank-uniform (the variable is agreed across ranks by ``agree_rank_uniform_env``), so every rank decides alike."""
+        budget = default_packed_microbatch_tokens()
+        if not budget:
+            return None
+        if budget < 2:
+            # A one-token bin leaves no next-token target.
+            raise ValueError(
+                f"HALO_PACKED_MICROBATCH_TOKENS={budget} offers no bin: set at least 2, or 0 to offer none."
             )
+        try:
+            self._reject_unpackable_run(budget, length_ordered)
+        except ValueError as exc:
+            if is_global_main_process():
+                logger.warning(f"HALO_PACKED_MICROBATCH_TOKENS={budget} left this run per row: {exc}")
+            return None
+        self._adopt_packed_budget(budget)
+        return budget
+
+    def _adopt_packed_budget(self, budget: int) -> None:
+        self._packed_microbatch_tokens = budget
 
     def _warm_packed_row_kernels(self, *, full_bin: bool = False) -> None:
         """COLLECTIVE. A two-document packed forward and backward, so the varlen attention and the delta-rule and conv
