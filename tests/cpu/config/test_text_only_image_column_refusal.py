@@ -36,7 +36,13 @@ def _script_module(relative_path: str):
 def _runtime():
     return types.SimpleNamespace(
         parallelism_config=types.SimpleNamespace(
-            cp_size=1, is_cp_mode=False, pp_size=1, has_ep_group=False, non_dp_replication_factor=1
+            cp_size=1,
+            is_cp_mode=False,
+            is_tp_mode=False,
+            is_expert_tp_mode=False,
+            pp_size=1,
+            has_ep_group=False,
+            non_dp_replication_factor=1,
         ),
         model_source=_MODEL_ID,
         mode_suffix="",
@@ -109,6 +115,8 @@ def _run_environmental_grpo(tmp_path, dataset: DatasetDict) -> None:
 
     patches = [
         mock.patch.object(module, "init_training_script", return_value=_runtime()),
+        # The script starts its environment actors first: a Ray start this refusal does not need.
+        mock.patch.object(module, "prestart_environment_actors"),
         mock.patch.object(
             module, "load_model_and_tokenizer", return_value=(types.SimpleNamespace(config=None), tokenizer)
         ),

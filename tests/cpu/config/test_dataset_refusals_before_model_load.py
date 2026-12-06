@@ -32,9 +32,14 @@ def _run_with_the_model_load_failing(tmp_path, script: tuple[str, str], config_b
         f"model_name_or_path: {_MODEL_ID}\ndataset:\n- dummy/dataset\noutput_dir: {tmp_path / 'out'}\n"
         f"bf16: false\nuse_cpu: true\n{script_body}{config_body}"
     )
-    runtime = types.SimpleNamespace(parallelism_config=types.SimpleNamespace(), model_source=_MODEL_ID)
+    runtime = types.SimpleNamespace(
+        parallelism_config=types.SimpleNamespace(is_tp_mode=False, is_expert_tp_mode=False), model_source=_MODEL_ID
+    )
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(module, "init_training_script", return_value=runtime))
+        # The environmental script starts its environment actors first: a Ray start these refusals do not need.
+        if hasattr(module, "prestart_environment_actors"):
+            stack.enter_context(mock.patch.object(module, "prestart_environment_actors"))
         stack.enter_context(mock.patch.object(module, "load_script_datasets", return_value=(rows, False)))
         stack.enter_context(
             mock.patch.object(module, "load_model_and_tokenizer", side_effect=AssertionError("the model was loaded"))
