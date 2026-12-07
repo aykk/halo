@@ -9,7 +9,8 @@ usage: python launch_aa.py <name> [--model qwen|gemma] [--config <file under con
 the trainer takes --ranks gpus (default half) and the servers share the rest.
 
 --server-check starts the server job alone: it times the servers to healthy, sends each one chat request and stops.
---head-diff makes head the base plus this checkout's diff under halo/; without it head is the base (an a/a run).
+--head-diff makes head the base plus this checkout's committed diff under halo/ and scripts/training (HEAD, never the
+working tree); without it head is the base (an a/a run).
 --env sets a variable for the whole trainer job, so both sides inherit it.
 --server-patches ships docker/vllm/start_patches/ and loads it in every server, on both sides, as a reasoning-parser
 plugin with HALO_START_PATCHES set to the value.
@@ -138,8 +139,10 @@ def describe() -> Job:
         manifest = (REPO / "competition" / "submission.yaml").read_text(encoding="utf-8")
         base = re.search(r'^base_commit: "([0-9a-f]{40})"$', manifest, re.M).group(1)
         # the trainer's code: the package and its entry scripts, never the harness under scripts/benchmarks
-        print("head diff:", ", ".join(changed_files(base, TRAINER_PATHS)))
-        overlay = overlay_b64(base, TRAINER_PATHS)
+        # committed code only: other tabs edit this checkout, and their unfinished work must not ride along
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
+        print(f"head diff at {commit[:8]}:", ", ".join(changed_files(base, TRAINER_PATHS, commit)))
+        overlay = overlay_b64(base, TRAINER_PATHS, commit)
     serve_args = (
         f"{model['id']} --revision {model['revision']} --dtype auto "
         '--weight-transfer-config \'{"backend":"nccl"}\' --return-tokens-as-token-ids '
@@ -197,8 +200,8 @@ def main() -> None:
             "jobs", "run", *extra, "--name", f"{group}-vllm", "--flavor", job.server_flavor, "--timeout", timeout,
             "--network-group", group, "--network-alias", "vllm", "--env-file", str(server_file),
             "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}", "-e", f"GPUS_PER_SERVER={per_server}",
-            *(["-e", f"HALO_START_PATCHES={job.trainer_env['HALO_START_PATCHES']}"]
-              if "HALO_START_PATCHES" in job.trainer_env else []),
+            *[part for key in ("HALO_START_PATCHES", "HALO_VOCAB_SHADOW") if key in job.trainer_env
+              for part in ("-e", f"{key}={job.trainer_env[key]}")],
             SERVER_IMAGE, "--",
             "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{job.server_script} vllm serve {job.serve_args}",
         ]  # fmt: skip
