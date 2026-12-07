@@ -165,7 +165,8 @@ Reuse the ledger's mechanism label for the same mechanism; the same idea under a
 **Round 0, before pass 1 (the Forge tab, stock only).** One cheap GPU round with no swarm candidates:
 - the cuda selftest;
 - stock's own tile search (`harness.py tune-stock`), which writes `stock_tuned.json`;
-- the two examples and the `_ctl_*` controls (built to fail).
+- the two examples and the `_ctl_*` controls (built to fail; the bench inverts them, so a control that passes fails
+  the round).
 
 It proves the GPU path works and gives stock's % of HBM at M = 30 and 32, with default and tuned tiles. That number
 bounds the MoE target before nine agents spend effort on it. Agents may work on CPU while it runs; Gate 3 waits for it.
@@ -205,7 +206,8 @@ to an IDEA when the defect is fixable. Later gates are not run.
 - **Gate 1, exactness.**
   - `check` passes every config on every fixture and every breaker case.
   - Reading the code finds no break of rules 1–2: precision, approximation, special-casing.
-- **Gate 2, server fit.** By reading:
+- **Gate 2, server fit.** By reading (the memory cap only sees tensors the state holds; one kept in a closure or a
+  module global is a rule-6 break too):
   - graph-safe (MoE);
   - no host sync, no spin-wait, no autotune;
   - deterministic;
@@ -285,6 +287,12 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
   Each set runs twice: both runs must agree bit for bit and leave the inputs untouched. Every candidate config gets
   fresh sets. `prepare()` runs once per weights tensor and keeps its state through an in-place weight push, as the
   server does.
+- **`check` also compiles your kernels for sm_90** (H200), with no GPU. It records every launch the interpreter ran
+  (argument types, constexprs, num_warps, num_stages) and builds each with Triton's compiler for sm_90 in a process
+  without the interpreter. A compile error, or shared memory above 227 KB, fails the config. The interpreter alone
+  never type-checks: a loop-carried int that becomes a float runs there and fails to compile.
+  - Keep kernels at module level and pass plain values (tensors, ints, floats, bools, `tl` dtypes).
+  - Compiling is not running: a kernel can build and still be wrong on the GPU, which is what the GPU round checks.
 - **The interpreter shows correctness only, never speed.** It orders raw bf16 values wrongly, so cast to fp32 before
   comparing (exact for bf16).
 - **What `bench` adds on the GPU:**
@@ -302,7 +310,13 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
     L2.
 - **Examples and controls:** `candidates/example_torch_moe.py` and `example_triton_vocab.py` show the contract. The
   `candidates/_ctl_*.py` files are controls built to fail, for harness checks: never edit them. Both run only when
-  named.
+  named. The controls cover:
+  - SiLU in place of GELU;
+  - a weight copy kept in `prepare()`;
+  - sampling with no noise;
+  - a write into the inputs;
+  - a kernel that runs in the interpreter but does not compile;
+  - an output cache that only a CUDA graph replay exposes (GPU only).
 
 ## Candidate contract
 

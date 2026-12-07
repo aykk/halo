@@ -7,7 +7,9 @@ usage, from this directory:
   python harness.py bench --candidates STEM,STEM [--m 8,30,32,64] [--configs first|all] [--seed N] [--out r.json]
   python harness.py tune-stock [--m 8,30,32,64] [--out stock_tuned.json]
 
-check runs on cpu at small shapes with TRITON_INTERPRET=1 and needs no gpu; it also runs every breaker case in cases/.
+check runs on cpu at small shapes with TRITON_INTERPRET=1 and needs no gpu; it also runs every breaker case in cases/,
+then compiles every kernel launch it saw for sm_90 in a process without the interpreter, since the interpreter never
+type-checks a kernel.
 bench needs a cuda gpu and vllm 0.32.0 (the stock server image): it times stock (with its default tiles and, when
 stock_tuned.json exists, with tuned tiles) before and after the candidates, and runs each candidate in its own process
 under a time limit, streaming one "ROW <json>" line per result as it lands. tune-stock searches stock's own tile table
@@ -20,6 +22,7 @@ import ast
 import hashlib
 import importlib
 import importlib.util
+import inspect
 import json
 import math
 import os
@@ -62,11 +65,18 @@ CANDIDATE_TIMEOUT_S = 600
 # prepare() may keep this much beyond the weights it views: 5% of the expert weights, or 16 mb for the vocab pass
 STATE_CAP_FRACTION, VOCAB_STATE_CAP = 0.05, 16 * 2**20
 STOCK_TUNED = HERE / "stock_tuned.json"
+# sm_90's largest dynamic shared memory a block can take (227 kb)
+SM90_SHARED_BYTES = 232448
+TORCH_TO_TRITON = {"torch.float32": "fp32", "torch.bfloat16": "bf16", "torch.float16": "fp16", "torch.float64": "fp64",
+                   "torch.int64": "i64", "torch.int32": "i32", "torch.int16": "i16", "torch.int8": "i8",
+                   "torch.uint8": "u8", "torch.bool": "i1"}  # fmt: skip
+LAUNCHES: list[dict] = []
+RECORDING: dict = {}
 
 
 def parse() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("selftest", "check", "bench", "bench-one", "tune-stock"))
+    parser.add_argument("command", choices=("selftest", "check", "bench", "bench-one", "tune-stock", "compile-check"))
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
     parser.add_argument("--candidates", default="", help="comma-separated file stems; empty runs every contender")
     parser.add_argument("--target", default="", choices=("", *TARGETS))
@@ -75,6 +85,8 @@ def parse() -> argparse.Namespace:
     parser.add_argument("--configs", default="first", choices=("first", "all"))
     parser.add_argument("--seed", type=int, default=int(os.environ.get("ROUND_SEED", "0")))
     parser.add_argument("--timeout", type=int, default=CANDIDATE_TIMEOUT_S, help="seconds per candidate process")
+    parser.add_argument("--controls", default="", help="comma-separated stems of controls, which must fail")
+    parser.add_argument("--launches", default="", help="compile-check: the launches json that check recorded")
     parser.add_argument("--out", default="")
     return parser.parse_args()
 
@@ -191,7 +203,10 @@ def prepare_view(target: str, inputs: dict) -> dict:
 def peek_target(path: Path) -> str | None:
     """a candidate's TARGET read from its source without running it."""
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "TARGET" for t in node.targets):
+        targets = (
+            node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
+        )
+        if any(getattr(target, "id", "") == "TARGET" for target in targets):
             return node.value.value if isinstance(node.value, ast.Constant) else None
     return None
 
@@ -385,7 +400,94 @@ def cpu_sets(target: str) -> tuple[list[dict], list[dict]]:
     return sets, errors
 
 
+def describe(value) -> dict:
+    if torch.is_tensor(value):
+        return {"tensor": str(value.dtype)}
+    if isinstance(value, bool):
+        return {"bool": value}
+    if isinstance(value, int):
+        return {"int": value}
+    if isinstance(value, float):
+        return {"float": value}
+    if value is None:
+        return {"none": True}
+    language = importlib.import_module("triton.language")
+    if isinstance(value, language.dtype):
+        return {"tl_dtype": str(value)}
+    return {"unsupported": repr(value)[:80]}
+
+
+def record_launches() -> None:
+    """under the interpreter, note every kernel launch (its function, argument kinds and options) for compile_check."""
+    interpreter = importlib.import_module("triton.runtime.interpreter")
+    original = interpreter.InterpretedFunction.run
+
+    def run(self, *args, grid, warmup, **kwargs):
+        if RECORDING:
+            names = self.arg_names
+            bound = dict(zip(names, args, strict=False)) | {k: v for k, v in kwargs.items() if k in names}
+            options = {k: v for k, v in kwargs.items() if k in ("num_warps", "num_stages", "num_ctas")}
+            LAUNCHES.append(RECORDING | {"file": inspect.getsourcefile(self.fn), "qualname": self.fn.__qualname__,
+                                         "args": {k: describe(v) for k, v in bound.items()}, "options": options})  # fmt: skip
+        return original(self, *args, grid=grid, warmup=warmup, **kwargs)
+
+    interpreter.InterpretedFunction.run = run
+
+
+def compile_check(launches_path: str) -> None:
+    """compile every distinct recorded launch for sm_90 (no gpu needed) and print, per candidate config, the first
+    compile error or shared-memory overflow. runs in a process without TRITON_INTERPRET."""
+    triton = importlib.import_module("triton")
+    language = importlib.import_module("triton.language")
+    target = importlib.import_module("triton.backends.compiler").GPUTarget("cuda", 90, 32)
+    source = importlib.import_module("triton.compiler").ASTSource
+    modules, verdicts, results = {}, {}, {}
+    for launch in json.loads(Path(launches_path).read_text(encoding="utf-8")):
+        key = json.dumps({k: launch[k] for k in ("file", "qualname", "args", "options")}, sort_keys=True)
+        if key not in verdicts:
+            try:
+                if launch["file"] not in modules:
+                    spec = importlib.util.spec_from_file_location(f"compiled_{len(modules)}", launch["file"])
+                    modules[launch["file"]] = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(modules[launch["file"]])
+                jit = getattr(modules[launch["file"]], launch["qualname"])
+                signature, constexprs = {}, {}
+                for param in jit.params:
+                    kind = launch["args"].get(param.name, {"none": True})
+                    if "unsupported" in kind:
+                        raise TypeError(f"argument {param.name} is {kind['unsupported']}, which the check cannot pass")
+                    value = (getattr(language, kind["tl_dtype"]) if "tl_dtype" in kind else
+                             next((v for k, v in kind.items() if k in ("bool", "int", "float")), None))  # fmt: skip
+                    if param.is_constexpr or "none" in kind or "tl_dtype" in kind:
+                        signature[param.name], constexprs[param.name] = "constexpr", value
+                    elif "tensor" in kind:
+                        signature[param.name] = "*" + TORCH_TO_TRITON[kind["tensor"]]
+                    elif "bool" in kind:
+                        signature[param.name] = "i1"
+                    elif "int" in kind:
+                        signature[param.name] = "i32" if -(2**31) <= value < 2**31 else "i64"
+                    else:
+                        signature[param.name] = "fp32"
+                compiled = triton.compile(source(jit, signature, constexprs), target=target, options=launch["options"])
+                shared = compiled.metadata.shared
+                verdicts[key] = (
+                    None
+                    if shared <= SM90_SHARED_BYTES
+                    else (
+                        f"{launch['qualname']} needs {shared} bytes of shared memory (sm_90 allows {SM90_SHARED_BYTES})"
+                    )
+                )
+            except Exception as error:
+                verdicts[key] = f"{launch['qualname']}: {type(error).__name__}: {str(error).strip()[-500:]}"
+        slot = f"{launch['stem']}#{launch['config_index']}"
+        results.setdefault(slot, {"kernels": 0, "error": None})
+        results[slot]["kernels"] += 1
+        results[slot]["error"] = results[slot]["error"] or verdicts[key]
+    print("COMPILE " + json.dumps(results), flush=True)
+
+
 def cpu_check(entries: list[dict]) -> list[dict]:
+    record_launches()
     rows, reported = [], set()
     case_hashes = {p.name: sha256(p) for p in sorted(CASES.glob("[!_]*.py"))} if CASES.exists() else {}
     for entry in entries:
@@ -395,17 +497,48 @@ def cpu_check(entries: list[dict]) -> list[dict]:
             rows.append(common | {"pass": False, "reason": entry["error"]})
             continue
         target = entry["target"]
-        for config in entry["configs"]:
-            row = common | {"target": target, "config": config, "n_configs": len(entry["configs"])}
+        for index, config in enumerate(entry["configs"]):
+            row = common | {
+                "target": target,
+                "config": config,
+                "config_index": index,
+                "n_configs": len(entry["configs"]),
+            }
             try:
                 sets, errors = cpu_sets(target)
                 if target not in reported:
                     rows += errors
                     reported.add(target)
+                RECORDING.update(stem=entry["stem"], config_index=index)
                 row |= evaluate(entry, config, sets)
             except Exception:
                 row |= {"pass": False, "reason": "raised: " + traceback.format_exc(limit=4)}
+            finally:
+                RECORDING.clear()
             rows.append(row)
+    return compiled_rows(rows)
+
+
+def compiled_rows(rows: list[dict]) -> list[dict]:
+    """run compile_check on what the interpreter saw and fail every config whose kernels do not build for sm_90."""
+    if not LAUNCHES:
+        return rows
+    launches = Path(os.environ.get("TMPDIR", "/tmp")) / f"launches-{os.getpid()}.json"
+    launches.write_text(json.dumps(LAUNCHES), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "TRITON_INTERPRET"}
+    done = subprocess.run([sys.executable, str(HERE / "harness.py"), "compile-check", "--launches", str(launches)],
+                          capture_output=True, text=True, env=env, cwd=HERE, timeout=1800)  # fmt: skip
+    launches.unlink(missing_ok=True)
+    found = [json.loads(line[8:]) for line in done.stdout.splitlines() if line.startswith("COMPILE ")]
+    if not found:
+        reason = f"sm_90 compile check did not run: {done.stderr.strip()[-400:]}"
+        return [row | {"pass": False, "reason": reason} if "config_index" in row else row for row in rows]
+    for row in rows:
+        result = found[0].get(f"{row.get('file', '')[:-3]}#{row.get('config_index')}")
+        if result:
+            row["sm90_kernels"] = result["kernels"]
+            if result["error"] and row.get("pass"):
+                row |= {"pass": False, "reason": "sm_90 compile: " + result["error"]}
     return rows
 
 
@@ -571,13 +704,11 @@ def timing(entry: dict, config: dict, sets: list[dict]) -> dict:
 
 
 def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | None = None) -> dict:
-    """stock at its default tiles, or with tuned tiles (the table vllm would read from VLLM_TUNED_CONFIG_FOLDER)."""
+    """stock at its default tiles, or with tuned tiles (the table vllm would read from VLLM_TUNED_CONFIG_FOLDER). tuned
+    tiles must give an output inside default stock's own error band against fp32, or they raise."""
     if target == "moe_decode":
         shape = moe_shape(m, tp)
         inputs = moe_inputs(shape, seed + 1000 + m, "cuda", moe_weights(shape, seed + 31 * m, "cuda"))
-    else:
-        inputs = vocab_inputs(vocab_shape(m), seed + 4000 + 10 * m, "cuda")
-    if target == "moe_decode":
         override = importlib.import_module("vllm.model_executor.layers.fused_moe").override_config
         args = [inputs[k] for k in MOE_KEYS]
 
@@ -587,12 +718,20 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
             with override(tuned):
                 return stock.stock_moe(*args)
 
-        result = timed(call, graph=True)
+        parity = {}
+        if tuned is not None:
+            ref = moe_decode_ref(*args)
+            verdict = moe_verdict(call(), ref, moe_errors(stock.stock_moe(*args), ref), shape)
+            if not verdict["pass"]:
+                raise RuntimeError(f"tuned tiles {tuned} fail parity with default stock: {verdict['reason']}")
+            parity = {"rel_l2": verdict["rel_l2"], "stock_rel_l2": verdict["stock_rel_l2"]}
+        result = timed(call, graph=True) | parity
         if result.get("us_graph") is None:
             raise RuntimeError(f"stock fused_experts did not capture: {result.get('graph_error')}")
         result["us_primary"] = result["us_graph"]
         result["experts_hit"] = torch.unique(inputs["topk_ids"]).numel()
     else:
+        inputs = vocab_inputs(vocab_shape(m), seed + 4000 + 10 * m, "cuda")
         args = [inputs[k] for k in VOCAB_KEYS]
         result = {"us_wall_hot": wall_time(lambda: stock.stock_vocab(*args), flush=False),
                   "us_wall_flush": wall_time(lambda: stock.stock_vocab(*args), flush=True)}  # fmt: skip
@@ -609,26 +748,34 @@ def tuned_tiles(m: int) -> dict | None:
 
 
 def tune_stock(batch_sizes: list[int], tp: int, out: str) -> None:
-    """search stock's own tile table for these shapes, as vllm's benchmark_moe would: the best graph time per m."""
+    """search stock's own tile table for these decode shapes, as vllm's benchmark_moe would: the best graph time per m
+    among tiles whose output stays inside default stock's error band. the table is rewritten after every m, so a
+    failure keeps what finished. it covers decode batch sizes only: a table shipped to a server needs prefill rows too,
+    since vllm takes the nearest key."""
     stock = importlib.import_module("stock")
     stock.enter_vllm_config()
     grid = [{"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "BLOCK_SIZE_K": bk, "GROUP_SIZE_M": 1, "SPLIT_K": 1,
              "num_warps": w, "num_stages": s}
             for bm in (16, 32) for bn in (32, 64, 128) for bk in (64, 128, 256) for w in (4, 8) for s in (3, 4, 5)]  # fmt: skip
-    best = {}
+    best, path = {}, Path(out or STOCK_TUNED)
     for m in batch_sizes:
-        default = stock_timing("moe_decode", m, tp, 0, stock)["us_primary"]
+        default = stock_timing("moe_decode", m, tp, 0, stock)
         scored = []
         for tiles in grid:
             try:
-                scored.append((stock_timing("moe_decode", m, tp, 0, stock, tiles)["us_primary"], tiles))
+                timing = stock_timing("moe_decode", m, tp, 0, stock, tiles)
+                scored.append((timing["us_primary"], tiles, timing.get("rel_l2"), timing.get("stock_rel_l2")))
             except Exception as error:
-                emit({"candidate": "tune-stock", "m": m, "tiles": tiles, "pass": False, "reason": repr(error)[:200]})
-        time_us, tiles = min(scored, key=lambda pair: pair[0])
+                emit({"candidate": "tune-stock", "m": m, "tiles": tiles, "pass": False, "reason": repr(error)[:300]})
+        if not scored:
+            emit({"candidate": "tune-stock", "target": "moe_decode", "m": m, "pass": False, "reason": "no tiles ran"})
+            continue
+        time_us, tiles, rel_l2, stock_rel_l2 = min(scored, key=lambda item: item[0])
         best[str(m)] = tiles
-        emit({"candidate": "tune-stock", "target": "moe_decode", "m": m, "pass": True, "us_default": default,
-              "us_tuned": time_us, "tiles": tiles})  # fmt: skip
-    Path(out or STOCK_TUNED).write_text(json.dumps(best, indent=1), encoding="utf-8")
+        path.write_text(json.dumps(best, indent=1), encoding="utf-8")
+        emit({"candidate": "tune-stock", "target": "moe_decode", "m": m, "pass": True, "us_default": default["us_primary"],
+              "us_tuned": time_us, "tiles": tiles, "rel_l2": rel_l2, "stock_rel_l2": stock_rel_l2,
+              "configs_ok": len(scored), "configs_tried": len(grid)})  # fmt: skip
 
 
 def emit(row: dict) -> None:
@@ -653,13 +800,24 @@ def gpu_bench(stems: list[str], args: argparse.Namespace) -> list[dict]:
         runs["default"].append(stock_timing(target, m, args.tp, args.seed, stock))
         tiles = tuned_tiles(m) if target == "moe_decode" else None
         if tiles:
-            runs["tuned"].append(stock_timing(target, m, args.tp, args.seed, stock, tiles) | {"tiles": tiles})
+            try:
+                runs["tuned"].append(stock_timing(target, m, args.tp, args.seed, stock, tiles) | {"tiles": tiles})
+            except Exception as error:
+                failed = {
+                    "candidate": "stock-tuned",
+                    "target": target,
+                    "m": m,
+                    "pass": False,
+                    "reason": repr(error)[:300],
+                }
+                emit(failed)
+                rows.append(failed)
 
+    rows = []
     wanted = sorted({t for t in targets.values() if t in TARGETS})
     for target in wanted:
         for m in batch_sizes:
             time_stock(target, m)
-    rows = []
     for stem in stems:
         if targets[stem] not in TARGETS:
             row = {"candidate": stem, "stem": stem, "pass": False, "reason": "no such file or no TARGET"}
@@ -690,6 +848,22 @@ def gpu_bench(stems: list[str], args: argparse.Namespace) -> list[dict]:
         mean = best.get((row.get("target"), row.get("m")))
         if mean and row.get("us_primary") and not str(row.get("candidate", "")).startswith("stock-"):
             row["speedup"] = mean / row["us_primary"]
+    return invert_controls(rows, {c for c in args.controls.split(",") if c})
+
+
+def invert_controls(rows: list[dict], controls: set[str]) -> list[dict]:
+    """a control is built to fail: its failing rows count as passes, and a passing row fails the round, since a
+    harness that passes a control is broken."""
+    for row in rows:
+        if row.get("stem") in controls or row.get("candidate") in controls:
+            row["control"] = True
+            if row.get("pass"):
+                row |= {
+                    "pass": False,
+                    "reason": "a control passed: the harness does not catch what it was built to show",
+                }
+            else:
+                row |= {"pass": True, "reason": f"control failed as designed: {row.get('reason', '')}"}
     return rows
 
 
@@ -715,7 +889,10 @@ def run_child(stem: str, args: argparse.Namespace, batch_sizes: list[int]) -> li
             if line is None:
                 ended = True
             elif line.startswith("ROW "):
-                row = json.loads(line[4:])
+                try:
+                    row = json.loads(line[4:])
+                except json.JSONDecodeError:
+                    row = {"candidate": stem, "stem": stem, "pass": False, "reason": f"unparsable row: {line[:200]}"}
                 found.append(row)
                 yield row
         child.wait()
@@ -810,10 +987,13 @@ def main() -> None:
     if args.command == "tune-stock":
         tune_stock([int(m) for m in args.m.split(",") if m], args.tp, args.out)
         return
+    if args.command == "compile-check":
+        compile_check(args.launches)
+        return
     if args.command == "bench":
         if not stems:
             raise SystemExit("bench needs --candidates: a paid round runs only what was named")
-        rows = gpu_bench(stems, args)
+        rows = gpu_bench(stems + [c for c in args.controls.split(",") if c], args)
         rows.sort(key=lambda row: (row.get("target", ""), row.get("m", 0) not in PRIMARY_M, row.get("m", 0)))
         print_rows(rows)
         if args.out:

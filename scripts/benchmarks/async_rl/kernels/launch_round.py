@@ -2,14 +2,17 @@
 refuses to start without --confirm-spend, and only for candidates whose current files passed a cpu check; the swarm's
 agents never run it.
 
-usage: python launch_round.py <name> --candidates a,b --check-json check.json [--controls c,d] [--m 8,30,32,64]
+usage: python launch_round.py <name> --candidates a,b --check-json check.json [--controls c,d] [--gpu-controls e]
+    [--m 8,30,32,64]
     [--configs first|all] [--round0] [--timeout 40m] [--candidate-timeout 600] [--dry-run] --confirm-spend
 
 check.json comes from `harness.py check --candidates a,b,c,d --out check.json` on the same files: every row of every
 named candidate must pass and carry the file's current sha256, every control (a candidate built to fail) must fail,
+every gpu control (built to fail only where the gpu can show it, such as a cuda graph replay) must pass on cpu,
 and the breaker cases must be the ones checked. the payload holds the harness, stock_tuned.json when it exists, the
 named files and the cases, nothing else. the job runs the cuda selftest, then (with --round0) the stock tile search,
-then the bench with a held-out seed; ROW lines stream as results land, and the log ends with the rows as json between
+then the bench with a held-out seed (it runs without the tuned table if the search failed; the search's own status is
+printed as TUNE_EXIT); ROW lines stream as results land, and the log ends with the rows as json between
 ROUND_JSON_BEGIN and ROUND_JSON_END, the tuned table between STOCK_TUNED_BEGIN and STOCK_TUNED_END, and the bench's own
 exit status. read it with `hf jobs logs <id>`. at $5 an hour for one h200, the 40-minute cap is at most $3.33.
 """
@@ -47,7 +50,9 @@ def option(flag: str, default: str) -> str:
     return sys.argv[sys.argv.index(flag) + 1] if flag in sys.argv else default
 
 
-def checked(stems: list[str], controls: list[str], check_json: Path, configs_mode: str) -> int:
+def checked(
+    stems: list[str], controls: list[str], gpu_controls: list[str], check_json: Path, configs_mode: str
+) -> int:
     """the configs the round will time, after proving every named file was checked as it is now: candidates passed,
     controls failed, and the breaker cases are the ones that check ran."""
     rows = json.loads(check_json.read_text(encoding="utf-8"))
@@ -61,7 +66,7 @@ def checked(stems: list[str], controls: list[str], check_json: Path, configs_mod
         if not mine or any(row.get("pass") for row in mine):
             raise SystemExit(f"refused: control {stem} has no failing check of its current file")
     total = len(controls)
-    for stem in stems:
+    for stem in stems + gpu_controls:
         path = HERE / "candidates" / f"{stem}.py"
         if not re.fullmatch(r"[a-z0-9_]+", stem) or not path.exists():
             raise SystemExit(f"refused: no candidate file for {stem!r}")
@@ -102,7 +107,8 @@ def main() -> None:
         raise SystemExit("refused: the round's name is lower-case letters, digits and hyphens")
     stems = [s for s in option("--candidates", "").split(",") if s]
     controls = [s for s in option("--controls", "").split(",") if s]
-    if not stems or len(set(stems + controls)) != len(stems + controls):
+    gpu_controls = [s for s in option("--gpu-controls", "").split(",") if s]
+    if not stems or len(set(stems + controls + gpu_controls)) != len(stems + controls + gpu_controls):
         raise SystemExit("refused: name each candidate and control once")
     batch = option("--m", "8,30,32,64")
     if not re.fullmatch(r"\d+(,\d+)*", batch) or not all(1 <= int(m) <= 64 for m in batch.split(",")):
@@ -111,19 +117,21 @@ def main() -> None:
     configs_mode = option("--configs", "first")
     if configs_mode not in ("first", "all"):
         raise SystemExit("refused: --configs is first or all")
-    total = checked(stems, controls, Path(option("--check-json", "check.json")), configs_mode)
+    total = checked(stems, controls, gpu_controls, Path(option("--check-json", "check.json")), configs_mode)
     seed = secrets.randbelow(2**31)
-    named = stems + controls
-    bench = ["python3", "harness.py", "bench", "--candidates", ",".join(named), "--m", batch, "--configs", configs_mode,
+    named = stems + controls + gpu_controls
+    bench = ["python3", "harness.py", "bench", "--candidates", ",".join(stems),
+             "--controls", ",".join(controls + gpu_controls),
+             "--m", batch, "--configs", configs_mode,
              "--seed", str(seed), "--timeout", option("--candidate-timeout", "600"), "--out", "/tmp/payload/round.json"]  # fmt: skip
     command = (
         f"set -o pipefail; {UNPACK} || exit 4; cd /tmp/payload || exit 4; "
         "python3 harness.py selftest --device cuda || exit 3; "
-        + (f"{shlex.join(['python3', 'harness.py', 'tune-stock', '--m', batch])} || exit 5; " if round0 else "")
+        + (f"{shlex.join(['python3', 'harness.py', 'tune-stock', '--m', batch])}; tune=$?; " if round0 else "tune=-; ")
         + f"{shlex.join(bench)}; status=$?; "
         "echo ROUND_JSON_BEGIN; cat /tmp/payload/round.json 2>/dev/null; echo; echo ROUND_JSON_END; "
         "echo STOCK_TUNED_BEGIN; cat /tmp/payload/stock_tuned.json 2>/dev/null; echo; echo STOCK_TUNED_END; "
-        'echo "ROUND_EXIT $status"; exit $status'
+        'echo "TUNE_EXIT $tune"; echo "ROUND_EXIT $status"; exit $status'
     )
     with tempfile.TemporaryDirectory() as scratch:
         # an env file, as windows caps a command line at 32k characters
@@ -135,7 +143,8 @@ def main() -> None:
             "bash", "-c", command,
         ]  # fmt: skip
         print(
-            f"{len(stems)} candidates, {len(controls)} controls, {total} configs, m={batch}, seed {seed}, round0 {round0}"
+            f"{len(stems)} candidates, {len(controls) + len(gpu_controls)} controls, {total} configs, m={batch}, "
+            f"seed {seed}, round0 {round0}"
         )
         if dry_run:
             print(f"dry run, nothing started; payload {env_file.stat().st_size} bytes\nhf {' '.join(args)}")
