@@ -93,6 +93,9 @@ CANDIDATE_TIMEOUT_S = 600
 # prepare() may keep this much beyond the weights it views: 5% of the expert weights, or 16 mb for the vocab pass
 STATE_CAP_FRACTION, VOCAB_STATE_CAP = 0.05, 16 * 2**20
 STOCK_TUNED = HERE / "stock_tuned.json"
+# the dense targets' weights per shape cycle through this many bytes of copies when timed, several times the h200's l2
+COLD_BYTES = 256 * 2**20
+COLD_TARGETS = ("dense_decode", "dense_mlp")
 # sm_90's largest dynamic shared memory a block can take (227 kb)
 SM90_SHARED_BYTES = 232448
 TORCH_TO_TRITON = {"torch.float32": "fp32", "torch.bfloat16": "bf16", "torch.float16": "fp16", "torch.float64": "fp64",
@@ -671,6 +674,24 @@ def timed(fn, graph: bool) -> dict:
     return result
 
 
+def cold_graph_us(calls: list) -> float:
+    """one graph replay of the calls in turn, per call: each call reads its own copy of the weights, and together they
+    outgrow l2, as a step's layers do; a hot replay of one call would keep a dense weight in l2 and flatter it."""
+    testing = importlib.import_module("triton.testing")
+    return (
+        1000
+        * testing.do_bench_cudagraph(lambda: [call() for call in calls], rep=60, return_mode="median")
+        / len(calls)
+    )
+
+
+def weight_copies(target: str, inputs: dict) -> list[dict]:
+    """inputs and enough copies of their weights (fresh tensors, same values) to hold COLD_BYTES."""
+    size = sum(inputs[key].nbytes for key in WEIGHT_KEYS[target])
+    extra = max(1, math.ceil(COLD_BYTES / size)) - 1
+    return [inputs] + [inputs | {key: inputs[key].clone() for key in WEIGHT_KEYS[target]} for _ in range(extra)]
+
+
 def wall_time(fn, flush: bool, reps: int = 60) -> float:
     """median host wall clock of one eager call, launches included: the sampler runs eager after the graphed forward,
     so its launch latency is part of its cost and an event-timed queue would hide it. with flush, l2 is cleared before
@@ -845,7 +866,8 @@ def gpu_cases(target: str, stock) -> list[dict]:
 def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
     """the server's cost of one decode step's calls: a graph replay for the weight targets (each group of sets one
     shape, weighted by how many of it a step runs, its graph replay judged after a push), host wall clock for the
-    vocab pass."""
+    vocab pass. the dense targets' primary time cycles through copies of the weights larger than l2 (cold_graph_us),
+    as the server's layers do; us_graph_hot keeps the one-weight replay."""
     target, module = entry["target"], entry["module"]
     hook = getattr(module, "prepare", None)
     if target not in WEIGHT_KEYS:
@@ -863,7 +885,7 @@ def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
     groups: dict[str, list[dict]] = {}
     for item in sets:
         groups.setdefault(item.get("group", "all"), []).append(item)
-    result, shapes, total_us, total_bytes, total_flush = {"prepare_ms": 0.0}, {}, 0.0, 0, 0.0
+    result, shapes, total_us, total_bytes, total_flush, total_hot = {"prepare_ms": 0.0}, {}, 0.0, 0, 0.0, 0.0
     for name, items in groups.items():
         inputs, count = items[0]["inputs"], items[0].get("count", 1)
         torch.cuda.synchronize()
@@ -880,11 +902,20 @@ def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
         )
         if not replay["pass"]:
             return result | replay | {"set": name}
-        shapes[name] = round(timed_group["us_graph"], 3)
-        total_us += count * timed_group["us_graph"]
+        primary = timed_group["us_graph"]
+        if target in COLD_TARGETS:
+            copies = weight_copies(target, inputs)
+            states = [state] + [hook(prepare_view(target, copy)) if hook else None for copy in copies[1:]]
+            primary = cold_graph_us([lambda copy=copy, st=st: module.run(dict(copy), st, **config)
+                                     for copy, st in zip(copies, states, strict=True)])  # fmt: skip
+            total_hot += count * timed_group["us_graph"]
+        shapes[name] = round(primary, 3)
+        total_us += count * primary
         total_flush += count * timed_group["us_flush"]
         total_bytes += count * moved_bytes(target, inputs)
     result |= {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us}
+    if target in COLD_TARGETS:
+        result["us_graph_hot"] = total_hot
     result["pct_hbm"] = 100 * total_bytes / (total_us * 1e-6) / H200_HBM_BYTES_PER_S
     if len(shapes) > 1:
         result["us_by_shape"] = shapes
@@ -922,18 +953,21 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
         make_weights, make_inputs = (
             (dense_weights, dense_inputs) if target == "dense_decode" else (dense_mlp_weights, dense_mlp_inputs)
         )
-        shapes, total_us, total_flush, total_bytes = {}, 0.0, 0.0, 0
+        shapes, total_us, total_flush, total_bytes, total_hot = {}, 0.0, 0.0, 0, 0.0
         for index, shape in enumerate(groups):
             base = seed + 31 * m + 97 * index
             group_inputs = make_inputs(shape, base + 1000, "cuda", make_weights(shape, base, "cuda"))
             timed_group = timed(lambda group_inputs=group_inputs: stock_call(target, stock, group_inputs), graph=True)
             if timed_group.get("us_graph") is None:
                 raise RuntimeError(f"stock {target} did not capture: {timed_group.get('graph_error')}")
-            shapes[getattr(shape, "name", "mlp")] = round(timed_group["us_graph"], 3)
-            total_us += shape.count * timed_group["us_graph"]
+            cold = cold_graph_us([lambda copy=copy: stock_call(target, stock, copy)
+                                  for copy in weight_copies(target, group_inputs)])  # fmt: skip
+            shapes[getattr(shape, "name", "mlp")] = round(cold, 3)
+            total_hot += shape.count * timed_group["us_graph"]
+            total_us += shape.count * cold
             total_flush += shape.count * timed_group["us_flush"]
             total_bytes += shape.count * moved_bytes(target, group_inputs)
-        result = {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us,
+        result = {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us, "us_graph_hot": total_hot,
                   "pct_hbm": 100 * total_bytes / (total_us * 1e-6) / H200_HBM_BYTES_PER_S}  # fmt: skip
         if len(shapes) > 1:
             result["us_by_shape"] = shapes

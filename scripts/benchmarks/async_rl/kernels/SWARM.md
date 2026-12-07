@@ -388,6 +388,10 @@ the dense GEMMs are 18% of decode kernel time at roughly 40-55% of HBM)
   `us_by_shape` in each row gives the split. lm_head is left out: it already runs at ~83% of HBM.
 - One kernel must handle every shape (dispatching on the shape inside `run` is fine). Error bands are MoE's against
   fp32 truth.
+- Timing for both dense targets is cold. One graph replays the call over enough copies of the weights to fill 256 MB,
+  well past the H200's L2, as the server's 30 layers do. The time per call is the primary number, and `us_graph_hot`
+  keeps the single-weight replay. A hot replay keeps a 6-23 MB weight in L2 and would flatter it about 2x: the server
+  profile's dense kernels take about twice the hot replay's time.
 
 **`dense_mlp`** (the dense MLP beside the experts, one rank, one decode step)
 - Inputs: `x` [M, K] bf16, `w13` [2N, K] bf16 (gate on rows [0, N), up on rows [N, 2N)), `w2` [K, N] bf16.
