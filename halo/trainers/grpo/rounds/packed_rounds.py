@@ -1,6 +1,6 @@
 """Packed micro-batches of the on-policy GRPO trainers: a round's plan, its slot layout over TRL's buffer, the slot's rows
-gathered for the loss forward, the no-op slots that precede a window's real ones, the row-mean loss rescale and the
-round-wide scoring passes run bin by bin."""
+gathered for the loss forward, the no-op slots that precede a window's real ones, the row-mean loss rescale, the
+round-wide scoring passes run bin by bin and the decoder layers a slot runs unchecked."""
 
 import contextlib
 import logging
@@ -10,11 +10,23 @@ from typing import ClassVar
 
 import torch
 
-from halo.env import default_packed_microbatch_tokens
+from halo.env import default_packed_microbatch_tokens, uncheckpointed_bin_tokens
 from halo.models.attention.selection import effective_attn_implementation
+from halo.models.gradient_checkpointing_plan import plan_layers
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.grpo.objective.loss_inputs import IMPORTANCE_RATIO_KEY
-from halo.trainers.grpo.rounds.microbatch_plan import MicrobatchPlan, build_slot_layout, plan_round_microbatches
+from halo.trainers.grpo.rounds.bin_checkpointing import (
+    agree_slot_tokens,
+    last_layers_unchecked,
+    slot_token_layout,
+    unchecked_layer_count,
+)
+from halo.trainers.grpo.rounds.microbatch_plan import (
+    MIN_ROW_TOKENS,
+    MicrobatchPlan,
+    build_slot_layout,
+    plan_round_microbatches,
+)
 from halo.trainers.grpo.rounds.packed_rules import (
     PACKED_KNOB,
     reject_image_rounds_on_mask_isolated_rows,
@@ -35,6 +47,10 @@ SLOT_ACTIVE_KEY = "slot_active"
 # Host values of the slot a micro-step trains on, read by ``compute_loss``.
 SLOT_IS_ACTIVE_KEY = "packed_slot_active"
 LOSS_SCALE_KEY = "packed_loss_scale"
+# Under HALO_UNCHECKPOINTED_BIN_TOKENS alone: row-first as the slot index tensors, each slot's heaviest bin across ranks
+# in attended tokens, and the host value of the micro-step's slot.
+SLOT_TOKENS_KEY = "slot_tokens"
+BIN_TOKENS_KEY = "packed_bin_tokens"
 
 
 class PackedRoundMixin:
@@ -56,6 +72,12 @@ class PackedRoundMixin:
     # The plan of the round being built, agreed by the first scoring call that needs it or by the layout.
     _round_plan: MicrobatchPlan | None = None
     _bins_round_scoring = False
+    # HALO_UNCHECKPOINTED_BIN_TOKENS as the packed path took it at construction; 0 leaves every slot's checkpointing as
+    # the run configured it.
+    _unchecked_bin_tokens = 0
+    # The text decoder layers a slot may run unchecked, resolved at the first slot that asks.
+    _bin_checkpoint_layers: list | None = None
+    _logged_slot_checkpointing = False
 
     def _configure_packed_microbatches(self, *, length_ordered: bool | None = None) -> None:
         """Refuse at construction every setup the packed path cannot hold, then turn it on. ``length_ordered`` is the
@@ -66,6 +88,7 @@ class PackedRoundMixin:
         if budget is None:
             budget = self._offered_packed_budget(length_ordered)
             if budget is None:
+                self._warn_unpacked_bin_checkpointing()
                 return
         else:
             self._reject_unpackable_run(budget, length_ordered)
@@ -75,11 +98,27 @@ class PackedRoundMixin:
         # The plan orders the round's rows, and each micro-batch's spans are read from its own mask.
         self._stashes_row_spans = False
         self._packs_microbatches = True
+        self._unchecked_bin_tokens = uncheckpointed_bin_tokens()
         self._warm_packed_row_kernels(full_bin=uses_mask_isolated_rows(model.config, attn_impl))
         if is_global_main_process():
             logger.info(
                 f"Packed micro-batches: up to {budget} attended tokens per rank in each of at most "
                 f"{self.args.steps_per_generation} slots."
+            )
+            if self._unchecked_bin_tokens:
+                logger.info(
+                    f"HALO_UNCHECKPOINTED_BIN_TOKENS={self._unchecked_bin_tokens}: a slot whose heaviest bin across "
+                    f"ranks holds at most that many attended tokens runs every decoder layer unchecked, a heavier one "
+                    f"its last layers x {self._unchecked_bin_tokens} / tokens."
+                )
+
+    def _warn_unpacked_bin_checkpointing(self) -> None:
+        """``HALO_UNCHECKPOINTED_BIN_TOKENS`` acts on packed slots alone; a run left per row keeps its checkpointing."""
+        tokens = uncheckpointed_bin_tokens()
+        if tokens and is_global_main_process():
+            logger.warning(
+                f"HALO_UNCHECKPOINTED_BIN_TOKENS={tokens} acts on packed micro-batches, and this run trains per row: "
+                "every decoder layer keeps its checkpointing."
             )
 
     def _reject_unpackable_run(self, budget: int, length_ordered: bool | None) -> None:
@@ -267,19 +306,53 @@ class PackedRoundMixin:
         return contextlib.nullcontext()
 
     def _lay_out_packed_round(self, round_tensors: dict, plan: MicrobatchPlan) -> dict:
-        """COLLECTIVE under TP/ETP. Keep the round's tensors, as built, in the store and hand TRL only the slot index
-        tensors: gathering every slot's rows up front would materialize filler rows the widest bin multiplies."""
+        """COLLECTIVE under TP/ETP, and over the world under ``HALO_UNCHECKPOINTED_BIN_TOKENS`` (:meth:`_slot_tokens`).
+        Keep the round's tensors, as built, in the store and hand TRL only the slot index tensors: gathering every slot's
+        rows up front would materialize filler rows the widest bin multiplies."""
         num_items = round_tensors.pop("num_items_in_batch")
         self._round_store = round_tensors
         # Siblings must train on the leader's tensors; TRL's own broadcast of the batch covers only the indices.
         self._broadcast_tensors_from_tp_leader(round_tensors)
         slot_rows, slot_active = build_slot_layout(plan)
         index_device = self.accelerator.device if self._get_tp_or_etp_process_group() is not None else "cpu"
-        return {
+        layout = {
             SLOT_ROWS_KEY: torch.tensor(slot_rows, dtype=torch.long, device=index_device),
             SLOT_ACTIVE_KEY: torch.tensor(slot_active, dtype=torch.long, device=index_device),
             "num_items_in_batch": num_items,
         }
+        if self._unchecked_bin_tokens:
+            slot_tokens = self._slot_tokens(round_tensors, plan)
+            layout[SLOT_TOKENS_KEY] = torch.tensor(slot_tokens, dtype=torch.long, device=index_device)
+        return layout
+
+    def _slot_tokens(self, round_tensors: dict, plan: MicrobatchPlan) -> list[int]:
+        """COLLECTIVE. Row-first, as the slot layout: each real slot's heaviest bin across ranks, in attended tokens as the
+        planner counts a row, and 0 for a no-op slot. The loss forward adds a slot's filler rows, two tokens at most
+        each. The gate is the rank-uniform variable, so every rank of a packed round joins."""
+        attended = torch.cat([round_tensors["prompt_mask"], round_tensors["completion_mask"]], dim=1)
+        agreed = agree_slot_tokens(attended.sum(dim=1).clamp(min=MIN_ROW_TOKENS).tolist(), plan)
+        if not self._logged_slot_checkpointing and is_global_main_process():
+            layers = self._checkpointing_layers()
+            unchecked = [unchecked_layer_count(tokens, self._unchecked_bin_tokens, len(layers)) for tokens in agreed]
+            logger.info(
+                f"First packed round under HALO_UNCHECKPOINTED_BIN_TOKENS={self._unchecked_bin_tokens}: slot tokens "
+                f"{agreed}, decoder layers run unchecked {unchecked} of {len(layers)}, of which "
+                f"{sum(bool(layer.gradient_checkpointing) for layer in layers)} checkpoint as configured."
+            )
+        self._logged_slot_checkpointing = True
+        return slot_token_layout(plan, agreed)
+
+    def _checkpointing_layers(self) -> list:
+        """The text decoder layers a slot may run unchecked, resolved once; none, with one warning, where they are not
+        ``GradientCheckpointingLayer`` (the model checkpoints at the model level)."""
+        if self._bin_checkpoint_layers is None:
+            self._bin_checkpoint_layers = plan_layers(self.accelerator.unwrap_model(self.model))
+            if not self._bin_checkpoint_layers and is_global_main_process():
+                logger.warning(
+                    f"HALO_UNCHECKPOINTED_BIN_TOKENS={self._unchecked_bin_tokens} finds no text decoder layer that "
+                    "checkpoints itself (GradientCheckpointingLayer): every packed slot keeps its checkpointing."
+                )
+        return self._bin_checkpoint_layers
 
     def _prepare_inputs(self, generation_batch):
         """TRL's buffering with the identity in place of its shuffle on a train round's refill, then the slot's rows
@@ -329,16 +402,30 @@ class PackedRoundMixin:
         view["prompt_mask"][fillers, -1] = True
         steps = self.args.steps_per_generation
         view[LOSS_SCALE_KEY] = len(rows) * steps / round_rows if self.loss_type in ROW_MEAN_LOSS_TYPES else 1.0
+        if SLOT_TOKENS_KEY in slot:
+            view[BIN_TOKENS_KEY] = int(slot[SLOT_TOKENS_KEY][0])
         return view
 
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
-        """A no-op slot of a window returns before any forward; a real one's loss is rescaled for its row count."""
+        """A no-op slot of a window returns before any forward; a real one's loss is rescaled for its row count, and its
+        forward runs the decoder layers its size affords unchecked."""
         if self._is_noop_slot(model, inputs):
             return self._noop_loss()
-        loss = super().compute_loss(
-            model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
-        )
+        with self._slot_checkpointing(model, inputs):
+            loss = super().compute_loss(
+                model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
+            )
         return self._scale_packed_loss(loss, inputs)
+
+    def _slot_checkpointing(self, model, inputs) -> AbstractContextManager:
+        """The last decoder layers a slot's agreed tokens afford (:func:`unchecked_layer_count`) unchecked for its loss
+        forward, the flags back once it returns: the backward recomputes a checkpointed layer through the function its
+        checkpoint saved and reads no flag. Every rank holds the slot's world-wide tokens, so all decide alike."""
+        tokens = inputs.get(BIN_TOKENS_KEY) if model.training and isinstance(inputs, dict) else None
+        if tokens is None:
+            return contextlib.nullcontext()
+        layers = self._checkpointing_layers()
+        return last_layers_unchecked(layers, unchecked_layer_count(tokens, self._unchecked_bin_tokens, len(layers)))
 
     def _is_noop_slot(self, model, inputs) -> bool:
         return model.training and isinstance(inputs, dict) and inputs.get(SLOT_IS_ACTIVE_KEY) is False

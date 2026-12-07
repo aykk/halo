@@ -99,6 +99,22 @@ The KV-repeat override is not what makes the global layers legal, since transfor
 
 Gemma 4 never reaches a varlen kernel, so `select_data_collator` rejects `padding_free` for it. The gate is the resolved `_attn_implementation`, and only `flash_attention_2/_3/_4` qualify. `packing: true` (what the example config uses) still isolates documents through per-document `position_ids`, at the cost of a dense mask over the flattened batch (side up to `per_device_train_batch_size * max_length`) instead of `cu_seqlens` ([Collators](../data/collators.md)). The on-policy GRPO trainers pack a round's text rows through the same mask under `packed_microbatch_tokens` ([Packed micro-batches](../training-methods/async-grpo/performance.md#packed-micro-batches)).
 
+## Unchecked packed slots
+
+`HALO_UNCHECKPOINTED_BIN_TOKENS` ([Checkpointing per slot](../training-methods/async-grpo/performance.md#checkpointing-per-slot)) is sized from what one token leaves saved for backward in each 26B-A4B text layer (hidden 2,816, 16 query heads; sliding layers head_dim 256 with 8 KV heads, global layers head_dim 512 with 2 KV heads and K = V; dense MLP 2,112; 128 experts of 704, top-8; 25 sliding and 5 global layers), bf16, estimated from the module graph and not measured:
+
+| Saved per token | Values | Bytes |
+|---|---:|---:|
+| Sliding attention: layer input, its norm, q/k/v projections, RoPE'd q and k and normed v, attention output, o_proj output | 28,928 | 57,856 |
+| Global attention: the same at its widths, plus the KV heads repeated per query group for the per-document kernel | 52,480 | 104,960 |
+| Dense MLP: norm input and output, gate, up, GELU, product, down output | 16,896 | 33,792 |
+| Router: normed input and probabilities | 2,944 | 5,888 |
+| Experts: 8 sorted token copies, gate_up, GLU output, 8 expert outputs kept for the routing-weight gradient, two norm inputs | 67,584 | 135,168 |
+
+A sliding layer holds 232,704 B (227 KiB) a token and a global one 279,808 B (273 KiB): 7.2 MB a token over the 30 layers. The SFT benchmark's slope without checkpointing (225.0 against 101.8 GiB at 16,384 against 2,048 tokens, [above](#configs)) is 9.4 MB a token with the full-vocabulary loss included, which fits. Checkpointed, a layer keeps its 5,632-byte input and the backward holds one layer's set at a time, so a fully unchecked bin holds 6,767,872 B (6.45 MiB) a token more. At or below 4,729 tokens a packed row's global layers also keep their matmul scores, 16 heads × 6 B = 96 B per token pair each: unchecked, all 5 hold them, against at most 1 under recompute, 384 × T² B more.
+
+On H200 (140.4 GiB), Halo's 85% planning share is 119.3 GiB, and the benchmark trainer peaked at 80.9 GiB with every layer checkpointed at 16,384-token bins: 38.4 GiB of headroom. A 4,096-token slot fully unchecked adds 25.8 + 6.0 = 31.8 GiB, so **`4096`** is the default for that run; the ceiling sits near 6,000 tokens (37.8 GiB at 6,000, and 37.8 GiB at the 4,729-token matmul edge). Past the threshold a slot unchecks `30 × 4,096 ÷ tokens` layers: a full 16,384-token bin unchecks its last 7 (two of them global), 25.7 GiB, and sheds 7 of 30 layer recomputes. A larger value needs the backward's measured peak first.
+
 ## Tool-call rows
 
 Gemma 4's `generation_config.json` lists `<|tool_response>` beside `<eos>` and `<turn|>`, so a served turn

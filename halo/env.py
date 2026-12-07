@@ -131,6 +131,27 @@ def default_packed_microbatch_tokens() -> int:
     return env_non_negative_int("HALO_PACKED_MICROBATCH_TOKENS", 0)
 
 
+def uncheckpointed_bin_tokens() -> int:
+    """The packed-bin size, in attended tokens, whose loss forward runs with no decoder layer checkpointed; a heavier
+    bin leaves the share of its last layers that holds as much (:mod:`halo.trainers.grpo.rounds.bin_checkpointing`).
+    ``0``, as unset, keeps every bin checkpointed. Anything but a non-negative integer raises: a misread value would
+    train at a memory profile nobody asked for."""
+    name = "HALO_UNCHECKPOINTED_BIN_TOKENS"
+    raw = os.environ.get(name)
+    if not _is_set(raw):
+        return 0
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        raise ValueError(
+            f"{name}={raw!r} is not a token count: set a non-negative integer, or 0 or unset to keep every packed bin "
+            "checkpointed."
+        )
+    return value
+
+
 def watchdog_bounded_seconds() -> float:
     """Longest a rank may block in one rollout call, since every peer waits at the next collective."""
     return nccl_timeout().total_seconds() * WATCHDOG_WARN_FRACTION
@@ -143,6 +164,13 @@ def store_timeout() -> timedelta:
 def fs_probe_timeout() -> timedelta:
     """How long a shared-storage rank polls for the filesystem probe's sentinel: at least the attribute-cache bound."""
     return timedelta(seconds=env_positive_int("DIST_FS_PROBE_TIMEOUT_SECONDS", DEFAULT_FS_PROBE_TIMEOUT_SECONDS))
+
+
+def early_round_scoring() -> bool:
+    """Whether the environmental GRPO trainer scores a prefetched round's finished episodes while it waits for the
+    rest, where the run can (:mod:`halo.trainers.grpo.environmental.early_scoring`); unset, it scores the round once
+    it is in."""
+    return env_flag("HALO_EARLY_ROUND_SCORING")
 
 
 @overload
