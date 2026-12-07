@@ -25,6 +25,7 @@ import json
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -32,7 +33,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-HF = [sys.executable, "-m", "huggingface_hub.cli.hf"]
+# the hf cli on PATH first: an old huggingface_hub in this interpreter may not know jobs run --name
+HF = [shutil.which("hf")] if shutil.which("hf") else [sys.executable, "-m", "huggingface_hub.cli.hf"]
 SERVER_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 UNPACK = "mkdir -p /tmp/payload && echo $PAYLOAD_B64 | base64 -d | tar -xz -C /tmp/payload"
 HARNESS = (
