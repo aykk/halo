@@ -2,8 +2,8 @@
 tuned tile table and the chat template shipped as one base64 payload. it spends money, so it refuses to start without
 --confirm-spend.
 
-usage: python launch.py <name> [--variants stock,tiles,fa4,both,stock] [--rounds 2] [--parity 4] [--timeout 60m]
-    [--dry-run] --confirm-spend
+usage: python launch.py <name> [--variants stock,tiles,fa4,both,stock] [--rounds 2] [--parity 4] [--profile stock]
+    [--timeout 60m] [--dry-run] --confirm-spend
 
 variants: stock, tiles, fa4, both, and the start-time patch bundle (docker/vllm/start_patches/, shipped whole) as
 p-fa4, p-vocab, p-all. the log carries SERVER_AB_FA4 (whether the image needs the fix), SERVER_AB_MOE (the tile config
@@ -60,14 +60,25 @@ def main() -> None:
         raise SystemExit("refused: a run costs money; pass --confirm-spend (or --dry-run)")
     name = sys.argv[1]
     variants, rounds = option("--variants", "stock,tiles,fa4,both,stock"), option("--rounds", "2")
-    parity = option("--parity", "4")
+    parity, profile = option("--parity", "4"), option("--profile", "")
     if (not re.fullmatch(r"[a-z0-9-]+", name) or not re.fullmatch(f"{VARIANT}(,{VARIANT})*", variants)
-            or not rounds.isdigit() or not parity.isdigit()):  # fmt: skip
+            or not rounds.isdigit() or not parity.isdigit() or not re.fullmatch(f"({VARIANT}(,{VARIANT})*)?", profile)):  # fmt: skip
         raise SystemExit("refused: check the name, --variants, --rounds and --parity")
     stale = [str(copy) for copy, source in COPIES.items() if copy.read_bytes() != source.read_bytes()]
     if stale:
         raise SystemExit(f"refused: the bundle's kernel copies differ from the measured files: {stale}")
-    run = ["python3", "server_ab.py", "--variants", variants, "--rounds", rounds, "--parity", parity]
+    run = [
+        "python3",
+        "server_ab.py",
+        "--variants",
+        variants,
+        "--rounds",
+        rounds,
+        "--parity",
+        parity,
+        "--profile",
+        profile,
+    ]
     command = f'{UNPACK} || exit 4; cd /tmp/payload || exit 4; {shlex.join(run)}; status=$?; echo "SERVER_AB_EXIT $status"; exit $status'
     with tempfile.TemporaryDirectory() as scratch:
         env_file = Path(scratch) / "ab.env"

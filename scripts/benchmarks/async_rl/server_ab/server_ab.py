@@ -16,16 +16,20 @@ a fresh server per variant, in the order given (default stock, tiles, fa4, both,
 each variant first answers --parity seeded requests one at a time, a batch of one, so the forward is the same on every
 server: SERVER_AB_PARITY compares its tokens and log-probs with the first stock server's, which a variant that leaves
 the forward alone (stock, p-vocab) must match token for token. SERVER_AB_PATCH repeats the server log's
-HALO_START_PATCH lines. then each variant runs a warm-up round and --rounds measured rounds of rollout-like two-turn
+HALO_START_PATCH lines. a variant named in --profile runs one more round with vllm's torch profiler on for
+--profile-seconds once decode is steady, and prints rank 0's kernels: SERVER_AB_PROFILE (the window, the gpu's busy
+share), SERVER_AB_GROUPS (time by kind: moe, attention, gemm, sampler, communication, norm and elementwise, other) and
+SERVER_AB_KERNEL rows (the top kernels by time). then each variant runs a warm-up round and --rounds measured rounds of rollout-like two-turn
 episodes that carry the trainer's request fields (engine_wire.py: logprobs, top_logprobs 0, return_token_ids, top_k -1,
 min_p 0, repetition_penalty 1, a thinking-token budget and a reasoning effort), and prints SERVER_AB rows, then a
 SERVER_AB_SUMMARY of each variant's mean tokens/s over the mean of the stock variants.
 
 usage: python3 server_ab.py [--variants stock,tiles,fa4,both,stock] [--rounds 2] [--prompts 4] [--generations 8]
-                            [--max-tokens 1024] [--thinking-budget 512] [--parity 4]
+                            [--max-tokens 1024] [--thinking-budget 512] [--parity 4] [--profile stock,p-all]
 """
 
 import argparse
+import gzip
 import json
 import os
 import signal
@@ -49,6 +53,17 @@ FEEDBACK = "Your program failed on test 1 (wrong answer). Find the bug and send 
 PORT = 8000
 EXPERTS, RANK_N = 128, 352
 TILES_DIR = Path("/tmp/moe_tiles")
+PROFILE_DIR = Path("/tmp/vllm-profile")
+# kernel name fragments -> the kind SERVER_AB_GROUPS counts them as, first match wins
+KINDS = (
+    ("moe", ("fused_moe", "moe_align", "moe_sum", "topk", "_moe_", "count_and_sort", "expert")),
+    ("sampler", ("gumbel", "log_softmax", "_ranks_kernel", "_s4_", "penalt", "argmax", "sampl", "thinking")),
+    ("attention", ("flash", "attn", "attention", "fmha", "kernel_cutlass_kernel_flash", "rotary", "rope", "kv_cache")),
+    ("communication", ("nccl", "allreduce", "all_reduce", "cross_device", "custom_ar", "one_shot", "two_shot")),
+    ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "sm90_", "wgmma", "matmul", "splitk")),
+    ("norm and elementwise", ("norm", "elementwise", "vectorized", "act_and_mul", "gelu", "silu", "softcap", "tanh",
+                              "copy", "cat", "fill", "index", "reduce", "memcpy", "memset", "triton_")),
+)  # fmt: skip
 EFFORTS = ("low", "medium", "high")
 SERVE = [
     "vllm", "serve", MODEL, "--revision", REVISION, "--dtype", "auto", "--port", str(PORT),
@@ -115,7 +130,7 @@ def write_tiles() -> Path:
     return path
 
 
-def serve(variant: str, tiles: Path | None, log: Path) -> subprocess.Popen:
+def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) -> subprocess.Popen:
     env = os.environ | SERVER_ENV
     command = list(SERVE)
     if variant in ("tiles", "both"):
@@ -123,6 +138,10 @@ def serve(variant: str, tiles: Path | None, log: Path) -> subprocess.Popen:
     if variant in PLUGIN_VARIANTS:
         env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[variant]
         command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
+    if profile:
+        profiler = {"profiler": "torch", "torch_profiler_dir": str(PROFILE_DIR / variant),
+                    "torch_profiler_with_stack": False, "torch_profiler_dump_cuda_time_total": False}  # fmt: skip
+        command += ["--profiler-config", json.dumps(profiler)]
     with log.open("w", encoding="utf-8") as out:
         process = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     start = time.time()
@@ -185,6 +204,80 @@ def moe_config_lines(log: Path) -> list[str]:
     )
 
 
+def bare_post(path: str, timeout: float) -> None:
+    request = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", b"", {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        response.read()
+
+
+def kind(name: str) -> str:
+    lowered = name.lower()
+    return next((label for label, parts in KINDS if any(part in lowered for part in parts)), "other")
+
+
+def summarize_trace(variant: str, folder: Path) -> None:
+    """rank 0's kernels in the profiled window: the busy share, time by kind and the top kernels."""
+    deadline = time.time() + 300
+    traces: list[Path] = []
+    while time.time() < deadline:
+        traces = sorted(path for path in folder.rglob("*") if path.is_file() and ".json" in path.name)
+        sizes = [path.stat().st_size for path in traces]
+        time.sleep(15)
+        if traces and sizes == [path.stat().st_size for path in traces]:
+            break
+    if not traces:
+        print(f"SERVER_AB_PROFILE {variant} no trace in {folder}", flush=True)
+        return
+    path = traces[0]
+    with gzip.open(path, "rt", encoding="utf-8") if path.suffix == ".gz" else path.open(encoding="utf-8") as handle:
+        events = json.load(handle).get("traceEvents", [])
+    kernels = [event for event in events if event.get("ph") == "X" and event.get("cat") in
+               ("kernel", "gpu_memcpy", "gpu_memset") and "dur" in event]  # fmt: skip
+    if not kernels:
+        print(f"SERVER_AB_PROFILE {variant} no kernels in {path.name}", flush=True)
+        return
+    kernels.sort(key=lambda event: event["ts"])
+    start, end = kernels[0]["ts"], max(event["ts"] + event["dur"] for event in kernels)
+    busy, cursor = 0.0, start
+    for event in kernels:
+        begin, finish = max(event["ts"], cursor), event["ts"] + event["dur"]
+        if finish > begin:
+            busy += finish - begin
+            cursor = finish
+    totals: dict[str, list[float]] = {}
+    for event in kernels:
+        entry = totals.setdefault(event["name"], [0.0, 0])
+        entry[0] += event["dur"]
+        entry[1] += 1
+    summed = sum(entry[0] for entry in totals.values())
+    groups: dict[str, float] = {}
+    for name, (micros, _) in totals.items():
+        groups[kind(name)] = groups.get(kind(name), 0.0) + micros
+    print("SERVER_AB_PROFILE " + json.dumps({"variant": variant, "trace": path.name, "traces": len(traces),
+          "window_us": round(end - start), "busy_us": round(busy), "busy_share": round(busy / (end - start), 4),
+          "kernel_us": round(summed), "kernels": len(kernels)}), flush=True)  # fmt: skip
+    print("SERVER_AB_GROUPS " + json.dumps({"variant": variant} | {label: round(micros / summed, 4) for label, micros in
+          sorted(groups.items(), key=lambda item: -item[1])}), flush=True)  # fmt: skip
+    for name, (micros, calls) in sorted(totals.items(), key=lambda item: -item[1][0])[:40]:
+        print("SERVER_AB_KERNEL " + json.dumps({"variant": variant, "kind": kind(name), "share": round(micros / summed, 4),
+              "us": round(micros), "calls": calls, "us_per_call": round(micros / calls, 2), "name": name[:200]}),
+              flush=True)  # fmt: skip
+
+
+def profiled_round(variant: str, prompts: list[list[dict]], args: argparse.Namespace) -> None:
+    def window() -> None:
+        time.sleep(args.profile_delay)
+        bare_post("/start_profile", 120)
+        time.sleep(args.profile_seconds)
+        bare_post("/stop_profile", 900)
+
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(window)
+        run_round(variant, "profiled", prompts, args)
+        future.result()
+    summarize_trace(variant, PROFILE_DIR / variant)
+
+
 def parity_replies(prompts: list[list[dict]], args: argparse.Namespace) -> list[dict]:
     """each prompt alone, seeded, with the trainer's fields: the sampled token ids and their log-probs."""
     replies = []
@@ -228,6 +321,9 @@ def main() -> None:
     parser.add_argument("--thinking-budget", type=int, default=512)
     parser.add_argument("--parity", type=int, default=4)
     parser.add_argument("--parity-tokens", type=int, default=256)
+    parser.add_argument("--profile", default="", help="comma-separated variants to profile")
+    parser.add_argument("--profile-delay", type=float, default=8.0)
+    parser.add_argument("--profile-seconds", type=float, default=2.0)
     args = parser.parse_args()
     variants = [v for v in args.variants.split(",") if v]
     source = fa4_file()
@@ -252,7 +348,7 @@ def main() -> None:
             source.write_text(fa4_fixed(original) if patched else original, encoding="utf-8")
         log = Path(f"/tmp/server-{index}-{variant}.log")
         try:
-            process = serve(variant, tiles, log)
+            process = serve(variant, tiles, log, variant in args.profile.split(","))
         except RuntimeError as error:
             print(f"SERVER_AB_FAILED {variant}: {error}", flush=True)
             rows.append({"variant": variant, "failed": str(error)[:600]})
@@ -273,6 +369,8 @@ def main() -> None:
             run_round(variant, "warm-up", prompts, args)
             for round_index in range(args.rounds):
                 rows.append(run_round(variant, f"measured-{round_index + 1}", prompts, args) | {"position": index})
+            if variant in args.profile.split(","):
+                profiled_round(variant, prompts, args)
         except Exception as error:
             print(f"SERVER_AB_FAILED {variant} during rounds: {error!r}"[:800], flush=True)
             rows.append({"variant": variant, "failed": repr(error)[:600]})
