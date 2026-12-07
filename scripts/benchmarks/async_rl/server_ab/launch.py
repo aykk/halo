@@ -37,7 +37,7 @@ FILES = {
 # the bundle's kernels are copies of what the kernel rounds measured
 COPIES = {BUNDLE / "s4_hostlean.py": KERNELS / "candidates" / "s4_hostlean.py",
           BUNDLE / "triton_noise.py": KERNELS / "triton_noise.py"}  # fmt: skip
-VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all)"
+VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all)(\+async)?"
 
 
 def option(flag: str, default: str) -> str:

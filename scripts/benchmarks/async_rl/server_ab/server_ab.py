@@ -9,6 +9,8 @@ a fresh server per variant, in the order given (default stock, tiles, fa4, both,
           hopper decode attention can split the kv; written into the image's file before the server starts and
           restored after
   both    tiles and fa4
+  <variant>+async
+          the variant with --async-scheduling
   p-fa4, p-vocab, p-all
           the start-time patch bundle (docker/vllm/start_patches/, shipped as start_patches/) loaded as a
           reasoning-parser plugin with HALO_START_PATCHES fa4, vocab or both: the fa4 fix written by the plugin itself,
@@ -32,6 +34,7 @@ import argparse
 import gzip
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -54,6 +57,7 @@ PORT = 8000
 EXPERTS, RANK_N = 128, 352
 TILES_DIR = Path("/tmp/moe_tiles")
 PROFILE_DIR = Path("/tmp/vllm-profile")
+SCHEDULING = r"async_scheduling=\w+|[Aa]synchronous scheduling is \w+|cudagraph_mode=[\w.]+|max_num_seqs=\d+"
 # kernel name fragments -> the kind SERVER_AB_GROUPS counts them as, first match wins
 KINDS = (
     ("moe", ("fused_moe", "moe_align", "moe_sum", "topk", "_moe_", "count_and_sort", "expert")),
@@ -133,11 +137,14 @@ def write_tiles() -> Path:
 def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) -> subprocess.Popen:
     env = os.environ | SERVER_ENV
     command = list(SERVE)
-    if variant in ("tiles", "both"):
+    base, _, extra = variant.partition("+")
+    if base in ("tiles", "both"):
         env["VLLM_TUNED_CONFIG_FOLDER"] = str(tiles.parent)
-    if variant in PLUGIN_VARIANTS:
-        env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[variant]
+    if base in PLUGIN_VARIANTS:
+        env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[base]
         command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
+    if extra == "async":
+        command.append("--async-scheduling")
     if profile:
         profiler = {"profiler": "torch", "torch_profiler_dir": str(PROFILE_DIR / variant),
                     "torch_profiler_with_stack": False, "torch_profiler_dump_cuda_time_total": False}  # fmt: skip
@@ -344,7 +351,7 @@ def main() -> None:
     rows, reference = [], None
     for index, variant in enumerate(variants):
         if status == "unfixed":
-            patched = variant in ("fa4", "both")
+            patched = variant.partition("+")[0] in ("fa4", "both")
             source.write_text(fa4_fixed(original) if patched else original, encoding="utf-8")
         log = Path(f"/tmp/server-{index}-{variant}.log")
         try:
@@ -356,6 +363,8 @@ def main() -> None:
         try:
             for line in moe_config_lines(log):
                 print(f"SERVER_AB_MOE {variant} {line}", flush=True)
+            found = re.findall(SCHEDULING, log.read_text(encoding="utf-8", errors="replace"))
+            print(f"SERVER_AB_CONFIG {variant} {sorted(set(found))}", flush=True)
             post("/v1/chat/completions", {"model": MODEL, "max_tokens": 16, "messages": prompts[0]})
             if args.parity:
                 replies = parity_replies(prompts, args)
