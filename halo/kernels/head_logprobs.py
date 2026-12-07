@@ -10,7 +10,6 @@ from dataclasses import dataclass
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.libdevice import tanh
 
 from halo.kernels.fp32_matmul import gemm_dtype, mm_fp32
 
@@ -25,6 +24,17 @@ _TRITON_SEQ_TILE = 4096
 _TRITON_VOCAB_TILE = 8192
 _TRITON_FWD_BLOCK_W = 2048
 _TRITON_BWD_BLOCK_W = 1024
+_TRITON_BWD_ROWS = 2
+_LOG2E = tl.constexpr(1.4426950408889634)
+
+
+@triton.jit
+def _tanh_exp2_f32(x):
+    """Exact-range fp32 tanh via hardware exp2 + Taylor near 0 (~1e-6 fp32 precision, no libdevice call overhead)."""
+    a = tl.abs(x)
+    e = tl.math.exp2((-2.0 * _LOG2E) * a)
+    t_pos = tl.where(a < 0.02, a * (1.0 - a * a * (1.0 / 3.0)), (1.0 - e) / (1.0 + e))
+    return tl.where(x >= 0.0, t_pos, -t_pos)
 
 
 @triton.jit(do_not_specialize=["n_rows", "width", "vocab_start", "stride_r0"])
@@ -40,57 +50,62 @@ def _vocab_outer_fwd_tile_kernel(
     vocab_start,
     stride_r0,
     inv_t,
+    inv_cap,
     softcap,
     HAS_SOFTCAP: tl.constexpr,
     COMPUTE_ENTROPY: tl.constexpr,
     BLOCK_W: tl.constexpr,
+    UNMASKED: tl.constexpr,
 ):
+    """Single-pass online softmax + optional entropy sweep over one [sn, vw] fp32 logits tile."""
     row = tl.program_id(0).to(tl.int64)
     if row >= n_rows:
         return
     row_base = raw_ptr + row * stride_r0
     local_t = tl.load(targets_ptr + row).to(tl.int64) - vocab_start
 
-    m_old = tl.load(max_ptr + row)
-    s_old = tl.load(sum_ptr + row)
-    sz_old = tl.load(sumz_ptr + row) if COMPUTE_ENTROPY else 0.0
+    m_cur = tl.load(max_ptr + row)
+    s_cur = tl.load(sum_ptr + row)
+    sz_cur = tl.load(sumz_ptr + row) if COMPUTE_ENTROPY else 0.0
 
-    tile_max = m_old
     offs_base = tl.arange(0, BLOCK_W)
     for w0 in range(0, width, BLOCK_W):
         offs = w0 + offs_base
-        mask = offs < width
-        z = tl.load(row_base + offs, mask=mask, other=-float("inf"))
-        if HAS_SOFTCAP:
-            z = tanh(z / softcap) * softcap
-        z = z * inv_t
-        tile_max = tl.maximum(tile_max, tl.max(tl.where(mask, z, -float("inf")), axis=0))
+        if UNMASKED:
+            z = tl.load(row_base + offs, eviction_policy="evict_first")
+            if HAS_SOFTCAP:
+                z = _tanh_exp2_f32(z * inv_cap) * softcap
+            z = z * inv_t
+            m_new = tl.maximum(m_cur, tl.max(z, axis=0))
+            rescale = tl.math.exp2((m_cur - m_new) * _LOG2E)
+            exps = tl.math.exp2((z - m_new) * _LOG2E)
+            s_cur = s_cur * rescale + tl.sum(exps, axis=0)
+            if COMPUTE_ENTROPY:
+                sz_cur = sz_cur * rescale + tl.sum(exps * z, axis=0)
+            m_cur = m_new
+        else:
+            mask = offs < width
+            z = tl.load(row_base + offs, mask=mask, other=-float("inf"), eviction_policy="evict_first")
+            if HAS_SOFTCAP:
+                z = tl.where(mask, _tanh_exp2_f32(z * inv_cap) * softcap, -float("inf"))
+            z = tl.where(mask, z * inv_t, -float("inf"))
+            m_new = tl.maximum(m_cur, tl.max(z, axis=0))
+            rescale = tl.math.exp2((m_cur - m_new) * _LOG2E)
+            exps = tl.where(mask, tl.math.exp2((z - m_new) * _LOG2E), 0.0)
+            s_cur = s_cur * rescale + tl.sum(exps, axis=0)
+            if COMPUTE_ENTROPY:
+                sz_cur = sz_cur * rescale + tl.sum(exps * tl.where(mask, z, 0.0), axis=0)
+            m_cur = m_new
 
-    rescale = tl.exp(m_old - tile_max)
-    s_new = s_old * rescale
-    sz_new = sz_old * rescale if COMPUTE_ENTROPY else 0.0
-
-    for w0 in range(0, width, BLOCK_W):
-        offs = w0 + offs_base
-        mask = offs < width
-        z = tl.load(row_base + offs, mask=mask, other=0.0)
-        if HAS_SOFTCAP:
-            z = tanh(z / softcap) * softcap
-        z = z * inv_t
-        exps = tl.where(mask, tl.exp(z - tile_max), 0.0)
-        s_new += tl.sum(exps, axis=0)
-        if COMPUTE_ENTROPY:
-            sz_new += tl.sum(exps * z, axis=0)
-
-    tl.store(max_ptr + row, tile_max)
-    tl.store(sum_ptr + row, s_new)
+    tl.store(max_ptr + row, m_cur)
+    tl.store(sum_ptr + row, s_cur)
     if COMPUTE_ENTROPY:
-        tl.store(sumz_ptr + row, sz_new)
+        tl.store(sumz_ptr + row, sz_cur)
 
     if (local_t >= 0) & (local_t < width):
-        tz = tl.load(row_base + local_t)
+        tz = tl.load(row_base + local_t, eviction_policy="evict_first")
         if HAS_SOFTCAP:
-            tz = tanh(tz / softcap) * softcap
+            tz = _tanh_exp2_f32(tz * inv_cap) * softcap
         tl.store(tlogit_ptr + row, tz * inv_t)
 
 
@@ -107,34 +122,48 @@ def _vocab_outer_bwd_tile_kernel(
     stride_r0,
     stride_o0,
     inv_t,
+    inv_cap,
     softcap,
     HAS_SOFTCAP: tl.constexpr,
     BLOCK_W: tl.constexpr,
+    ROWS: tl.constexpr,
+    UNMASKED: tl.constexpr,
 ):
-    row = tl.program_id(0).to(tl.int64)
+    row0 = tl.program_id(0).to(tl.int64) * ROWS
     col_blk = tl.program_id(1).to(tl.int64)
-    if row >= n_rows:
-        return
     offs = col_blk * BLOCK_W + tl.arange(0, BLOCK_W)
     mask = offs < width
+    for r in tl.static_range(ROWS):
+        row = row0 + r
+        if row < n_rows:
+            if UNMASKED:
+                z = tl.load(raw_ptr + row * stride_r0 + offs, eviction_policy="evict_first")
+            else:
+                z = tl.load(raw_ptr + row * stride_r0 + offs, mask=mask, other=0.0, eviction_policy="evict_first")
+            grad = tl.load(grad_ptr + row)
+            lz = tl.load(logz_ptr + row)
+            local_t = tl.load(targets_ptr + row).to(tl.int64) - vocab_start
 
-    z = tl.load(raw_ptr + row * stride_r0 + offs, mask=mask, other=0.0)
-    grad = tl.load(grad_ptr + row)
-    lz = tl.load(logz_ptr + row)
-    local_t = tl.load(targets_ptr + row).to(tl.int64) - vocab_start
+            if HAS_SOFTCAP:
+                th = _tanh_exp2_f32(z * inv_cap)
+                logits = th * softcap
+            else:
+                logits = z
 
-    if HAS_SOFTCAP:
-        th = tanh(z / softcap)
-        logits = th * softcap
-    else:
-        logits = z
+            probs = tl.math.exp2((logits * inv_t - lz) * _LOG2E)
+            grad_logits = (tl.where(offs == local_t, grad, 0.0) - grad * probs) * inv_t
+            if HAS_SOFTCAP:
+                grad_logits = grad_logits * (1.0 - th * th)
 
-    probs = tl.exp(logits * inv_t - lz)
-    grad_logits = (tl.where(offs == local_t, grad, 0.0) - grad * probs) * inv_t
-    if HAS_SOFTCAP:
-        grad_logits = grad_logits * (1.0 - th * th)
-
-    tl.store(out_ptr + row * stride_o0 + offs, grad_logits.to(tl.bfloat16), mask=mask)
+            if UNMASKED:
+                tl.store(out_ptr + row * stride_o0 + offs, grad_logits.to(tl.bfloat16), eviction_policy="evict_last")
+            else:
+                tl.store(
+                    out_ptr + row * stride_o0 + offs,
+                    grad_logits.to(tl.bfloat16),
+                    mask=mask,
+                    eviction_policy="evict_last",
+                )
 
 
 def _use_triton_vocab_outer(
@@ -174,6 +203,7 @@ def _triton_vocab_outer_forward(
     inv_t = 1.0 / temperature
     has_cap = softcap is not None
     cap_val = float(softcap) if has_cap else 1.0
+    inv_cap = 1.0 / cap_val
 
     hidden_c = hidden.contiguous()
     targets_c = targets.contiguous()
@@ -181,6 +211,7 @@ def _triton_vocab_outer_forward(
     sum_all = torch.zeros((n_rows,), device=device, dtype=torch.float32)
     sumz_all = torch.zeros((n_rows,), device=device, dtype=torch.float32) if compute_entropy else max_all
     target_logit = torch.zeros((n_rows,), device=device, dtype=torch.float32)
+    raw_buf = torch.empty((min(n_rows, _TRITON_SEQ_TILE), _TRITON_VOCAB_TILE), device=device, dtype=torch.float32)
 
     for v0 in range(0, vocab_size, _TRITON_VOCAB_TILE):
         v1 = min(v0 + _TRITON_VOCAB_TILE, vocab_size)
@@ -189,7 +220,8 @@ def _triton_vocab_outer_forward(
         for s0 in range(0, n_rows, _TRITON_SEQ_TILE):
             s1 = min(s0 + _TRITON_SEQ_TILE, n_rows)
             sn = s1 - s0
-            raw = mm_fp32(hidden_c[s0:s1], w_chunk.t())
+            raw = raw_buf[:sn, :vw]
+            torch.mm(hidden_c[s0:s1], w_chunk.t(), out_dtype=torch.float32, out=raw)
             _vocab_outer_fwd_tile_kernel[(sn,)](
                 raw,
                 targets_c[s0:s1],
@@ -202,10 +234,12 @@ def _triton_vocab_outer_forward(
                 v0,
                 raw.stride(0),
                 inv_t,
+                inv_cap,
                 cap_val,
                 HAS_SOFTCAP=has_cap,
                 COMPUTE_ENTROPY=compute_entropy,
                 BLOCK_W=_TRITON_FWD_BLOCK_W,
+                UNMASKED=(vw % _TRITON_FWD_BLOCK_W == 0),
                 num_warps=8,
             )
 
@@ -234,6 +268,7 @@ def _triton_vocab_outer_backward(
     inv_t = 1.0 / temperature
     has_cap = softcap is not None
     cap_val = float(softcap) if has_cap else 1.0
+    inv_cap = 1.0 / cap_val
 
     hidden_c = hidden.contiguous()
     targets_c = targets.contiguous()
@@ -245,6 +280,7 @@ def _triton_vocab_outer_backward(
     dw_tile_buf = (
         torch.empty((_TRITON_VOCAB_TILE, hidden_dim), device=device, dtype=torch.float32) if needs_weight else None
     )
+    raw_buf = torch.empty((min(n_rows, _TRITON_SEQ_TILE), _TRITON_VOCAB_TILE), device=device, dtype=torch.float32)
     gl_buf = torch.empty((min(n_rows, _TRITON_SEQ_TILE), _TRITON_VOCAB_TILE), device=device, dtype=torch.bfloat16)
 
     for v0 in range(0, vocab_size, _TRITON_VOCAB_TILE):
@@ -258,9 +294,10 @@ def _triton_vocab_outer_backward(
             s1 = min(s0 + _TRITON_SEQ_TILE, n_rows)
             sn = s1 - s0
             h_chunk = hidden_c[s0:s1]
-            raw = mm_fp32(h_chunk, w_chunk.t())
+            raw = raw_buf[:sn, :vw]
+            torch.mm(h_chunk, w_chunk.t(), out_dtype=torch.float32, out=raw)
             gl = gl_buf[:sn, :vw]
-            _vocab_outer_bwd_tile_kernel[(sn, triton.cdiv(vw, _TRITON_BWD_BLOCK_W))](
+            _vocab_outer_bwd_tile_kernel[(triton.cdiv(sn, _TRITON_BWD_ROWS), triton.cdiv(vw, _TRITON_BWD_BLOCK_W))](
                 raw,
                 targets_c[s0:s1],
                 log_z_c[s0:s1],
@@ -272,9 +309,12 @@ def _triton_vocab_outer_backward(
                 raw.stride(0),
                 gl.stride(0),
                 inv_t,
+                inv_cap,
                 cap_val,
                 HAS_SOFTCAP=has_cap,
                 BLOCK_W=_TRITON_BWD_BLOCK_W,
+                ROWS=_TRITON_BWD_ROWS,
+                UNMASKED=(vw % _TRITON_BWD_BLOCK_W == 0),
                 num_warps=4,
             )
             if grad_hidden is not None:
