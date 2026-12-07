@@ -105,6 +105,8 @@ TORCH_TO_TRITON = {"torch.float32": "fp32", "torch.bfloat16": "bf16", "torch.flo
 CRASH_PREFIXES = ("raised:", "timed out", "exit ", "unparsable", "import failed", "sm_90 compile check did not")
 LAUNCHES: list[dict] = []
 RECORDING: dict = {}
+# on gpu, whether each triton launch of the current run() call carried launch_pdl (watch_pdl_launches)
+PDL_LAUNCHES: list[bool] = []
 
 
 def parse() -> argparse.Namespace:
@@ -435,8 +437,12 @@ def evaluate(entry: dict, config: dict, sets: list[dict]) -> dict:
             if extra > cap:
                 return {"pass": False, "reason": f"prepare() keeps {extra} bytes beyond the weights (cap {cap})",
                         "set": item["label"]}  # fmt: skip
+        PDL_LAUNCHES.clear()
         out = clone_out(module.run(dict(inputs), states[key], **config))
         verdict = judge(target, out, inputs, item["truth"], item.get("stock"))
+        if verdict["pass"] and PDL_LAUNCHES and PDL_LAUNCHES[0]:
+            verdict = {"pass": False, "reason": "run()'s first triton launch carries launch_pdl; in the server its "
+                       "predecessor is a stock kernel, so only a call's later launches may (watch_pdl_launches)"}  # fmt: skip
         again = clone_out(module.run(dict(inputs), states[key], **config))
         if verdict["pass"] and not outputs_equal(out, again):
             verdict = {"pass": False, "reason": "two runs on the same inputs differ"}
@@ -535,6 +541,20 @@ def record_launches() -> None:
         return original(self, *args, grid=grid, warmup=warmup, **kwargs)
 
     interpreter.InterpretedFunction.run = run
+
+
+def watch_pdl_launches() -> None:
+    """note, per triton launch, whether it carries launch_pdl. a call's first launch may not: in the harness its
+    predecessor is the candidate's own previous call, but in the server it is a stock kernel that never signals
+    launch_dependents, so an overlap timed here would not happen there."""
+    jit = importlib.import_module("triton.runtime.jit")
+    original = jit.JITFunction.run
+
+    def run(self, *args, **kwargs):
+        PDL_LAUNCHES.append(bool(kwargs.get("launch_pdl")))
+        return original(self, *args, **kwargs)
+
+    jit.JITFunction.run = run
 
 
 def compile_check(launches_path: str) -> None:
@@ -827,6 +847,7 @@ def bench_one(stem: str, batch_sizes: list[int], tp: int, seed: int, configs_mod
     """one candidate in this process: parity on every set and the cases, then timing; one ROW line per result."""
     stock = importlib.import_module("stock")
     stock.enter_vllm_config()
+    watch_pdl_launches()
     entry = load_candidates([stem], "")[0]
     if "error" in entry:
         emit({"candidate": stem, "stem": stem, "pass": False, "reason": entry["error"]})
