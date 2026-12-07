@@ -759,13 +759,12 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
     if target == "moe_decode":
         shape = moe_shape(m, tp)
         inputs = moe_inputs(shape, seed + 1000 + m, "cuda", moe_weights(shape, seed + 31 * m, "cuda"))
-        override = importlib.import_module("vllm.model_executor.layers.fused_moe").override_config
         args = [inputs[k] for k in MOE_KEYS]
 
         def call():
             if tuned is None:
                 return stock.stock_moe(*args)
-            with override(tuned):
+            with stock.tiles(tuned):
                 return stock.stock_moe(*args)
 
         parity = {}

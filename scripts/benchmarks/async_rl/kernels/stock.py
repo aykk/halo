@@ -17,7 +17,20 @@ from vllm.v1.worker.gpu.sample.gumbel import gumbel_sample
 from vllm.v1.worker.gpu.sample.logprob import _ranks_kernel, compute_token_logprobs
 
 GELU_TANH = MoEActivation.from_str("gelu_tanh")
+_FUSED_MOE = importlib.import_module("vllm.model_executor.layers.fused_moe")
 _CONTEXT: list = []
+
+
+@contextlib.contextmanager
+def tiles(config: dict):
+    """vllm's override_config, but restoring the previous tiles when the body raises: upstream's version restores only
+    on success, so one tile config that runs out of shared memory leaves every later call on it."""
+    previous = _FUSED_MOE._config
+    _FUSED_MOE._config = config
+    try:
+        yield
+    finally:
+        _FUSED_MOE._config = previous
 
 
 def enter_vllm_config() -> None:
