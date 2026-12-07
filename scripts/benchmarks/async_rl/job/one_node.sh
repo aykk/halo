@@ -52,6 +52,11 @@ bash /tmp/payload/job/aa.sh
 code=$?
 echo "AA_SERVER_LOG"
 grep -a -E "init engine|Model loading took|Traceback|Error" /tmp/servers.log | cut -c1-300 | sort | uniq -c | sort -rn | head -n 20
+# the start-time bundle (--server-patches): what each process applied, then the vocab shadow's last reports
+echo "AA_SERVER_PATCH"
+grep -a "HALO_START_PATCH" /tmp/servers.log | grep -a -v "vocab shadow" | sed -E 's/.*HALO_START_PATCH pid [0-9]+ //' \
+  | cut -c1-300 | sort | uniq -c | head -n 20
+grep -a "vocab shadow" /tmp/servers.log | cut -c1-300 | tail -n 8
 # each restart's engine phases, where a fresh server's start goes
 echo "AA_SERVER_PHASES"
 grep -a -E "Starting vLLM|Model loading took|torch.compile take|Graph capturing finished|init engine|Application startup complete" \
