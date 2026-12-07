@@ -100,9 +100,16 @@ def codeforces_prompts(count: int) -> list[list[dict]]:
         f"https://datasets-server.huggingface.co/rows?dataset={DATASET}&config={CONFIG}&split=train"
         f"&offset=0&length={count}"
     )
-    with urllib.request.urlopen(url, timeout=60) as response:
-        rows = json.loads(response.read())["rows"]
-    return [[{"role": "user", "content": row["row"]["prompt"]}] for row in rows]
+    # the rows api answers 429 or 5xx now and then (two jobs at once met it)
+    for attempt in range(8):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                rows = json.loads(response.read())["rows"]
+            return [[{"role": "user", "content": row["row"]["prompt"]}] for row in rows]
+        except OSError as error:
+            print(f"SERVER_AB_PROMPTS attempt {attempt + 1}: {error}", flush=True)
+            time.sleep(15 * (attempt + 1))
+    raise RuntimeError("the rows api gave no prompts in 8 attempts")
 
 
 def default_tiles(m: int) -> dict:
