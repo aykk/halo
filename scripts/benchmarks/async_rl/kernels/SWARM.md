@@ -346,11 +346,11 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
 One file `candidates/<stem>.py`, stem in lower case. Files starting with `_` or `example_` are skipped unless named.
 
 ```python
-TARGET = "moe_decode"            # or "vocab_pass"
+TARGET = "moe_decode"            # or "vocab_pass", "dense_decode", "dense_mlp"
 NAME = "s1-stream"               # unique, kebab-case
 BUILDS_ON: list[str] = []        # every published source used
 CONFIGS: list[dict] = [{...}]    # at most 6; the first is the one pass 1 times; passed to run() as keywords
-def prepare(view: dict): ...     # optional: MoE gets {"w13", "w2"}, vocab {"vocab"}; returns `state`
+def prepare(view: dict): ...     # optional: MoE and dense_mlp get {"w13", "w2"}, dense_decode {"w"}, vocab {"vocab"}
 def run(inputs: dict, state, **config): ...
 ```
 
@@ -376,3 +376,24 @@ def run(inputs: dict, state, **config): ...
     temperature[slot] ≠ 0, else argmax(logits)
   - `logprob` [M] fp32 = fp32 log-softmax of `logits` at `sampled`
   - `rank` [M] int64 = count(logits >= logits[sampled])
+
+**`dense_decode`** (one projection of one tensor-parallel rank in a decode step; added Dec 7 from the server profile:
+the dense GEMMs are 18% of decode kernel time at roughly 40-55% of HBM)
+- Inputs: `x` [M, K] bf16, `w` [N, K] bf16. `prepare` gets `{"w"}`, once per weight tensor, as each layer keeps its own.
+- Return: `out` [M, N] bf16 = x @ w^T (fp32 accumulation, one bf16 store, as cuBLAS does).
+- Stock is `torch.nn.functional.linear` (vLLM's UnquantizedLinearMethod, cuBLASLt's nvjet kernels).
+- The bench runs every per-rank shape of a step at TP 2 and sums their graph replays, each weighted by how often a step
+  runs it (`shapes.dense_shapes`). These are `qkv_sliding` N 4096 x K 2816 (25 a step), `o_sliding` 2816 x 2048 (25),
+  `qk_global` 4608 x 2816 (5), `o_global` 2816 x 4096 (5), `gate_up` 2112 x 2816 (30) and `down` 2816 x 1056 (30).
+  `us_by_shape` in each row gives the split. lm_head is left out: it already runs at ~83% of HBM.
+- One kernel must handle every shape (dispatching on the shape inside `run` is fine). Error bands are MoE's against
+  fp32 truth.
+
+**`dense_mlp`** (the dense MLP beside the experts, one rank, one decode step)
+- Inputs: `x` [M, K] bf16, `w13` [2N, K] bf16 (gate on rows [0, N), up on rows [N, 2N)), `w2` [K, N] bf16.
+- Return: `out` [M, K] bf16 = w2 @ (gelu_tanh(w13[:N] @ x) * (w13[N:] @ x)), the rank's partial sum before the
+  all-reduce. The bench runs K = 2816, N = 1056, weighted 30 a step.
+- Stock: gate_up `F.linear`, vLLM's `gelu_tanh_and_mul` op, down `F.linear`. This is a one-expert `moe_decode` with no
+  routing, so the MoE kernels' fused designs carry over.
+- Both dense targets replay as CUDA graphs and are judged after an in-place weight push and refilled buffers, as
+  `moe_decode` is.
