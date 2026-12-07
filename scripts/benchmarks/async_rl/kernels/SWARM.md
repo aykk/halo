@@ -1,6 +1,6 @@
 # Kernel swarm: exact decode math for Gemma 4 in vLLM 0.32.0
 
-Brief for the orchestrator. You run a swarm of agents that each propose, write, and test one kernel on CPU. GPU rounds
+Brief for the orchestrator. You run a swarm of 12 agents that each propose, write, and test one kernel on CPU. GPU rounds
 are run by someone else (see "Rounds"). The human is Ted. The tab that runs GPU rounds is the **Forge tab**,
 `tab:t_mxckr04i_162t0e50433x_1`; reach it with `link send`.
 
@@ -72,7 +72,7 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
 
 - `check` runs every config of a candidate at small shapes on CPU, through Triton's interpreter (`TRITON_INTERPRET=1`,
   set by the harness). It compares against `reference.py` and also reports determinism and writes into inputs.
-- The container has torch 2.11 (CPU) and Triton 3.9. `halo-skip` is mounted at `/w`. It is capped at 6 CPUs and 8 GB so
+- The container has torch 2.11 (CPU) and Triton 3.9. `halo-skip` is mounted at `/w`. It is capped at 10 CPUs and 12 GB so
   Ted's machine stays usable. Several agents can run `check` at once; each `docker exec` is its own process. Keep
   `OMP_NUM_THREADS=2` as in the commands above, and never raise the container's limits.
 - **Interpreter caveats:**
@@ -96,7 +96,7 @@ TARGET = "moe_decode"            # or "vocab_pass"
 NAME = "moe-stream-a1"           # unique, kebab-case
 BUILDS_ON: list[str] = []        # every published source used
 CONSUMES = "logits"              # vocab_pass only: "logits" (post-softcap) or "logits_raw" (you apply the softcap)
-CONFIGS: list[dict] = [{...}]    # tile/warp sweep, at most 12 entries; each is passed to run() as keywords
+CONFIGS: list[dict] = [{...}]    # tile/warp sweep, at most 6 entries; each is passed to run() as keywords
 def prepare(inputs: dict): ...   # optional, untimed, called once per input set; returns `state`
 def run(inputs: dict, state, **config): ...
 ```
@@ -128,16 +128,25 @@ def run(inputs: dict, state, **config): ...
 
 ## Assignments (one design per agent, so the swarm explores rather than converges)
 
+Nine agents on the expert block, the larger target, and three on the vocab pass.
+
 | Agent | Target | Design to explore |
 |---|---|---|
 | A1 `moe-stream` | moe_decode | Persistent kernel: each program owns slices of the active experts and streams each expert's `w13` then `w2` once for all of that expert's tokens (about 2 at M = 30). Dot products with the few tokens kept in registers; GELU-tanh × up fused; a deterministic reduction (fixed order, like stock's per-slot buffer + sum) |
 | A2 `moe-splitk` | moe_decode | Split-K matrix-vector products: split K = 2816 for the first GEMM and spread work so about 110 experts × tiles fill 132 SMs; a fused second GEMM over N = 352; tune splits and tiles for M ≈ 2 per expert |
 | A3 `moe-fused2` | moe_decode | One kernel for GEMM1 → activation → GEMM2 per expert, so the [tokens, N] intermediate never goes to HBM (stock writes and re-reads two intermediate caches). N = 352 fits on chip |
-| A4 `moe-sched` | moe_decode | Keep the two-GEMM structure but rebuild the schedule for decode: the token-sorting step's cost at M = 30, BLOCK_M padding (~2 tokens per expert padded to 16), swap-AB orientation, BLOCK_N/BLOCK_K/warps/stages, and fewer launches (align + 2 GEMMs + activation + sum today) |
-| A5 `vocab-split` | vocab_pass | One fused pass over `logits` split into many programs per row (16 to 64 chunks): per-chunk max, sum-exp and Gumbel argmax, then a small combine. Choose how the rank's count is obtained (a second spread-out pass, or something better) |
-| A6 `vocab-softcap` | vocab_pass | Consumes `logits_raw`: apply the softcap with stock's exact bf16 roundings inside the same pass, which removes the three elementwise passes. Otherwise as A5, or reuse A5's split once it passes |
+| A4 `moe-sched` | moe_decode | Keep the two-GEMM structure but rebuild the schedule for decode: BLOCK_M padding (~2 tokens per expert padded to 16), swap-AB orientation (the weight dimension as the MMA's large side), BLOCK_N/BLOCK_K/warps/stages |
+| A5 `moe-fma` | moe_decode | No tensor cores: with ~2 tokens per expert an MMA wastes most of its width, and the work is bound by weight reads anyway. Plain FMA dot products with the widest coalesced (128-bit) weight loads, tokens broadcast from registers |
+| A6 `moe-nosort` | moe_decode | Remove the token-sorting step (stock's `moe_align_block_size` and its extra launch). Each program takes one expert, finds that expert's tokens by scanning the 240 (token, slot) ids itself, and exits at once if the expert is idle |
+| A7 `moe-gemm2` | moe_decode | Centre on the second GEMM and the combine: [tokens, 352] × [352, 2816] tiled over the 2816-wide output so many programs share the work, the routed-weight multiply and the top-k sum fused in, a deterministic order, one bf16 store per output element |
+| A8 `moe-tma` | moe_decode | Saturate HBM on Hopper: Triton's tensor descriptors (TMA) and deep software pipelining (num_stages) for the weight tiles, so loads stay in flight while the math runs. Measure what each stage count buys on paper first |
+| A9 `moe-mega` | moe_decode | One launch for the whole block at M ≤ 64: the scheduling derived in-kernel from `topk_ids`, both GEMMs and the combine, with ordering between phases by atomic counters, not separate kernels |
+| A10 `vocab-split` | vocab_pass | One fused pass over `logits` split into many programs per row (16 to 64 chunks): per-chunk max, sum-exp and Gumbel argmax, then a small combine. Choose how the rank's count is obtained (a second spread-out pass, or something better) |
+| A11 `vocab-softcap` | vocab_pass | Consumes `logits_raw`: apply the softcap with stock's exact bf16 roundings inside the same pass, which removes the three elementwise passes. Otherwise as A10, or reuse A10's split once it passes |
+| A12 `vocab-norescan` | vocab_pass | The rank without a second sweep: each chunk keeps enough of its largest values (or a count above a threshold) for the final rank to be counted from what was kept. Where the kept values cannot decide it, rescan only that chunk, so the result stays exact for every input |
 
-If an agent finishes early, give it a second variant of its own design, not a copy of another agent's.
+Until round 1's results are in, agents work only from their own design and do not read each other's candidates or
+notes. After that, sharing is allowed. If an agent finishes early, give it a second variant of its own design.
 
 ## Rounds
 
@@ -149,12 +158,12 @@ If an agent finishes early, give it a second variant of its own design, not a co
 
 **Then you:**
 1. Run `check` on all candidates and reject failures.
-2. Keep each candidate at 12 configs or fewer, and all of them together at about 60, so one GPU round stays near 10
-   minutes.
+2. Keep each candidate at 6 configs or fewer and all of them together at 72 or fewer, so one GPU round stays near 15
+   minutes. Rounds 1 and 2 time M = 8, 30, 32 and 64; the last round times every M from 1 to 64 for the survivors.
 3. `link send` to the Forge tab: `ROUND READY r<k>` + the candidate stems + the `check` output.
 
 The Forge tab runs one GPU round for all candidates together, after Ted approves. It is one H200 with the stock vLLM
-image, and the cost is about $1 regardless of how many candidates. Each candidate is timed at M = 1 to 64 against stock,
+image, and it costs about $1 to $1.50. Each candidate is timed against stock at the round's batch sizes,
 under CUDA graphs and with L2 flushed. Results come back as JSON rows: speedup, µs, % of HBM, parity metrics. Give each
 agent its rows, let it refine, then call the next round. **At most 3 GPU rounds.**
 
