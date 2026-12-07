@@ -18,6 +18,7 @@ plugin with HALO_START_PATCHES set to the value.
 import base64
 import io
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -29,7 +30,8 @@ from run_gates import changed_files, overlay_b64
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parents[2]
-HF = [sys.executable, "-m", "huggingface_hub.cli.hf"]
+# the hf cli on PATH first: an old huggingface_hub in this interpreter takes jobs run --name for a job id
+HF = [shutil.which("hf")] if shutil.which("hf") else [sys.executable, "-m", "huggingface_hub.cli.hf"]
 SERVER_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 TRAINER_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 # the cap bounds spend if a job hangs
