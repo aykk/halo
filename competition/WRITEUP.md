@@ -31,8 +31,8 @@ the first two, 8 files and 97 added lines. The third came after it and was never
 - Model `google/gemma-4-26B-A4B-it` at revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52`, full fine-tune.
 - 8 H200 on one node: the trainer on 4 (FSDP2), two vLLM servers at tensor-parallel 2 on the other 4, the split of
   Halo's recipe `examples/grpo/environmental/gemma4/vllm/gemma4-26b-a4b-code-contests-full-ep1.yaml`.
-- Config `scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml`, sized so four launches fit the
-  rerun: 1,024 tokens a turn, 3,072 an episode, 5 turns, 64 episodes a step, 2 steps, seed 42, no eval. Its model,
+- Config `scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml`, sized for the rerun's 30
+  minutes: 1,024 tokens a turn, 3,072 an episode, 5 turns, 64 episodes a step, 2 steps, seed 42, no eval. Its model,
   parallelism, environment and loss keys are the recipe's. The recipe itself runs 30,000 tokens a turn, 131,072 an
   episode, 16 turns and 96 episodes a step.
 - Dataset `4yk/code-contests-codeforces-verifiable-rl`, config `r1500-2600`, built by Halo's own
@@ -95,7 +95,9 @@ Tried and dropped, each with its log:
 
 ## How to reproduce
 
-OPEN: `run.command` waits on the organizers' answer about server start and the 30-minute rerun. The harness is
+OPEN: `run.command`. The organizers answered the budget question (Dec 6): the rerun runs the command once a side,
+with launch time left out of its 30 minutes where possible. Our two launches spend about 4.4 min in steps (plan row
+D9a), and 18.4 to about 20 min with one cold and one warm start-up counted. The harness is
 `scripts/benchmarks/async_rl/` (`hf_jobs/modal_aa.py`, `job/one_node.sh`, `job/aa.sh`).
 
 ## Limits
@@ -107,9 +109,6 @@ OPEN: `run.command` waits on the organizers' answer about server start and the 3
   the loss, so 36 to 61% of all rows carried no loss token, a lower bound. Change 2's saving rests on that share. The
   caps were set before change 2 existed.
 - The gain moves with the workload's size. The two other sizes read, neither judged, are in the list above.
-- The rerun's 2 + 2 launches with fresh servers took 32.6 min with the trainer started beside the servers, the
-  container's own start of about a minute left out. With the servers started first they are estimated, not measured,
-  at 35.5 to 36 min, against 30. Plan rows D9a and D9e.
 - The judged comparison ran in one container holding both images' files. Earlier profiles ran as two HF jobs, one per
   image. Nothing ran through `docker-compose.vllm.yml`.
 

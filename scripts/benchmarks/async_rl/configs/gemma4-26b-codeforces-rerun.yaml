@@ -1,5 +1,6 @@
-# the coding benchmark sized for the rerun: four launches with fresh servers inside 30 minutes. every token cap of
-# gemma4-26b-codeforces.yaml halved, 64 episodes a step, 2 steps. model, parallelism, environment and loss keys from
+# the coding benchmark sized for the rerun as first read: four launches with fresh servers inside 30 minutes (since
+# answered: two launches, launch time left out where possible). every token cap of gemma4-26b-codeforces.yaml halved,
+# 64 episodes a step, 2 steps. model, parallelism, environment and loss keys from
 # examples/grpo/environmental/gemma4/vllm/gemma4-26b-a4b-code-contests-full-ep1.yaml. changed from the recipe: the
 # dataset, no audit judge, capped turns and episodes, a short grade, fewer episodes a step, no eval, tensorboard.
 # launch as the recipe: 2 vllm servers on gpus 4-7 at ports 8000 and 8001, the trainer on gpus 0-3.
@@ -97,7 +98,7 @@ balance_token_mass: true
 top_entropy_quantile: 1.0
 mask_truncated_completions: false
 
-# 4 ranks x 16 = 64 episodes a step, two groups a rank (the recipe trains 96, which does not fit the rerun)
+# 4 ranks x 16 = 64 episodes a step, two groups a rank (the recipe trains 96, which did not fit four launches)
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
 gradient_accumulation_steps: 16
