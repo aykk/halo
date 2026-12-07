@@ -93,6 +93,13 @@ def parse() -> argparse.Namespace:
     parser.add_argument("--timeout", type=int, default=CANDIDATE_TIMEOUT_S, help="seconds per candidate process")
     parser.add_argument("--controls", default="", help="comma-separated stems of controls, which must fail")
     parser.add_argument("--launches", default="", help="compile-check: the launches json that check recorded")
+    parser.add_argument(
+        "--config-index",
+        type=int,
+        default=None,
+        help="check: only this config of each candidate (rows keep the real config_index and n_configs), so one "
+        "candidate's configs can be checked in separate processes and their rows merged",
+    )
     parser.add_argument("--out", default="")
     return parser.parse_args()
 
@@ -509,7 +516,7 @@ def compile_check(launches_path: str) -> None:
     print("COMPILE " + json.dumps(results), flush=True)
 
 
-def cpu_check(entries: list[dict]) -> list[dict]:
+def cpu_check(entries: list[dict], only_index: int | None = None) -> list[dict]:
     record_launches()
     rows, reported = [], set()
     case_hashes = {p.name: sha256(p) for p in sorted(CASES.glob("[!_]*.py"))} if CASES.exists() else {}
@@ -520,7 +527,12 @@ def cpu_check(entries: list[dict]) -> list[dict]:
             rows.append(common | {"pass": False, "reason": entry["error"]})
             continue
         target = entry["target"]
+        if only_index is not None and not 0 <= only_index < len(entry["configs"]):
+            print(f"{entry['stem']} has {len(entry['configs'])} configs; --config-index {only_index} checks none of them",
+                  file=sys.stderr)  # fmt: skip
         for index, config in enumerate(entry["configs"]):
+            if only_index is not None and index != only_index:
+                continue
             row = common | {
                 "target": target,
                 "config": config,
@@ -1109,7 +1121,7 @@ def main() -> None:
     entries = load_candidates(stems, args.target)
     if not entries:
         raise SystemExit("no candidate matched")
-    rows = cpu_check(entries)
+    rows = cpu_check(entries, args.config_index)
     print_rows(rows)
     if args.out:
         Path(args.out).write_text(json.dumps(rows, indent=1, default=str), encoding="utf-8")

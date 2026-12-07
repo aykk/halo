@@ -234,6 +234,9 @@ to an IDEA when the defect is fixable. Later gates are not run.
 
 **Turn 5, ask for the round.**
 1. Run `harness.py check --candidates <stems> --out /w/scripts/benchmarks/async_rl/kernels/candidates/runs/<stamp>/check-pass-<K>.json`.
+   To spread one candidate's configs over cores, run `check --candidates <stem> --config-index <i>` once per config
+   (each process writes its own `--out`) and concatenate the JSON lists unmodified. Rows keep the real `config_index`
+   and `n_configs`, and `launch_round.py` refuses a check JSON that misses any config of a named candidate.
 2. `link send` to the Forge tab:
    `ROUND READY pass <K>: <stems>; check: candidates/runs/<stamp>/check-pass-<K>.json; configs: first|all; m: <list>`.
 3. Wait for `ROUND DONE` with the round's JSON path. The Forge tab runs it after Ted approves; it costs about $1 to

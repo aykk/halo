@@ -82,6 +82,10 @@ def checked(
         if not mine or any(not row.get("pass") or row.get("sha256") != digest for row in mine):
             raise SystemExit(f"refused: {stem} has no passing check of its current file in {check_json}")
         configs = max(int(row.get("n_configs", 1)) for row in mine)
+        if {row.get("config_index") for row in mine} != set(range(configs)):
+            raise SystemExit(
+                f"refused: {stem} has {configs} configs but {check_json} does not check each exactly as it is"
+            )
         if configs > MAX_CONFIGS:
             raise SystemExit(f"refused: {stem} has {configs} configs (at most {MAX_CONFIGS})")
         total += 1 if configs_mode == "first" else configs
