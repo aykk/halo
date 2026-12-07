@@ -98,6 +98,14 @@ def apply_fa4() -> None:
         say(f"fa4 not applied: {error}")
 
 
+def disable_compile_cache() -> None:
+    """vllm keys its torch.compile cache on the model's own source, not on a patch's: a cache an unpatched start left
+    on disk would replay stock's mlp and skip the patch without a word (bundle-c, HF 6b168773: p-all3 ran at p-all's
+    speed and never called the fused path). so a start with the mlp patch compiles afresh."""
+    os.environ["VLLM_DISABLE_COMPILE_CACHE"] = "1"
+    say("mlp: VLLM_DISABLE_COMPILE_CACHE=1, so no cached stock graph replaces the patched forward")
+
+
 def run_patch(patch: str, module) -> None:
     try:
         importlib.import_module(patch).apply(module)
