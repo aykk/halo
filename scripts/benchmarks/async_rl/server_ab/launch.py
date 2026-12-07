@@ -36,8 +36,9 @@ FILES = {
 } | {f"start_patches/{path.name}": path for path in sorted(BUNDLE.glob("*.py"))}
 # the bundle's kernels are copies of what the kernel rounds measured
 COPIES = {BUNDLE / "s4_hostlean.py": KERNELS / "candidates" / "s4_hostlean.py",
+          BUNDLE / "d2_splitk3.py": KERNELS / "candidates" / "d2_splitk3.py",
           BUNDLE / "triton_noise.py": KERNELS / "triton_noise.py"}  # fmt: skip
-VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all)(\+async)?"
+VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all|p-mlp|p-all3)(\+async|\+eager)?"
 
 
 def option(flag: str, default: str) -> str:

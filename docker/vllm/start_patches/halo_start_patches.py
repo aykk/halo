@@ -6,6 +6,8 @@ them). HALO_START_PATCHES picks them, comma-separated, every one by default:
          engine process imports it; a file that does not look like the one #198 changed is left alone
   vocab  the sampler's gumbel sample, the sampled token's log-prob and its rank in two launches instead of three
          (halo_vocab_patch.py), applied in every engine process when vllm imports its sampler
+  mlp    gemma 4's dense mlp (gate_up, gelu_tanh * up, down) as one split-k kernel set at decode batches
+         (halo_dense_mlp_patch.py), applied when vllm imports its gemma4 model
 
 install() puts the import hook in this process, which forked processes inherit; export_env() puts this folder first on
 PYTHONPATH, where sitecustomize.py installs the hook again in spawned processes before it runs the image's own. each
@@ -21,10 +23,16 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ALL = ("fa4", "vocab")
+ALL = ("fa4", "vocab", "mlp")
 FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
 # vllm module -> the patch module that changes it, per patch
-HOOKS = {"vocab": {"vllm.v1.worker.gpu.sample.sampler": "halo_vocab_patch"}}
+HOOKS = {
+    "vocab": {"vllm.v1.worker.gpu.sample.sampler": "halo_vocab_patch"},
+    "mlp": {"vllm.model_executor.models.gemma4": "halo_dense_mlp_patch"},
+}
+# a flag file: while it exists, the patches check their fused paths against stock (HALO_VOCAB_SHADOW, the first name)
+SHADOW_ENV = ("HALO_START_SHADOW", "HALO_VOCAB_SHADOW")
+FLAG_EVERY = 32
 
 
 def say(message: str) -> None:
@@ -139,6 +147,21 @@ def install() -> None:
         run_patch(hooks.pop(target), sys.modules[target])
     if hooks:
         sys.meta_path.insert(0, PatchOnImport(hooks))
+
+
+def shadow_flag() -> str | None:
+    return next((os.environ[name] for name in SHADOW_ENV if os.environ.get(name)), None)
+
+
+def shadow_on(shadow: dict, calls: int, report) -> bool:
+    """whether the shadow flag file exists, looked up every FLAG_EVERY calls of a patch; its report once more when the
+    file goes."""
+    flag = shadow_flag()
+    if flag and calls % FLAG_EVERY == 1:
+        was, shadow["on"] = shadow["on"], os.path.exists(flag)
+        if was and not shadow["on"]:
+            report()
+    return shadow["on"]
 
 
 def export_env() -> None:

@@ -11,6 +11,11 @@ a fresh server per variant, in the order given (default stock, tiles, fa4, both,
   both    tiles and fa4
   <variant>+async
           the variant with --async-scheduling
+  <variant>+eager
+          the variant with --enforce-eager, for the mlp patch's shadow checks (a cuda graph replays without python);
+          parity and the warm-up round only, no timed rounds
+  p-mlp, p-all3
+          the bundle with the dense mlp patch alone, and with fa4, vocab and mlp
   p-fa4, p-vocab, p-all
           the start-time patch bundle (docker/vllm/start_patches/, shipped as start_patches/) loaded as a
           reasoning-parser plugin with HALO_START_PATCHES fa4, vocab or both: the fa4 fix written by the plugin itself,
@@ -52,7 +57,7 @@ PATCHES = HERE / "start_patches"
 sys.path.insert(0, str(PATCHES))
 from halo_start_patches import fa4_file, fa4_fixed, fa4_status  # noqa: E402
 
-PLUGIN_VARIANTS = {"p-fa4": "fa4", "p-vocab": "vocab", "p-all": "fa4,vocab"}
+PLUGIN_VARIANTS = {"p-fa4": "fa4", "p-vocab": "vocab", "p-all": "fa4,vocab", "p-mlp": "mlp", "p-all3": "fa4,vocab,mlp"}
 MODEL = "google/gemma-4-26B-A4B-it"
 REVISION = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
 DATASET, CONFIG = "4yk/code-contests-codeforces-verifiable-rl", "r1500-2600"
@@ -64,6 +69,7 @@ PROFILE_DIR = Path("/tmp/vllm-profile")
 # variants whose batch-of-one replies must equal stock's token for token: the forward is stock's
 EXACT_PARITY = ("stock", "p-vocab")
 PARITY_GAP = 2e-5
+MLP_SHADOW_LINE = re.compile(r"pid (\d+) mlp shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
 SHADOW_LINE = re.compile(
     r"pid (\d+) vocab shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) bad_gaps (\d+) max_logprob_gap (\S+) "
     r"rows (\d+)-(\d+)"
@@ -164,12 +170,15 @@ def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) ->
         env["VLLM_TUNED_CONFIG_FOLDER"] = str(tiles.parent)
     if base in PLUGIN_VARIANTS:
         env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[base]
-        if "vocab" in PLUGIN_VARIANTS[base]:
-            env["HALO_VOCAB_SHADOW"] = str(SHADOW_FLAG)
+        if {"vocab", "mlp"} & set(PLUGIN_VARIANTS[base].split(",")):
+            env["HALO_START_SHADOW"] = str(SHADOW_FLAG)
             SHADOW_FLAG.touch()
         command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
     if extra == "async":
         command.append("--async-scheduling")
+    if extra == "eager":
+        # no cuda graphs: the mlp patch's shadow checks run only in eager calls
+        command.append("--enforce-eager")
     if profile:
         profiler = {"profiler": "torch", "torch_profiler_dir": str(PROFILE_DIR / variant),
                     "torch_profiler_with_stack": False, "torch_profiler_dump_cuda_time_total": False}  # fmt: skip
@@ -320,7 +329,8 @@ def patch_gates(variant: str, log: Path) -> list[dict]:
     ]
     shadows = [SHADOW_LINE.search(line) for line in lines]
     shadows = [match for match in shadows if match]
-    for line in [line for line in lines if "vocab shadow" not in line] + [match.string for match in shadows[-4:]]:
+    mlp_lines = [line for line in lines if "mlp shadow" in line]
+    for line in [line for line in lines if " shadow " not in line] + [m.string for m in shadows[-4:]] + mlp_lines[-4:]:
         print(f"SERVER_AB_PATCH {variant} {line.strip()[:400]}", flush=True)
     gates = []
     if "fa4" in chosen:
@@ -341,6 +351,22 @@ def patch_gates(variant: str, log: Path) -> list[dict]:
              "checks_reported": checks, "ids_or_ranks_differ": differ, "bad_gaps": bad, "rows_by_worker": workers,
              "max_logprob_gap": max((float(match.group(6)) for match in shadows), default=None)},
         ]  # fmt: skip
+    if "mlp" in chosen:
+        mlp = [match for match in (MLP_SHADOW_LINE.search(line) for line in lines) if match]
+        last = {match.group(1): match for match in mlp}
+        gates += [
+            {"check": "mlp patch applied in a worker",
+             "pass": any("halo_dense_mlp_patch applied to vllm.model_executor.models.gemma4" in line for line in lines)},
+            {"check": "mlp fused path in use", "pass": any("mlp fused path in use" in line for line in lines)},
+        ]  # fmt: skip
+        if variant.partition("+")[2] == "eager":
+            checks = sum(int(match.group(2)) for match in last.values())
+            bad = max((int(match.group(3)) for match in mlp), default=0)
+            representative = any(int(match.group(6)) >= REPRESENTATIVE_ROWS for match in last.values())
+            gates.append({"check": "mlp shadow checks against stock", "pass": checks > 0 and bad == 0 and representative,
+                          "checks_reported": checks, "bad": bad,
+                          "rows_by_worker": {pid: f"{m.group(5)}-{m.group(6)}" for pid, m in last.items()},
+                          "max_rel_l2": max((float(match.group(4)) for match in mlp), default=None)})  # fmt: skip
     for gate in gates:
         print("SERVER_AB_GATE " + json.dumps({"variant": variant} | gate), flush=True)
     return gates
@@ -452,7 +478,8 @@ def main() -> None:
             run_round(variant, "warm-up", prompts, args)
             # the shadow checks stop before the timed rounds
             SHADOW_FLAG.unlink(missing_ok=True)
-            for round_index in range(args.rounds):
+            # an eager variant exists for the mlp shadow, not for its speed
+            for round_index in range(0 if variant.endswith("+eager") else args.rounds):
                 rows.append(run_round(variant, f"measured-{round_index + 1}", prompts, args) | {"position": index})
             if variant in args.profile.split(","):
                 profiled_round(variant, prompts, args)

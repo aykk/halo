@@ -94,7 +94,7 @@ def apply(module) -> None:
     stock_gumbel = module.gumbel_sample
     stock_topk = module.compute_topk_scores
     stock_call = module.Sampler.__call__
-    flag = os.environ.get("HALO_VOCAB_SHADOW")
+    flag = halo_start_patches.shadow_flag()
 
     def __call__(self, logits, input_batch):
         rows = input_batch.idx_mapping_np.shape[0]

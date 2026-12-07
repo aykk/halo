@@ -200,7 +200,7 @@ def main() -> None:
             "jobs", "run", *extra, "--name", f"{group}-vllm", "--flavor", job.server_flavor, "--timeout", timeout,
             "--network-group", group, "--network-alias", "vllm", "--env-file", str(server_file),
             "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}", "-e", f"GPUS_PER_SERVER={per_server}",
-            *[part for key in ("HALO_START_PATCHES", "HALO_VOCAB_SHADOW") if key in job.trainer_env
+            *[part for key in ("HALO_START_PATCHES", "HALO_VOCAB_SHADOW", "HALO_START_SHADOW") if key in job.trainer_env
               for part in ("-e", f"{key}={job.trainer_env[key]}")],
             SERVER_IMAGE, "--",
             "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{job.server_script} vllm serve {job.serve_args}",
