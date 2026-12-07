@@ -26,6 +26,7 @@ class Phase(StrEnum):
     BUILD = "build"
     NO_GRAD = "no_grad"
     NO_GRAD_REF = "no_grad_ref"
+    EARLY_SCORE = "early_score"
     MICRO_STEP = "micro_step"
     LOSS_FORWARD = "loss_forward"
     POST_BACKWARD_FINISH = "post_backward_finish"

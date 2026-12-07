@@ -19,6 +19,7 @@ from halo.distributed.expert_parallel.deepep.settings import (
 from halo.distributed.grad_reduce import GRAD_BUCKET_MB
 from halo.env import (
     default_packed_microbatch_tokens,
+    early_round_scoring,
     fs_probe_timeout,
     nccl_timeout,
     store_timeout,
@@ -59,6 +60,7 @@ def rank_uniform_settings() -> dict[str, object]:
         "HALO_FP32_MATMUL_PRECISION": resolved_float32_matmul_precision(),
         "HALO_PACKED_MICROBATCH_TOKENS": default_packed_microbatch_tokens(),
         "HALO_UNCHECKPOINTED_BIN_TOKENS": uncheckpointed_bin_tokens(),
+        "HALO_EARLY_ROUND_SCORING": early_round_scoring(),
         "HALO_WEIGHT_SYNC_GATHER_AHEAD": weight_sync_gather_ahead(),
         "HALO_WEIGHT_SYNC_PARITY_PROBE": resolve_parity_probe_mode(),
     }
@@ -87,6 +89,7 @@ def agree_rank_uniform_env() -> None:
         "HALO_FP32_MATMUL_PRECISION whether a rank's fp32 matmuls round through TF32, "
         "HALO_PACKED_MICROBATCH_TOKENS whether a rank packs an on-policy GRPO round into the bins its peers run, "
         "HALO_UNCHECKPOINTED_BIN_TOKENS whether a rank agrees its packed slots' sizes with its peers, "
+        "HALO_EARLY_ROUND_SCORING whether a rank polls and scores through the wait for a prefetched round, "
         "HALO_WEIGHT_SYNC_GATHER_AHEAD the order in which the RL weight sync issues its expert gathers, "
         "HALO_WEIGHT_SYNC_PARITY_PROBE whether a rank runs the first push's probe forward, and the rest are wire "
         "parameters shared by both ends of the all-to-all.",

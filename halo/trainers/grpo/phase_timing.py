@@ -41,8 +41,9 @@ class PhaseTimedMixin:
 
     def _get_per_token_logps_and_entropies(self, *args, **kwargs):
         """A no-grad scoring pass is timed as ``no_grad`` where nothing around it already times one: TRL's old and
-        reference passes run inside its round build, while the environmental trainer wraps its own."""
-        if torch.is_grad_enabled() or self._phase_timers.is_open(Phase.NO_GRAD, Phase.NO_GRAD_REF):
+        reference passes run inside its round build, while the environmental trainer wraps its own and its early
+        scoring of a round's arrivals."""
+        if torch.is_grad_enabled() or self._phase_timers.is_open(Phase.NO_GRAD, Phase.NO_GRAD_REF, Phase.EARLY_SCORE):
             return super()._get_per_token_logps_and_entropies(*args, **kwargs)
         with self._phase_timers.span(Phase.NO_GRAD):
             return super()._get_per_token_logps_and_entropies(*args, **kwargs)

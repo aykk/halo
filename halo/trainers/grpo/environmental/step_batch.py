@@ -176,6 +176,8 @@ class StepBatchMixin:
     _zero_gradient_rounds = 0
     _policy_gradient_seen = False
     _empty_rollout_steps = 0
+    # The episodes early scoring scored while the step waited for its round, until its tokenization takes them.
+    _early_episodes = None
 
     def _build_training_tensors(
         self,
@@ -278,6 +280,8 @@ class StepBatchMixin:
         per padding trajectory."""
         padding = [single_trajectory_row(self._masked_trajectory_tensors())] * num_padding
         per_trajectory = self._tokenize_step_rows(rollout_results) + padding
+        if self._early_episodes is not None:
+            self._match_early_scores(rollout_results, per_trajectory)
         host_rows = [row for turn_rows in per_trajectory for row in turn_rows]
         self._record_rows_without_candidates(host_rows)
         rows = [_row_on_device(row, device) for row in host_rows]
@@ -379,13 +383,19 @@ class StepBatchMixin:
     ) -> StepScores:
         """The policy recompute, the IS weights with forced closes zeroed, and the reference log-probs clamped against
         the policy's. Both forwards run in the deal's order, or one scoring call per bin of a packed round; scores
-        come back in batch order. A fused round runs no recompute: the loss forward weighs and clamps."""
+        come back in batch order. A fused round runs no recompute: the loss forward weighs and clamps. Under early
+        scoring the recompute bins only the rows the wait left, and the rows it scored take its log-probs."""
         fused = self._uses_loss_forward_weights(mode)
         order = (
             self._no_grad_row_order(step.attention_mask, mode)
             if plan is None
             else torch.tensor(plan.order, dtype=torch.long, device=step.attention_mask.device)
         )
+        recompute_plan, recompute_order, early = plan, order, None
+        # Armed at construction and gated on the mode and the packing alone, so every rank plans the left rows too.
+        if self._early_scoring and plan is not None and mode == "train":
+            recompute_plan, *early = self._plan_unscored_rows(step, rows.num_dummy_rows)
+            recompute_order = torch.tensor(recompute_plan.order, dtype=torch.long, device=step.attention_mask.device)
         with self._phase_timers.span(Phase.NO_GRAD):
             recompute_logps, captured_routing = self._recompute_logps_and_routing(
                 step.prompt_completion_ids,
@@ -393,9 +403,11 @@ class StepBatchMixin:
                 step.logits_to_keep,
                 rollout_routing,
                 mode,
-                order,
-                plan,
+                recompute_order,
+                recompute_plan,
             )
+        if early is not None and recompute_logps is not None:
+            recompute_logps = self._with_early_scores(recompute_logps, *early)
         ratio, logps_diff, corrected_mask, traj_row_ids = self._apply_is_correction(
             recompute_logps, step, rows, engine_logps, fused=fused
         )

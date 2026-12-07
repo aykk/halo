@@ -20,6 +20,7 @@ from halo.trainers.construction.training_args_overrides import keep_all_dataset_
 from halo.trainers.distributed_trainer import DistributedTrainerMixin
 from halo.trainers.full_logits_memory import LogitsWidth
 from halo.trainers.grpo.environmental.async_rollouts import AsyncRolloutMixin
+from halo.trainers.grpo.environmental.early_scoring import EarlyScoringMixin
 from halo.trainers.grpo.environmental.environmental_rules import (
     reject_answerless_datasets,
     reject_inert_reasoning_terms,
@@ -89,6 +90,7 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
     ReasoningBudgetMixin,
     RoutingReplayMixin,
     AsyncRolloutMixin,
+    EarlyScoringMixin,
     RolloutMetricsMixin,
     TrajectoryTokenizeMixin,
     GenerationRoundMixin,
@@ -173,6 +175,8 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
         self._configure_packed_microbatches()
         self._configure_score_centering()
         self._configure_loss_forward_weights()
+        # Last: it reads the packing, routing replay and loss-forward weights the calls above settled.
+        self._configure_early_scoring()
 
     @classmethod
     def declared_row_length(cls, training_config, *sources) -> int | None:
@@ -270,7 +274,10 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
         with profiling_context(self, "rollout_acquire"), self._phase_timers.span(Phase.ROLLOUT, "host"):
             rollout_results = None
             if prefetches:
-                rollout_results = self._acquire_prefetched_round()
+                # Armed at construction alike on every rank, and every rank of a prefetching train step comes here.
+                rollout_results = (
+                    self._acquire_while_scoring() if self._early_scoring else self._acquire_prefetched_round()
+                )
 
             # A wedged prefetch is fenced before the synchronous fallback: peers that hit are already
             # waiting here, and a full fallback round can outlast DIST_NCCL_TIMEOUT_MINUTES.

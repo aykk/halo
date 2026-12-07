@@ -108,6 +108,16 @@ def test_ranks_holding_different_packed_budgets_are_refused(monkeypatch):
     assert divergent_settings(per_rank) == {"HALO_PACKED_MICROBATCH_TOKENS": ["0", "4096"]}
 
 
+def test_ranks_disagreeing_on_early_round_scoring_are_refused(monkeypatch):
+    """A rank that scores a round's arrivals polls and forwards through the wait while a peer that does not waits in
+    its next collective."""
+    per_rank = []
+    for flag in ("0", "1"):
+        monkeypatch.setenv("HALO_EARLY_ROUND_SCORING", flag)
+        per_rank.append(rank_uniform_env.rank_uniform_settings())
+    assert divergent_settings(per_rank) == {"HALO_EARLY_ROUND_SCORING": ["False", "True"]}
+
+
 def _count_joins(monkeypatch) -> list:
     calls: list = []
     monkeypatch.setattr(rank_uniform_env, "_env_uniformity_verified", False)

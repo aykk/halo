@@ -686,7 +686,10 @@ class RolloutManager:
         self,
         prompts: list[str],
         contexts: list[dict[str, Any]] | None = None,
+        on_result: Callable[[int, RolloutResult], None] | None = None,
     ) -> list[RolloutResult]:
+        """``on_result(index, result)`` runs on this loop as each episode finishes, before the round returns; a failed
+        episode reports nothing."""
         if not self._started:
             await self.start()
         if contexts is None:
@@ -704,6 +707,9 @@ class RolloutManager:
                 except Exception as e:
                     self._log_failure(idx, e)
                     errors[idx] = e
+                    return
+            if on_result is not None:
+                on_result(idx, results[idx])
 
         # Paired before the first task starts, so a length mismatch submits no episode.
         episodes = list(zip(prompts, contexts, strict=True))

@@ -101,6 +101,12 @@ class AsyncRolloutMixin:
     _adapter_sync: AdapterSync | None = None
     # ``False`` for an adapter-synced policy over a base no push carries, which forms no weight-sync group.
     _pushes_base = True
+    # Whether HALO_EARLY_ROUND_SCORING took on this run (``EarlyScoringMixin``), and then the ``ArrivalBoard`` the worker
+    # posts each finished episode to and the deadline (``time.monotonic``) of the wait it runs ahead of an acquire, which
+    # that acquire's own wait does not outlast.
+    _early_scoring = False
+    _arrival_board = None
+    _prefetch_wait_deadline: float | None = None
 
     def _init_async_state(self):
         self._rollout_manager = None
@@ -439,8 +445,14 @@ class AsyncRolloutMixin:
         Every round yields exactly one output, its rollouts or a ``(prompt_count, None)`` failure marker."""
         results = None
         start_time = time.time()
+        board = self._arrival_board
         try:
-            results = await self._rollout_manager.collect_rollouts(prompts, contexts)
+            if board is None:
+                results = await self._rollout_manager.collect_rollouts(prompts, contexts)
+            else:
+                results = await self._rollout_manager.collect_rollouts(
+                    prompts, contexts, on_result=partial(board.post, prompts)
+                )
         except asyncio.CancelledError:
             if stop.is_set():
                 raise
@@ -502,9 +514,12 @@ class AsyncRolloutMixin:
     def _wait_for_inflight_prefetch(self) -> list[RolloutResult] | None:
         """Wait rather than re-collect, so each dataset batch trains once; ``None`` on failure or a wedge past the
         episode deadline. A wedge is recorded on the ``_batch_errors`` fence, since prefetch state is per rank."""
-        timeout = self.async_config.episode_timeout + _PREFETCH_SUBMIT_TIMEOUT_S
+        timeout = self._prefetch_wait_timeout()
+        deadline, self._prefetch_wait_deadline = self._prefetch_wait_deadline, None
         try:
-            _count, results = self._prefetch_queue.get(timeout=timeout)
+            _count, results = self._prefetch_queue.get(
+                timeout=timeout if deadline is None else max(0.0, deadline - time.monotonic())
+            )
         except queue.Empty:
             self._batch_errors.record(
                 f"Prefetch worker produced no rollouts within {timeout:.0f}s with "
@@ -516,6 +531,10 @@ class AsyncRolloutMixin:
         if results is not None:
             logger.info(f"Prefetch miss: waited for {len(results)} in-flight rollouts")
         return results
+
+    def _prefetch_wait_timeout(self) -> float:
+        """The longest a step waits for a prefetched round before recording the pipeline as wedged."""
+        return self.async_config.episode_timeout + _PREFETCH_SUBMIT_TIMEOUT_S
 
     @property
     def _prefetch_inflight(self) -> int:
@@ -708,6 +727,8 @@ class AsyncRolloutMixin:
         # later step consumes (a second train() would pop them against its own pending rounds).
         self._prefetch_pending.clear()
         self._reset_prefetch_queues()
+        if self._arrival_board is not None:
+            self._arrival_board.clear()
 
         total = self._prefetch_hits + self._prefetch_misses
         if total > 0:

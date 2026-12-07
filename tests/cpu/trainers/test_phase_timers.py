@@ -239,9 +239,10 @@ def test_a_no_grad_scoring_pass_is_timed_as_no_grad_and_a_grad_pass_is_not(clock
     assert set(report) == {Phase.NO_GRAD, UNACCOUNTED}, "the grad-enabled loss forward opens no scoring span"
 
 
-@pytest.mark.parametrize("outer", [Phase.NO_GRAD, Phase.NO_GRAD_REF])
+@pytest.mark.parametrize("outer", [Phase.NO_GRAD, Phase.NO_GRAD_REF, Phase.EARLY_SCORE])
 def test_a_scoring_pass_inside_a_caller_timed_no_grad_phase_adds_no_span(clock, outer):
-    """The environmental trainer wraps its recompute and reference passes in their own spans, which keep their names."""
+    """The environmental trainer wraps its recompute and reference passes and its early scoring of a round's arrivals
+    in their own spans, which keep their names."""
     trainer = _timed(True)
 
     def body():
@@ -250,7 +251,7 @@ def test_a_scoring_pass_inside_a_caller_timed_no_grad_phase_adds_no_span(clock, 
             trainer._get_per_token_logps_and_entropies(None, None, None, 1)
 
     report = _timed_run(trainer, clock, body)
-    assert report[outer] == 2.0 and {Phase.NO_GRAD, Phase.NO_GRAD_REF} & set(report) == {outer}
+    assert report[outer] == 2.0 and {Phase.NO_GRAD, Phase.NO_GRAD_REF, Phase.EARLY_SCORE} & set(report) == {outer}
 
 
 @pytest.mark.parametrize("trainer", [DistributedOnlineGRPOTrainer, DistributedAsyncEnvironmentalGRPOTrainer])

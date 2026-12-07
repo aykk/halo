@@ -27,6 +27,8 @@ Environments add task-specific `outcome/*` and `reward/*` keys through their `ro
 | `prefetch_hits` / `prefetch_misses` | Training rounds, summed over the world's ranks, whose prefetched round was delivered when the round started, against rounds that waited for it, found it failed, or ran cold (a run's first `prefetch_depth` rounds) |
 | `prefetch_input_skips` | Logged once non-zero: prefetch submissions (each a round's prompts) skipped because a wedged worker's input queue stayed full; those prompts never train |
 | `requests_expired_in_sync` | Per-round world count of request deadlines that expired across a weight sync (pause credited), each discarding a started turn. Nonzero: raise `request_timeout` |
+| `early_scored_row_frac` / `early_scored_token_frac` | Under `HALO_EARLY_ROUND_SCORING`: the round's real rows, and their attended tokens, scored while the step waited for the round, over the world; the step's no-grad recompute scored the rest ([Scoring a round as it arrives](performance.md#scoring-a-round-as-it-arrives)) |
+| `early_scoring_rounds` | Under `HALO_EARLY_ROUND_SCORING`: the scoring calls every rank ran during the step's wait, one bin or an inert row each |
 
 ### `episode/*`
 
@@ -89,6 +91,7 @@ TRL's unnamespaced `step_time` times only its own `training_step` body, so it le
 | `sync` | the engine weight push |
 | `build` | the rest of building a round's training tensors, the no-grad forwards aside |
 | `no_grad`, `no_grad_ref` | the policy's and the KL reference's no-grad forwards on the environmental trainer, which times each of its two passes. Online GRPO reports every no-grad scoring pass, TRL's old-policy and reference forwards, as `no_grad` |
+| `early_score` | under `HALO_EARLY_ROUND_SCORING`, the scoring calls of a prefetched round's arrivals during the wait, nested in `rollout`, whose own time they leave |
 | `loss_forward` | `_compute_loss`, summed over micro-steps |
 | `post_backward_finish` | completing FSDP2's post-backward after each micro-step |
 | `micro_step` | the rest of each `training_step`: mostly the backward |
