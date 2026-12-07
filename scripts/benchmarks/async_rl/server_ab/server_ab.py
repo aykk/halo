@@ -9,27 +9,39 @@ a fresh server per variant, in the order given (default stock, tiles, fa4, both,
           hopper decode attention can split the kv; written into the image's file before the server starts and
           restored after
   both    tiles and fa4
-each variant runs a warm-up round and --rounds measured rounds of rollout-like two-turn episodes that carry the
-trainer's request fields (engine_wire.py: logprobs, top_logprobs 0, return_token_ids, top_k -1, min_p 0,
-repetition_penalty 1, a thinking-token budget and a reasoning effort), and prints SERVER_AB rows, then a
+  p-fa4, p-vocab, p-all
+          the start-time patch bundle (docker/vllm/start_patches/, shipped as start_patches/) loaded as a
+          reasoning-parser plugin with HALO_START_PATCHES fa4, vocab or both: the fa4 fix written by the plugin itself,
+          and the sampler's three passes in two launches (halo_vocab_patch.py)
+each variant first answers --parity seeded requests one at a time, a batch of one, so the forward is the same on every
+server: SERVER_AB_PARITY compares its tokens and log-probs with the first stock server's, which a variant that leaves
+the forward alone (stock, p-vocab) must match token for token. SERVER_AB_PATCH repeats the server log's
+HALO_START_PATCH lines. then each variant runs a warm-up round and --rounds measured rounds of rollout-like two-turn
+episodes that carry the trainer's request fields (engine_wire.py: logprobs, top_logprobs 0, return_token_ids, top_k -1,
+min_p 0, repetition_penalty 1, a thinking-token budget and a reasoning effort), and prints SERVER_AB rows, then a
 SERVER_AB_SUMMARY of each variant's mean tokens/s over the mean of the stock variants.
 
 usage: python3 server_ab.py [--variants stock,tiles,fa4,both,stock] [--rounds 2] [--prompts 4] [--generations 8]
-                            [--max-tokens 1024] [--thinking-budget 512]
+                            [--max-tokens 1024] [--thinking-budget 512] [--parity 4]
 """
 
 import argparse
-import importlib.util
 import json
 import os
 import signal
 import subprocess
+import sys
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+PATCHES = HERE / "start_patches"
+sys.path.insert(0, str(PATCHES))
+from halo_start_patches import fa4_file, fa4_fixed, fa4_status  # noqa: E402
+
+PLUGIN_VARIANTS = {"p-fa4": "fa4", "p-vocab": "vocab", "p-all": "fa4,vocab"}
 MODEL = "google/gemma-4-26B-A4B-it"
 REVISION = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
 DATASET, CONFIG = "4yk/code-contests-codeforces-verifiable-rl", "r1500-2600"
@@ -38,7 +50,6 @@ PORT = 8000
 EXPERTS, RANK_N = 128, 352
 TILES_DIR = Path("/tmp/moe_tiles")
 EFFORTS = ("low", "medium", "high")
-FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
 SERVE = [
     "vllm", "serve", MODEL, "--revision", REVISION, "--dtype", "auto", "--port", str(PORT),
     "--tensor-parallel-size", "2", "--weight-transfer-config", '{"backend":"nccl"}', "--return-tokens-as-token-ids",
@@ -104,38 +115,16 @@ def write_tiles() -> Path:
     return path
 
 
-def fa4_file() -> Path:
-    return Path(importlib.util.find_spec("vllm").origin).parent / "vllm_flash_attn" / "cute" / "flash_fwd_sm90.py"
-
-
-def fa4_status(text: str) -> str:
-    """unfixed when kernel()'s BlockInfo call lacks num_splits and kernel() has num_splits to pass; fixed when the
-    call has it; unknown when the file does not look like the one flash-attention#198 changed."""
-    start = text.find("def kernel(")
-    call = text.find("BlockInfo(", start)
-    anchor = text.find(FA4_ANCHOR, call)
-    if min(start, call, anchor) < 0:
-        return "unknown"
-    line_end = text.find("\n", anchor)
-    if "num_splits=" in text[line_end : text.find("\n", line_end + 1)]:
-        return "fixed"
-    return "unfixed" if "num_splits" in text[start:call] else "unknown"
-
-
-def fa4_fixed(text: str) -> str:
-    anchor = text.find(FA4_ANCHOR, text.find("BlockInfo(", text.find("def kernel(")))
-    line_start = text.rfind("\n", 0, anchor) + 1
-    indent = text[line_start:anchor]
-    end = anchor + len(FA4_ANCHOR)
-    return text[:end] + "\n" + indent + "num_splits=num_splits," + text[end:]
-
-
 def serve(variant: str, tiles: Path | None, log: Path) -> subprocess.Popen:
     env = os.environ | SERVER_ENV
+    command = list(SERVE)
     if variant in ("tiles", "both"):
         env["VLLM_TUNED_CONFIG_FOLDER"] = str(tiles.parent)
+    if variant in PLUGIN_VARIANTS:
+        env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[variant]
+        command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
     with log.open("w", encoding="utf-8") as out:
-        process = subprocess.Popen(SERVE, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        process = subprocess.Popen(command, env=env, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
     start = time.time()
     while time.time() - start < 1500:
         if process.poll() is not None:
@@ -196,6 +185,39 @@ def moe_config_lines(log: Path) -> list[str]:
     )
 
 
+def parity_replies(prompts: list[list[dict]], args: argparse.Namespace) -> list[dict]:
+    """each prompt alone, seeded, with the trainer's fields: the sampled token ids and their log-probs."""
+    replies = []
+    for index in range(args.parity):
+        fields = {
+            "model": MODEL, "max_tokens": args.parity_tokens, "temperature": 1.0, "top_p": 1.0, "top_k": -1,
+            "min_p": 0.0, "repetition_penalty": 1.0, "logprobs": True, "top_logprobs": 0, "return_token_ids": True,
+            "thinking_token_budget": args.thinking_budget, "reasoning_effort": "low", "seed": 1234 + index,
+            "messages": prompts[index % len(prompts)],
+        }  # fmt: skip
+        choice = post("/v1/chat/completions", fields)["choices"][0]
+        content = (choice.get("logprobs") or {}).get("content") or []
+        replies.append({"ids": choice.get("token_ids") or [item["token"] for item in content],
+                        "logprobs": [item["logprob"] for item in content]})  # fmt: skip
+    return replies
+
+
+def compare_parity(variant: str, replies: list[dict], reference: list[dict]) -> dict:
+    same, tokens, gap = 0, 0, 0.0
+    for mine, theirs in zip(replies, reference, strict=True):
+        prefix = 0
+        while prefix < min(len(mine["ids"]), len(theirs["ids"])) and mine["ids"][prefix] == theirs["ids"][prefix]:
+            prefix += 1
+        same += mine["ids"] == theirs["ids"]
+        tokens += prefix
+        pairs = list(zip(mine["logprobs"][:prefix], theirs["logprobs"][:prefix], strict=True))
+        gap = max([gap, *(abs(a - b) for a, b in pairs)])
+    row = {"variant": variant, "identical_replies": f"{same}/{len(replies)}", "matching_prefix_tokens": tokens,
+           "reference_tokens": sum(len(reply["ids"]) for reply in reference), "max_logprob_gap": gap}  # fmt: skip
+    print("SERVER_AB_PARITY " + json.dumps(row), flush=True)
+    return row
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--variants", default="stock,tiles,fa4,both,stock")
@@ -204,6 +226,8 @@ def main() -> None:
     parser.add_argument("--generations", type=int, default=8)
     parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument("--thinking-budget", type=int, default=512)
+    parser.add_argument("--parity", type=int, default=4)
+    parser.add_argument("--parity-tokens", type=int, default=256)
     args = parser.parse_args()
     variants = [v for v in args.variants.split(",") if v]
     source = fa4_file()
@@ -221,7 +245,7 @@ def main() -> None:
     tiles = write_tiles()
     print(f"SERVER_AB_TILES {tiles}", flush=True)
     prompts = codeforces_prompts(args.prompts)
-    rows = []
+    rows, reference = [], None
     for index, variant in enumerate(variants):
         if status == "unfixed":
             patched = variant in ("fa4", "both")
@@ -237,6 +261,15 @@ def main() -> None:
             for line in moe_config_lines(log):
                 print(f"SERVER_AB_MOE {variant} {line}", flush=True)
             post("/v1/chat/completions", {"model": MODEL, "max_tokens": 16, "messages": prompts[0]})
+            if args.parity:
+                replies = parity_replies(prompts, args)
+                if reference is None and variant == "stock":
+                    reference = replies
+                elif reference is not None:
+                    rows.append(compare_parity(variant, replies, reference))
+            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "HALO_START_PATCH" in line:
+                    print(f"SERVER_AB_PATCH {variant} {line.strip()[:400]}", flush=True)
             run_round(variant, "warm-up", prompts, args)
             for round_index in range(args.rounds):
                 rows.append(run_round(variant, f"measured-{round_index + 1}", prompts, args) | {"position": index})
@@ -248,6 +281,8 @@ def main() -> None:
     if status == "unfixed":
         source.write_text(original, encoding="utf-8")
     measured = [row for row in rows if "tokens_per_s" in row]
+    parity = {row["variant"]: row for row in rows if "identical_replies" in row}
+    print("SERVER_AB_PARITY_SUMMARY " + json.dumps(parity), flush=True)
     by_variant: dict[str, list[float]] = {}
     for row in measured:
         by_variant.setdefault(row["variant"], []).append(row["tokens_per_s"])

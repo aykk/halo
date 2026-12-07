@@ -186,6 +186,12 @@ ignore = [
 "docker/nccl_pin.py" = ["T20"]
 # Build-time patch and check scripts for the SGLang image: the build log is where they report.
 "docker/sglang/patches/*.py" = ["T20"]
+# Kernel swarm candidates are measured by sha256 and kept byte for byte; a Triton if-block over a runtime value is the
+# author's branch, not a ternary to fold.
+"scripts/benchmarks/async_rl/kernels/candidates/*.py" = ["SIM108"]
+# Start-time vLLM patches report on stderr with HALO_START_PATCH lines, beside vLLM's logging and before it exists (in
+# sitecustomize); their kernel files are copies of measured candidates.
+"docker/vllm/start_patches/*.py" = ["T20", "SIM108"]
 
 [tool.ruff.lint.isort]
 # Pin import grouping (I001) so it is deterministic regardless of stray directories at the repo root:

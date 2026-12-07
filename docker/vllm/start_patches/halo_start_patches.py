@@ -1,0 +1,148 @@
+"""start-time patches for the gemma 4 rollout server on the stock halo vllm 0.32.0 image (halo_start_plugin.py loads
+them). HALO_START_PATCHES picks them, comma-separated, every one by default:
+
+  fa4    flash-attention#198 (vllm #59362, upstream from vllm 0.33.0): flash_fwd_sm90.py's kernel() passes num_splits to
+         BlockInfo, so hopper decode attention splits the kv. written into the image's file in the api server, before any
+         engine process imports it; a file that does not look like the one #198 changed is left alone
+  vocab  the sampler's gumbel sample, the sampled token's log-prob and its rank in two launches instead of three
+         (halo_vocab_patch.py), applied in every engine process when vllm imports its sampler
+
+install() puts the import hook in this process, which forked processes inherit; export_env() puts this folder first on
+PYTHONPATH, where sitecustomize.py installs the hook again in spawned processes before it runs the image's own. each
+step prints one HALO_START_PATCH line to stderr.
+"""
+
+import importlib
+import importlib.abc
+import importlib.util
+import os
+import sys
+import traceback
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ALL = ("fa4", "vocab")
+FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
+# vllm module -> the patch module that changes it, per patch
+HOOKS = {"vocab": {"vllm.v1.worker.gpu.sample.sampler": "halo_vocab_patch"}}
+
+
+def say(message: str) -> None:
+    print(f"HALO_START_PATCH pid {os.getpid()} {message}", file=sys.stderr, flush=True)
+
+
+def chosen() -> list[str]:
+    raw = os.environ.get("HALO_START_PATCHES", ",".join(ALL))
+    names = [name.strip() for name in raw.split(",") if name.strip()]
+    unknown = sorted(set(names) - set(ALL))
+    if unknown:
+        say(f"unknown patches ignored: {unknown}")
+    return [name for name in ALL if name in names]
+
+
+def fa4_file() -> Path | None:
+    """the image's flash_fwd_sm90.py, found without importing vllm."""
+    spec = importlib.util.find_spec("vllm")
+    if spec is None or spec.origin is None:
+        return None
+    return Path(spec.origin).parent / "vllm_flash_attn" / "cute" / "flash_fwd_sm90.py"
+
+
+def fa4_status(text: str) -> str:
+    """unfixed when kernel()'s BlockInfo call lacks num_splits and kernel() has num_splits to pass; fixed when the
+    call has it; unknown when the file does not look like the one flash-attention#198 changed."""
+    start = text.find("def kernel(")
+    call = text.find("BlockInfo(", start)
+    anchor = text.find(FA4_ANCHOR, call)
+    if min(start, call, anchor) < 0:
+        return "unknown"
+    line_end = text.find("\n", anchor)
+    if "num_splits=" in text[line_end : text.find("\n", line_end + 1)]:
+        return "fixed"
+    return "unfixed" if "num_splits" in text[start:call] else "unknown"
+
+
+def fa4_fixed(text: str) -> str:
+    anchor = text.find(FA4_ANCHOR, text.find("BlockInfo(", text.find("def kernel(")))
+    line_start = text.rfind("\n", 0, anchor) + 1
+    indent = text[line_start:anchor]
+    end = anchor + len(FA4_ANCHOR)
+    return text[:end] + "\n" + indent + "num_splits=num_splits," + text[end:]
+
+
+def apply_fa4() -> None:
+    source = fa4_file()
+    if source is None or not source.is_file():
+        say(f"fa4 not applied: no flash_fwd_sm90.py ({source})")
+        return
+    try:
+        text = source.read_text(encoding="utf-8")
+        status = fa4_status(text)
+        if status == "unfixed":
+            # a whole new file swapped in, so a process reading it never sees half of one
+            scratch = source.with_name(f".{source.name}.{os.getpid()}.tmp")
+            scratch.write_text(fa4_fixed(text), encoding="utf-8")
+            os.replace(scratch, source)
+            say(f"fa4 applied to {source}")
+        else:
+            say(f"fa4 not applied: the file is {status} ({source})")
+    except OSError as error:
+        say(f"fa4 not applied: {error}")
+
+
+def run_patch(patch: str, module) -> None:
+    try:
+        importlib.import_module(patch).apply(module)
+        say(f"{patch} applied to {module.__name__}")
+    except Exception:  # noqa: BLE001 - a broken patch must leave vllm running stock
+        say(f"{patch} failed, {module.__name__} stays stock:\n{traceback.format_exc()}")
+
+
+class PatchOnImport(importlib.abc.MetaPathFinder):
+    """run each patch module's apply(module) right after vllm executes the module it targets."""
+
+    def __init__(self, patches: dict[str, str]):
+        self.pending = dict(patches)
+        self.resolving: set[str] = set()
+
+    def find_spec(self, fullname, path=None, target=None):
+        patch = self.pending.get(fullname)
+        if patch is None or fullname in self.resolving:
+            return None
+        self.resolving.add(fullname)
+        try:
+            spec = importlib.util.find_spec(fullname)
+        finally:
+            self.resolving.discard(fullname)
+        if spec is None or spec.loader is None:
+            return None
+        original = spec.loader.exec_module
+
+        def exec_module(module):
+            original(module)
+            if self.pending.pop(fullname, None) is not None:
+                run_patch(patch, module)
+
+        spec.loader.exec_module = exec_module  # type: ignore[method-assign]
+        return spec
+
+
+def install() -> None:
+    """the import hooks of the chosen patches, once per process."""
+    if getattr(sys, "_halo_start_patches", False):
+        return
+    sys._halo_start_patches = True  # type: ignore[attr-defined]
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    hooks = {target: patch for name in chosen() for target, patch in HOOKS.get(name, {}).items()}
+    for target in [target for target in hooks if target in sys.modules]:
+        run_patch(hooks.pop(target), sys.modules[target])
+    if hooks:
+        sys.meta_path.insert(0, PatchOnImport(hooks))
+
+
+def export_env() -> None:
+    """the engine processes this one starts: this folder first on PYTHONPATH, the chosen patches named."""
+    entries = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry and entry != str(HERE)]
+    os.environ["PYTHONPATH"] = os.pathsep.join([str(HERE), *entries])
+    os.environ["HALO_START_PATCHES"] = ",".join(chosen())

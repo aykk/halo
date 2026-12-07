@@ -2,11 +2,13 @@
 tuned tile table and the chat template shipped as one base64 payload. it spends money, so it refuses to start without
 --confirm-spend.
 
-usage: python launch.py <name> [--variants stock,tiles,fa4,both,stock] [--rounds 2] [--timeout 60m] [--dry-run]
-    --confirm-spend
+usage: python launch.py <name> [--variants stock,tiles,fa4,both,stock] [--rounds 2] [--parity 4] [--timeout 60m]
+    [--dry-run] --confirm-spend
 
-the log carries SERVER_AB_FA4 (whether the image needs the fix), SERVER_AB_MOE (the tile config each server loaded),
-SERVER_AB_READY and SERVER_AB rows per round, SERVER_AB_SUMMARY, and SERVER_AB_EXIT. read it with `hf jobs logs <id>`.
+variants: stock, tiles, fa4, both, and the start-time patch bundle (docker/vllm/start_patches/, shipped whole) as
+p-fa4, p-vocab, p-all. the log carries SERVER_AB_FA4 (whether the image needs the fix), SERVER_AB_MOE (the tile config
+each server loaded), SERVER_AB_READY, SERVER_AB_PARITY and SERVER_AB_PATCH per server, SERVER_AB rows per round,
+SERVER_AB_SUMMARY, and SERVER_AB_EXIT. read it with `hf jobs logs <id>`.
 """
 
 import base64
@@ -25,11 +27,17 @@ REPO = HERE.parents[3]
 HF = [shutil.which("hf")] if shutil.which("hf") else [sys.executable, "-m", "huggingface_hub.cli.hf"]
 SERVER_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 UNPACK = "mkdir -p /tmp/payload && echo $PAYLOAD_B64 | base64 -d | tar -xz -C /tmp/payload"
+BUNDLE = REPO / "docker" / "vllm" / "start_patches"
+KERNELS = HERE.parent / "kernels"
 FILES = {
     "server_ab.py": HERE / "server_ab.py",
-    "stock_tuned.json": HERE.parent / "kernels" / "stock_tuned.json",
+    "stock_tuned.json": KERNELS / "stock_tuned.json",
     "gemma4-reasoning-effort.jinja": REPO / "jinja-templates" / "gemma4" / "gemma4-reasoning-effort.jinja",
-}
+} | {f"start_patches/{path.name}": path for path in sorted(BUNDLE.glob("*.py"))}
+# the bundle's kernels are copies of what the kernel rounds measured
+COPIES = {BUNDLE / "s4_hostlean.py": KERNELS / "candidates" / "s4_hostlean.py",
+          BUNDLE / "triton_noise.py": KERNELS / "triton_noise.py"}  # fmt: skip
+VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all)"
 
 
 def option(flag: str, default: str) -> str:
@@ -52,10 +60,14 @@ def main() -> None:
         raise SystemExit("refused: a run costs money; pass --confirm-spend (or --dry-run)")
     name = sys.argv[1]
     variants, rounds = option("--variants", "stock,tiles,fa4,both,stock"), option("--rounds", "2")
-    if not re.fullmatch(r"[a-z0-9-]+", name) or not re.fullmatch(r"(stock|tiles|fa4|both)(,(stock|tiles|fa4|both))*",
-                                                                  variants) or not rounds.isdigit():  # fmt: skip
-        raise SystemExit("refused: check the name, --variants and --rounds")
-    run = ["python3", "server_ab.py", "--variants", variants, "--rounds", rounds]
+    parity = option("--parity", "4")
+    if (not re.fullmatch(r"[a-z0-9-]+", name) or not re.fullmatch(f"{VARIANT}(,{VARIANT})*", variants)
+            or not rounds.isdigit() or not parity.isdigit()):  # fmt: skip
+        raise SystemExit("refused: check the name, --variants, --rounds and --parity")
+    stale = [str(copy) for copy, source in COPIES.items() if copy.read_bytes() != source.read_bytes()]
+    if stale:
+        raise SystemExit(f"refused: the bundle's kernel copies differ from the measured files: {stale}")
+    run = ["python3", "server_ab.py", "--variants", variants, "--rounds", rounds, "--parity", parity]
     command = f'{UNPACK} || exit 4; cd /tmp/payload || exit 4; {shlex.join(run)}; status=$?; echo "SERVER_AB_EXIT $status"; exit $status'
     with tempfile.TemporaryDirectory() as scratch:
         env_file = Path(scratch) / "ab.env"
