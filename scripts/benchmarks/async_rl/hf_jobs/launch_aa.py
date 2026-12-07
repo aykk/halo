@@ -2,8 +2,8 @@
 
 usage: python launch_aa.py <name> [--model qwen|gemma] [--config <file under configs/>] [--order "base head ..."]
     [--head-diff] [--env KEY=VALUE]... [--trainer-flavor h200x4] [--server-flavor h200x4] [--servers 2]
-    [--server-flags "..."] [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]] [--from-step 3]
-    [--dry-run]
+    [--server-flags "..."] [--server-patches fa4,vocab] [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]]
+    [--from-step 3] [--dry-run]
 
 --one-node runs servers and trainer in one job of that flavor, the server image's files unpacked beside the trainer's:
 the trainer takes --ranks gpus (default half) and the servers share the rest.
@@ -11,6 +11,8 @@ the trainer takes --ranks gpus (default half) and the servers share the rest.
 --server-check starts the server job alone: it times the servers to healthy, sends each one chat request and stops.
 --head-diff makes head the base plus this checkout's diff under halo/; without it head is the base (an a/a run).
 --env sets a variable for the whole trainer job, so both sides inherit it.
+--server-patches ships docker/vllm/start_patches/ and loads it in every server, on both sides, as a reasoning-parser
+plugin with HALO_START_PATCHES set to the value.
 """
 
 import base64
@@ -37,6 +39,8 @@ FLAVOR_GPUS = {"h200": 1, "h200x2": 2, "h200x4": 4, "h200x8": 8}
 # a flavor grants 23 vcpus a gpu; the trainer leaves a few to the job's own processes
 VCPUS_PER_GPU, SPARE_VCPUS = 23, 6
 TRAINER_PATHS = ("halo", "scripts/training")
+BUNDLE = REPO / "docker" / "vllm" / "start_patches"
+PLUGIN = "/tmp/payload/start_patches/halo_start_plugin.py"
 MODELS = {
     "qwen": {
         "id": "Qwen/Qwen3-4B-Instruct-2507",
@@ -73,14 +77,17 @@ def options(flag: str) -> list[str]:
     return [sys.argv[at + 1] for at, arg in enumerate(sys.argv) if arg == flag]
 
 
-def payload_b64(config: str, templates: list[str]) -> str:
-    """the config, job scripts and the server's chat templates as one string, so no bucket or secret ships them."""
+def payload_b64(config: str, templates: list[str], patches: bool = False) -> str:
+    """the config, job scripts, the server's chat templates and (with patches) the start-time patch bundle as one
+    string, so no bucket or secret ships them."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         archive.add(ROOT / "configs" / config, arcname="bench.yaml")
         archive.add(ROOT / "job", arcname="job")
         for template in templates:
             archive.add(REPO / template, arcname=f"jinja/{Path(template).name}")
+        for path in sorted(BUNDLE.glob("*.py")) if patches else []:
+            archive.add(path, arcname=f"start_patches/{path.name}")
     return base64.b64encode(buffer.getvalue()).decode()
 
 
@@ -136,6 +143,11 @@ def describe() -> Job:
         '--weight-transfer-config \'{"backend":"nccl"}\' --return-tokens-as-token-ids '
         f"--logprobs-mode processed_logprobs --enable-prefix-caching {model['serve']} {option('--server-flags', '')}"
     )
+    patches = option("--server-patches", "")
+    if patches and not re.fullmatch(r"(fa4|vocab)(,(fa4|vocab))*", patches):
+        raise SystemExit("refused: --server-patches takes fa4, vocab or both, comma-separated")
+    if patches:
+        serve_args += f" --reasoning-parser-plugin {PLUGIN}"
     trainer_env = {
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         # the recipe's watchdog: a round's longest episode holds the next collective
@@ -147,6 +159,7 @@ def describe() -> Job:
         "CORES": str(VCPUS_PER_GPU * ranks - SPARE_VCPUS),
         "FROM_STEP": option("--from-step", "3"),
         **dict(pair.split("=", 1) for pair in options("--env")),
+        **({"HALO_START_PATCHES": patches} if patches else {}),
     }
     if one_node:
         trainer_env |= {"SERVER_IMAGE": SERVER_IMAGE, "GPUS_PER_SERVER": str(server_gpus // servers)}
@@ -159,7 +172,7 @@ def describe() -> Job:
         one_node=one_node,
         ranks=ranks,
         server_gpus=server_gpus,
-        payload=payload_b64(option("--config", model["config"]), model["templates"]),
+        payload=payload_b64(option("--config", model["config"]), model["templates"], bool(patches)),
         overlay=overlay,
         server_script="server_check.py" if "--server-check" in sys.argv else "server_loop.py",
         serve_args=serve_args,
@@ -182,6 +195,8 @@ def main() -> None:
             "jobs", "run", *extra, "--name", f"{group}-vllm", "--flavor", job.server_flavor, "--timeout", timeout,
             "--network-group", group, "--network-alias", "vllm", "--env-file", str(server_file),
             "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}", "-e", f"GPUS_PER_SERVER={per_server}",
+            *(["-e", f"HALO_START_PATCHES={job.trainer_env['HALO_START_PATCHES']}"]
+              if "HALO_START_PATCHES" in job.trainer_env else []),
             SERVER_IMAGE, "--",
             "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{job.server_script} vllm serve {job.serve_args}",
         ]  # fmt: skip
