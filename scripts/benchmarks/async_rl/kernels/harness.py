@@ -70,6 +70,8 @@ SM90_SHARED_BYTES = 232448
 TORCH_TO_TRITON = {"torch.float32": "fp32", "torch.bfloat16": "bf16", "torch.float16": "fp16", "torch.float64": "fp64",
                    "torch.int64": "i64", "torch.int32": "i32", "torch.int16": "i16", "torch.int8": "i8",
                    "torch.uint8": "u8", "torch.bool": "i1"}  # fmt: skip
+# reasons that mean the candidate crashed rather than failed a judgement
+CRASH_PREFIXES = ("raised:", "timed out", "exit ", "unparsable", "import failed", "sm_90 compile check did not")
 LAUNCHES: list[dict] = []
 RECORDING: dict = {}
 
@@ -898,13 +900,15 @@ def gpu_bench(stems: list[str], args: argparse.Namespace) -> list[dict]:
             row["speedup"] = mean / row["us_primary"]
     controls = [c for c in args.controls.split(",") if c]
     expected = {c: peek_constant(CANDIDATES / f"{c}.py", "EXPECTED_FAILURE") for c in controls}
-    return invert_controls(rows, expected)
+    raises = {c for c in controls if peek_constant(CANDIDATES / f"{c}.py", "EXPECTS_RAISE")}
+    return invert_controls(rows, expected, raises)
 
 
-def invert_controls(rows: list[dict], expected: dict[str, str | None]) -> list[dict]:
+def invert_controls(rows: list[dict], expected: dict[str, str | None], raises: set[str] = frozenset()) -> list[dict]:
     """a control is built to fail for one reason (its EXPECTED_FAILURE, a substring of the row's set and reason): such a
     row counts as a pass. a passing control, or one failing for another reason (a timeout, an import error), fails the
-    round, since the check it exists to show did not fire. control rows carry no speedup."""
+    round, since the check it exists to show did not fire. a crash (a traceback, a timeout, an exit) counts only for a
+    control that sets EXPECTS_RAISE, as a traceback can quote any word. control rows carry no speedup."""
     for row in rows:
         stem = row.get("stem") if row.get("stem") in expected else row.get("candidate")
         if stem not in expected:
@@ -913,9 +917,10 @@ def invert_controls(rows: list[dict], expected: dict[str, str | None]) -> list[d
         for key in ("speedup", "speedup_first_control"):
             row.pop(key, None)
         said = f"{row.get('set', '')} {row.get('reason', '')}"
+        crashed = str(row.get("reason", "")).startswith(CRASH_PREFIXES)
         if row.get("pass"):
             row |= {"pass": False, "reason": "a control passed: the harness does not catch what it was built to show"}
-        elif expected[stem] and expected[stem] in said:
+        elif expected[stem] and expected[stem] in said and (not crashed or stem in raises):
             row |= {"pass": True, "reason": f"control failed as designed: {row.get('reason', '')}"}
         else:
             row |= {

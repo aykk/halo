@@ -168,8 +168,17 @@ Reuse the ledger's mechanism label for the same mechanism; the same idea under a
 - the two examples and the `_ctl_*` controls (built to fail; the bench inverts them, so a control that passes fails
   the round).
 
-It proves the GPU path works and gives stock's % of HBM at M = 30 and 32, with default and tuned tiles. That number
-bounds the MoE target before nine agents spend effort on it. Agents may work on CPU while it runs; Gate 3 waits for it.
+It proves the GPU path works and gives stock's % of HBM at M = 30 and 32, with default and tuned tiles. Agents may work
+on CPU while it runs; Gate 3 waits for it.
+
+**Round 0 decision rule, fixed before its numbers arrive.** Let *s* be the best stock row's % of HBM at M = 32
+(default or tuned tiles). Take 80% of HBM as the most a decode MoE kernel can reach. The bound on any MoE kernel's gain
+is then 0.80 / *s*.
+- Bound 1.20x or more: the MoE assignments stand.
+- 1.10x to 1.20x: keep S1, S3, S5 and G1 on MoE, and give the other MoE roles' slots to the vocab pass.
+- Below 1.10x: drop the MoE target, since it cannot clear the cut. The swarm works on the vocab pass only.
+
+The vocab pass has no such bound: its cost is launches and one-program-per-row latency, not bandwidth.
 
 **Turn 0, once per scan.**
 - Take a stamp (`yyyymmdd-hhmmss`) and create `candidates/runs/<stamp>/`. You may write there and to
@@ -325,7 +334,8 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
   - a stale answer returned only while a CUDA graph is captured (GPU only).
 
   Each control names its `EXPECTED_FAILURE`; one that fails for another reason (a timeout, an import error) fails
-  the round like one that passes. Control rows carry no speedup.
+  the round like one that passes. A crash counts only for a control that sets `EXPECTS_RAISE`. Control rows carry
+  no speedup.
 
 ## Candidate contract
 
