@@ -10,11 +10,14 @@ processed_logprobs), with one logit row a request, 1 to MAX_ROWS rows and no tra
 sample takes the fused path only for fp32 cuda logits with no temperature applied in the sample, no drafting, no fp64
 noise and no draft logits cache. everything else runs stock, sample included.
 
-HALO_VOCAB_SHADOW=1 also runs stock on the same logits for the first SHADOW_FIRST fused calls of a process and every
-SHADOW_EVERY-th after, and prints HALO_START_PATCH lines with the checks, the ids and ranks that differ, and the largest
-log-prob gap: the proof, on a live server, that the fused path ran and agreed.
+HALO_VOCAB_SHADOW names a flag file: while it exists, the fused calls also run stock on the same logits (every call up
+to SHADOW_FIRST checks, then every SHADOW_EVERY-th) and print HALO_START_PATCH lines with the checks, the ids and ranks
+that differ, the checks with a log-prob gap that is not finite or over GAP_TOLERANCE, the largest gap and the batch
+sizes seen; one last line when the file goes. the proof, on a live server, that the fused path ran and agreed, kept out
+of timed rounds by removing the file.
 """
 
+import math
 import os
 
 import halo_start_patches
@@ -24,13 +27,21 @@ from vllm.v1.outputs import LogprobsTensors
 
 CONFIG = s4_hostlean.CONFIGS[0]
 MAX_ROWS = 64
-SHADOW_FIRST, SHADOW_EVERY, SHADOW_REPORT = 200, 50, 200
+SHADOW_FIRST, SHADOW_EVERY, SHADOW_REPORT, FLAG_EVERY = 300, 10, 100, 32
 # the log-prob gap a shadow check reports at once: stock's own sum order against the fused one's moves ~1e-7
 GAP_TOLERANCE = 2e-5
 CACHE_ARGS = ("logits_cache", "logits_cache_col", "use_fp64", "logits_cache_source")
 LAYOUTS: dict = {}
 STATE: dict = {"armed": 0, "taken": None, "fused": 0, "stock": 0}
-SHADOW: dict = {"checks": 0, "ids_differ": 0, "ranks_differ": 0, "max_gap": 0.0, "rows": set()}
+SHADOW: dict = {
+    "checks": 0,
+    "ids_differ": 0,
+    "ranks_differ": 0,
+    "bad_gaps": 0,
+    "max_gap": 0.0,
+    "rows": set(),
+    "on": False,
+}
 
 
 def fused(logits, idx_mapping, temperature, seed, pos):
@@ -52,24 +63,38 @@ def shadow(stock_gumbel, stock_topk, args: tuple, out: dict) -> None:
     ids_differ = int((sampled != out["sampled"]).sum())
     ranks_differ = int((reference.selected_token_ranks != out["rank"]).sum())
     gap = float((reference.logprobs[:, 0] - out["logprob"]).abs().max())
+    bad = not math.isfinite(gap) or gap > GAP_TOLERANCE
     SHADOW["ids_differ"] += ids_differ
     SHADOW["ranks_differ"] += ranks_differ
-    first_wide = gap > GAP_TOLERANCE >= SHADOW["max_gap"]
-    SHADOW["max_gap"] = max(SHADOW["max_gap"], gap)
-    if ids_differ or ranks_differ or first_wide or SHADOW["checks"] % SHADOW_REPORT == 1:
-        rows = sorted(SHADOW["rows"])
-        halo_start_patches.say(
-            f"vocab shadow checks {SHADOW['checks']} ids_differ {SHADOW['ids_differ']} ranks_differ "
-            f"{SHADOW['ranks_differ']} max_logprob_gap {SHADOW['max_gap']:.3e} rows {rows[0]}-{rows[-1]} "
-            f"fused {STATE['fused']} stock {STATE['stock']}"
-        )
+    SHADOW["bad_gaps"] += bad
+    SHADOW["max_gap"] = gap if not math.isfinite(gap) else max(SHADOW["max_gap"], gap)
+    if ids_differ or ranks_differ or bad or SHADOW["checks"] % SHADOW_REPORT == 1:
+        report()
+
+
+def report() -> None:
+    rows = sorted(SHADOW["rows"]) or [0]
+    halo_start_patches.say(
+        f"vocab shadow checks {SHADOW['checks']} ids_differ {SHADOW['ids_differ']} ranks_differ "
+        f"{SHADOW['ranks_differ']} bad_gaps {SHADOW['bad_gaps']} max_logprob_gap {SHADOW['max_gap']!r} "
+        f"rows {rows[0]}-{rows[-1]} fused {STATE['fused']} stock {STATE['stock']}"
+    )
+
+
+def shadow_on(flag: str | None) -> bool:
+    """whether the flag file exists, looked up every FLAG_EVERY fused calls; a last report when it goes."""
+    if flag and STATE["fused"] % FLAG_EVERY == 1:
+        was, SHADOW["on"] = SHADOW["on"], os.path.exists(flag)
+        if was and not SHADOW["on"]:
+            report()
+    return SHADOW["on"]
 
 
 def apply(module) -> None:
     stock_gumbel = module.gumbel_sample
     stock_topk = module.compute_topk_scores
     stock_call = module.Sampler.__call__
-    checking = os.environ.get("HALO_VOCAB_SHADOW") == "1"
+    flag = os.environ.get("HALO_VOCAB_SHADOW")
 
     def __call__(self, logits, input_batch):
         rows = input_batch.idx_mapping_np.shape[0]
@@ -100,7 +125,7 @@ def apply(module) -> None:
             STATE["fused"] += 1
             if STATE["fused"] == 1:
                 halo_start_patches.say(f"vocab fused path in use (first call: {logits.shape[0]} rows)")
-            if checking and (STATE["fused"] <= SHADOW_FIRST or STATE["fused"] % SHADOW_EVERY == 0):
+            if shadow_on(flag) and (SHADOW["checks"] < SHADOW_FIRST or STATE["fused"] % SHADOW_EVERY == 0):
                 shadow(stock_gumbel, stock_topk, call, out)
             STATE["taken"] = (logits, out["sampled"], out["logprob"], out["rank"])
             return out["sampled"]

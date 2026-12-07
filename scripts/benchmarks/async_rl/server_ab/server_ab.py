@@ -18,8 +18,9 @@ a fresh server per variant, in the order given (default stock, tiles, fa4, both,
 each variant first answers --parity seeded requests one at a time, a batch of one, so the forward is the same on every
 server: SERVER_AB_PARITY compares its tokens and log-probs with the first stock server's, which a variant that leaves
 the forward alone (stock, p-vocab) must match token for token, log-probs within 2e-5. a variant with the vocab patch
-runs with HALO_VOCAB_SHADOW=1, so its workers check the fused path against stock on live batches (halo_vocab_patch.py).
-SERVER_AB_GATE rows judge both and the patches' log lines; any failed gate fails the run. SERVER_AB_PATCH repeats the server log's
+runs with HALO_VOCAB_SHADOW, so its workers check the fused path against stock on live batches (halo_vocab_patch.py).
+SERVER_AB_GATE rows judge both and the patches' log lines; any failed gate fails the run. the shadow runs through the
+parity requests and the warm-up round only, so the timed rounds run the patch as a judged server would. SERVER_AB_PATCH repeats the server log's
 HALO_START_PATCH lines. a variant named in --profile runs one more round with vllm's torch profiler on for
 --profile-seconds once decode is steady, and prints rank 0's kernels: SERVER_AB_PROFILE (the window, the gpu's busy
 share), SERVER_AB_GROUPS (time by kind: moe, attention, gemm, sampler, communication, norm and elementwise, other) and
@@ -64,8 +65,13 @@ PROFILE_DIR = Path("/tmp/vllm-profile")
 EXACT_PARITY = ("stock", "p-vocab")
 PARITY_GAP = 2e-5
 SHADOW_LINE = re.compile(
-    r"pid (\d+) vocab shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) max_logprob_gap (\S+)"
+    r"pid (\d+) vocab shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) bad_gaps (\d+) max_logprob_gap (\S+) "
+    r"rows (\d+)-(\d+)"
 )
+# the shadow file: while it exists the vocab patch checks its fused path against stock (parity and warm-up only)
+SHADOW_FLAG = Path("/tmp/halo-vocab-shadow")
+# a shadow check at a batch this large or larger stands for the decode batches a rollout round runs
+REPRESENTATIVE_ROWS = 16
 SCHEDULING = r"async_scheduling=\w+|[Aa]synchronous scheduling is \w+|cudagraph_mode=[\w.]+|max_num_seqs=\d+"
 # kernel name fragments -> the kind SERVER_AB_GROUPS counts them as, first match wins
 KINDS = (
@@ -158,7 +164,9 @@ def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) ->
         env["VLLM_TUNED_CONFIG_FOLDER"] = str(tiles.parent)
     if base in PLUGIN_VARIANTS:
         env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[base]
-        env["HALO_VOCAB_SHADOW"] = "1" if "vocab" in PLUGIN_VARIANTS[base] else "0"
+        if "vocab" in PLUGIN_VARIANTS[base]:
+            env["HALO_VOCAB_SHADOW"] = str(SHADOW_FLAG)
+            SHADOW_FLAG.touch()
         command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
     if extra == "async":
         command.append("--async-scheduling")
@@ -318,15 +326,20 @@ def patch_gates(variant: str, log: Path) -> list[dict]:
     if "fa4" in chosen:
         gates.append({"check": "fa4 applied", "pass": any("fa4 applied to" in line for line in lines)})
     if "vocab" in chosen:
-        checks = sum(int(match.group(2)) for match in {m.group(1): m for m in shadows}.values())
-        differ = sum(int(match.group(3)) + int(match.group(4)) for match in shadows)
-        gap = max((float(match.group(5)) for match in shadows), default=float("inf"))
+        last = {match.group(1): match for match in shadows}
+        checks = sum(int(match.group(2)) for match in last.values())
+        differ = max((int(match.group(3)) + int(match.group(4)) for match in shadows), default=0)
+        bad = max((int(match.group(5)) for match in shadows), default=0)
+        workers = {pid: f"{match.group(7)}-{match.group(8)}" for pid, match in last.items()}
+        representative = any(int(match.group(8)) >= REPRESENTATIVE_ROWS for match in last.values())
         gates += [
             {"check": "vocab patch applied in a worker",
              "pass": any("halo_vocab_patch applied to vllm.v1.worker.gpu.sample.sampler" in line for line in lines)},
             {"check": "fused path in use", "pass": any("vocab fused path in use" in line for line in lines)},
-            {"check": "shadow checks against stock", "pass": checks > 0 and differ == 0 and gap <= PARITY_GAP,
-             "checks_reported": checks, "ids_or_ranks_differ": differ, "max_logprob_gap": gap},
+            {"check": "shadow checks against stock",
+             "pass": checks > 0 and differ == 0 and bad == 0 and representative,
+             "checks_reported": checks, "ids_or_ranks_differ": differ, "bad_gaps": bad, "rows_by_worker": workers,
+             "max_logprob_gap": max((float(match.group(6)) for match in shadows), default=None)},
         ]  # fmt: skip
     for gate in gates:
         print("SERVER_AB_GATE " + json.dumps({"variant": variant} | gate), flush=True)
@@ -437,6 +450,8 @@ def main() -> None:
                     if variant.partition("+")[0] in EXACT_PARITY:
                         gates.append(parity_gate(rows[-1]))
             run_round(variant, "warm-up", prompts, args)
+            # the shadow checks stop before the timed rounds
+            SHADOW_FLAG.unlink(missing_ok=True)
             for round_index in range(args.rounds):
                 rows.append(run_round(variant, f"measured-{round_index + 1}", prompts, args) | {"position": index})
             if variant in args.profile.split(","):
