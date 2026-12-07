@@ -25,13 +25,14 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ALL = ("fa4", "vocab", "mlp", "moe")
+ALL = ("fa4", "vocab", "mlp", "moe", "gemm")
 FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
 # vllm module -> the patch module that changes it, per patch
 HOOKS = {
     "vocab": {"vllm.v1.worker.gpu.sample.sampler": "halo_vocab_patch"},
     "mlp": {"vllm.model_executor.models.gemma4": "halo_dense_mlp_patch"},
     "moe": {"vllm.model_executor.layers.fused_moe.experts.triton_moe": "halo_moe_patch"},
+    "gemm": {"vllm.model_executor.models.gemma4": "halo_dense_gemm_patch"},
 }
 # a flag file: while it exists, the patches check their fused paths against stock (HALO_VOCAB_SHADOW, the first name)
 SHADOW_ENV = ("HALO_START_SHADOW", "HALO_VOCAB_SHADOW")
@@ -120,13 +121,13 @@ def run_patch(patch: str, module) -> None:
 class PatchOnImport(importlib.abc.MetaPathFinder):
     """run each patch module's apply(module) right after vllm executes the module it targets."""
 
-    def __init__(self, patches: dict[str, str]):
-        self.pending = dict(patches)
+    def __init__(self, patches: dict[str, list[str]]):
+        self.pending = {target: list(names) for target, names in patches.items()}
         self.resolving: set[str] = set()
 
     def find_spec(self, fullname, path=None, target=None):
-        patch = self.pending.get(fullname)
-        if patch is None or fullname in self.resolving:
+        patches = self.pending.get(fullname)
+        if not patches or fullname in self.resolving:
             return None
         self.resolving.add(fullname)
         try:
@@ -139,8 +140,10 @@ class PatchOnImport(importlib.abc.MetaPathFinder):
 
         def exec_module(module):
             original(module)
-            if self.pending.pop(fullname, None) is not None:
-                run_patch(patch, module)
+            pending = self.pending.pop(fullname, None)
+            if pending is not None:
+                for patch in pending:
+                    run_patch(patch, module)
 
         spec.loader.exec_module = exec_module  # type: ignore[method-assign]
         return spec
@@ -153,9 +156,13 @@ def install() -> None:
     sys._halo_start_patches = True  # type: ignore[attr-defined]
     if str(HERE) not in sys.path:
         sys.path.insert(0, str(HERE))
-    hooks = {target: patch for name in chosen() for target, patch in HOOKS.get(name, {}).items()}
+    hooks: dict[str, list[str]] = {}
+    for name in chosen():
+        for target, patch in HOOKS.get(name, {}).items():
+            hooks.setdefault(target, []).append(patch)
     for target in [target for target in hooks if target in sys.modules]:
-        run_patch(hooks.pop(target), sys.modules[target])
+        for patch in hooks.pop(target):
+            run_patch(patch, sys.modules[target])
     if hooks:
         sys.meta_path.insert(0, PatchOnImport(hooks))
 

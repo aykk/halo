@@ -1,8 +1,8 @@
 """the vocab patch of halo_start_patches: vllm 0.32.0's model runner v2 sampler (vllm/v1/worker/gpu/sample/sampler.py)
 runs gumbel_sample (sample/gumbel.py:336-409), then compute_topk_scores' log-softmax and rank kernels
-(sample/logprob.py:84-189), three passes over each row's processed fp32 logits with one program a row. s4_hostlean.py
-(kernels/candidates/, pass 1 of the kernel swarm, HF job 6b1661c9: 71.7 us against stock's 327.7 us at 30 rows on one
-H200, every sampled id and rank equal to stock's) does all three in two launches split along the row.
+(sample/logprob.py:84-189), three passes over each row's processed fp32 logits with one program a row. p6v_maxgate_fast.py
+(kernels/candidates/, pass 6 of the kernel swarm, config 1: 5.72x / 5.64x / 6.77x / 5.74x stock at 30 / 32 / 8 / 64 rows
+on one H200, every sampled id and rank equal to stock's) fuses all three into two launches using chunk-max gating.
 
 the sampler call is armed only where every request asks for the sampled token's log-prob alone on processed logits
 (get_logprobs_dims is (0, 0): the rollout client's logprobs=True, top_logprobs=0 under --logprobs-mode
@@ -13,19 +13,18 @@ noise and no draft logits cache. everything else runs stock, sample included.
 HALO_VOCAB_SHADOW names a flag file: while it exists, the fused calls also run stock on the same logits (every call up
 to SHADOW_FIRST checks, then every SHADOW_EVERY-th) and print HALO_START_PATCH lines with the checks, the ids and ranks
 that differ, the checks with a log-prob gap that is not finite or over GAP_TOLERANCE, the largest gap and the batch
-sizes seen; one last line when the file goes. the proof, on a live server, that the fused path ran and agreed, kept out
-of timed rounds by removing the file.
+sizes seen; one last line when the file goes.
 """
 
 import math
 import os
 
 import halo_start_patches
-import s4_hostlean
+import p6v_maxgate_fast
 import torch
 from vllm.v1.outputs import LogprobsTensors
 
-CONFIG = s4_hostlean.CONFIGS[0]
+CONFIG = p6v_maxgate_fast.CONFIGS[1]
 MAX_ROWS = 64
 SHADOW_FIRST, SHADOW_EVERY, SHADOW_REPORT, FLAG_EVERY = 300, 10, 100, 32
 # the log-prob gap a shadow check reports at once: stock's own sum order against the fused one's moves ~1e-7
@@ -45,12 +44,12 @@ SHADOW: dict = {
 
 
 def fused(logits, idx_mapping, temperature, seed, pos):
-    """sampled ids, their log-probs and ranks, as s4_hostlean.run returns them."""
+    """sampled ids, their log-probs and ranks, as p6v_maxgate_fast.run returns them."""
     rows, vocab = logits.shape
     if (rows, vocab) not in LAYOUTS:
-        LAYOUTS[rows, vocab] = s4_hostlean._layout(rows, vocab, CONFIG["chunk"])
+        LAYOUTS[rows, vocab] = p6v_maxgate_fast._layout(rows, vocab, CONFIG["chunk"])
     inputs = {"logits": logits, "idx_mapping": idx_mapping, "temperature": temperature, "seed": seed, "pos": pos}
-    return s4_hostlean.run(inputs, {CONFIG["chunk"]: LAYOUTS}, **CONFIG)
+    return p6v_maxgate_fast.run(inputs, {CONFIG["chunk"]: LAYOUTS}, **CONFIG)
 
 
 def shadow(stock_gumbel, stock_topk, args: tuple, out: dict) -> None:

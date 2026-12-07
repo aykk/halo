@@ -58,7 +58,8 @@ sys.path.insert(0, str(PATCHES))
 from halo_start_patches import fa4_file, fa4_fixed, fa4_status  # noqa: E402
 
 PLUGIN_VARIANTS = {"p-fa4": "fa4", "p-vocab": "vocab", "p-all": "fa4,vocab", "p-mlp": "mlp", "p-all3": "fa4,vocab,mlp",
-                   "p-moe": "moe", "p-all4": "fa4,vocab,mlp,moe"}  # fmt: skip
+                   "p-moe": "moe", "p-all4": "fa4,vocab,mlp,moe", "p-gemm": "gemm",
+                   "p-all5": "fa4,vocab,mlp,moe,gemm"}  # fmt: skip
 MODEL = "google/gemma-4-26B-A4B-it"
 REVISION = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
 DATASET, CONFIG = "4yk/code-contests-codeforces-verifiable-rl", "r1500-2600"
@@ -72,10 +73,12 @@ EXACT_PARITY = ("stock", "p-vocab")
 PARITY_GAP = 2e-5
 MLP_SHADOW_LINE = re.compile(r"pid (\d+) mlp shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
 MOE_SHADOW_LINE = re.compile(r"pid (\d+) moe shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
+GEMM_SHADOW_LINE = re.compile(r"pid (\d+) gemm shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
 # the patches whose numerics differ from stock's, checked by shadow only in an eager variant: (patch, module, line)
 FUSED_PATCHES = (
     ("mlp", "halo_dense_mlp_patch applied to vllm.model_executor.models.gemma4", MLP_SHADOW_LINE),
     ("moe", "halo_moe_patch applied to vllm.model_executor.layers.fused_moe.experts.triton_moe", MOE_SHADOW_LINE),
+    ("gemm", "halo_dense_gemm_patch applied to vllm.model_executor.models.gemma4", GEMM_SHADOW_LINE),
 )
 SHADOW_LINE = re.compile(
     r"pid (\d+) vocab shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) bad_gaps (\d+) max_logprob_gap (\S+) "
@@ -89,10 +92,10 @@ SCHEDULING = r"async_scheduling=\w+|[Aa]synchronous scheduling is \w+|cudagraph_
 # kernel name fragments -> the kind SERVER_AB_GROUPS counts them as, first match wins
 KINDS = (
     ("communication", ("nccl", "allreduce", "all_reduce", "allgather", "cross_device", "custom_ar", "mnnvl", "lamport")),
-    ("sampler", ("gumbel", "log_softmax", "_ranks_kernel", "_s4_", "penalt", "argmax", "sampl", "thinking")),
-    ("moe", ("fused_moe", "moe_align", "moe_sum", "_moe_", "moe_forward", "routing", "count_and_sort", "expert")),
+    ("sampler", ("gumbel", "log_softmax", "_ranks_kernel", "_s4_", "_p6v_", "_p9v_", "penalt", "argmax", "sampl", "thinking")),
+    ("moe", ("fused_moe", "moe_align", "moe_sum", "_moe_", "moe_forward", "routing", "count_and_sort", "expert", "_p7m_")),
     ("attention", ("flash_attn", "flash_fwd", "flashattention", "fmha", "attention", "rotary", "rope", "kv_cache")),
-    ("gemm", ("nvjet", "gemm_", "_gemm", "cutlass", "xmma", "wgmma", "matmul", "splitk")),
+    ("gemm", ("nvjet", "gemm_", "_gemm", "cutlass", "xmma", "wgmma", "matmul", "splitk", "_p7d_", "_p7g_")),
     ("norm and elementwise", ("norm", "elementwise", "vectorized", "act_and_mul", "gelu", "silu", "softcap", "tanh",
                               "copy", "cat", "fill", "index", "reduce", "memcpy", "memset", "triton_")),
 )  # fmt: skip

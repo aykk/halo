@@ -16,7 +16,7 @@ if not getattr(sys, "_halo_start_patches", False):
     halo_start_patches.say(f"patches {halo_start_patches.chosen()}")
     if "fa4" in halo_start_patches.chosen():
         halo_start_patches.apply_fa4()
-    if {"mlp", "moe"} & set(halo_start_patches.chosen()):
+    if {"mlp", "moe", "gemm"} & set(halo_start_patches.chosen()):
         halo_start_patches.disable_compile_cache()
     halo_start_patches.export_env()
 halo_start_patches.install()
