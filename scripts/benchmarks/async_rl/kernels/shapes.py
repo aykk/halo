@@ -28,6 +28,18 @@ PRIMARY_M = (30, 32)
 SWEEP_M = (1, 8, 16, 24, 30, 32, 48, 64)
 # h200 sxm hbm3e, the vendor's figure
 H200_HBM_BYTES_PER_S = 4.8e12
+# the vendors' hbm figures by the name torch.cuda.get_device_name gives, most specific first; pct_hbm is against the gpu
+# a round runs on (KERNEL_HBM_BYTES_PER_S overrides), so an h100 round's shares compare with an h200 round's
+HBM_BYTES_PER_S = (
+    ("H200", 4.8e12),
+    ("H100 NVL", 3.9e12),
+    ("H100 PCIe", 2.0e12),
+    ("H100", 3.35e12),
+)
+
+
+def hbm_bytes_per_s(device_name: str) -> float:
+    return next((peak for name, peak in HBM_BYTES_PER_S if name in device_name), H200_HBM_BYTES_PER_S)
 
 
 @dataclass(frozen=True)

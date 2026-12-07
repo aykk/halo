@@ -68,6 +68,7 @@ from shapes import (
     MoeShape,
     dense_mlp_shape,
     dense_shapes,
+    hbm_bytes_per_s,
     moe_shape,
     vocab_shape,
 )
@@ -789,6 +790,22 @@ def stock_call(target: str, stock, inputs: dict):
     return functions[target](*(inputs[k] for k in KEYS[target]))
 
 
+@functools.cache
+def peak_hbm() -> float:
+    """the hbm bytes per second pct_hbm divides by: KERNEL_HBM_BYTES_PER_S, else the vendor figure of the gpu this
+    process runs on (shapes.hbm_bytes_per_s), else the h200's. printed once, so a round's log names it."""
+    override = os.environ.get("KERNEL_HBM_BYTES_PER_S")
+    if override:
+        peak, source = float(override), "KERNEL_HBM_BYTES_PER_S"
+    elif torch.cuda.is_available():
+        source = torch.cuda.get_device_name()
+        peak = hbm_bytes_per_s(source)
+    else:
+        peak, source = H200_HBM_BYTES_PER_S, "no gpu"
+    print(f"pct_hbm against {peak:.3g} bytes/s ({source})", file=sys.stderr, flush=True)
+    return peak
+
+
 def moved_bytes(target: str, inputs: dict) -> int:
     """the fewest bytes the work must read and write: each hit expert's weights once and the activations, a dense
     weight once with its input and output, or one read of the logits. a hot replay can beat this against hbm when the
@@ -901,7 +918,7 @@ def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
         result["us_wall_hot"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=False)
         result["us_wall_flush"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=True)
         result["us_primary"] = result["us_wall_hot"]
-        result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / H200_HBM_BYTES_PER_S
+        result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / peak_hbm()
         return result
     groups: dict[str, list[dict]] = {}
     for item in sets:
@@ -937,7 +954,7 @@ def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
     result |= {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us}
     if target in COLD_TARGETS:
         result["us_graph_hot"] = total_hot
-    result["pct_hbm"] = 100 * total_bytes / (total_us * 1e-6) / H200_HBM_BYTES_PER_S
+    result["pct_hbm"] = 100 * total_bytes / (total_us * 1e-6) / peak_hbm()
     if len(shapes) > 1:
         result["us_by_shape"] = shapes
     return result
@@ -989,7 +1006,7 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
             total_flush += shape.count * timed_group["us_flush"]
             total_bytes += shape.count * moved_bytes(target, group_inputs)
         result = {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us, "us_graph_hot": total_hot,
-                  "pct_hbm": 100 * total_bytes / (total_us * 1e-6) / H200_HBM_BYTES_PER_S}  # fmt: skip
+                  "pct_hbm": 100 * total_bytes / (total_us * 1e-6) / peak_hbm()}  # fmt: skip
         if len(shapes) > 1:
             result["us_by_shape"] = shapes
         return result
@@ -999,7 +1016,7 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
         result = {"us_wall_hot": wall_time(lambda: stock.stock_vocab(*args), flush=False),
                   "us_wall_flush": wall_time(lambda: stock.stock_vocab(*args), flush=True)}  # fmt: skip
         result["us_primary"] = result["us_wall_hot"]
-    result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / H200_HBM_BYTES_PER_S
+    result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / peak_hbm()
     return result
 
 
@@ -1037,8 +1054,8 @@ def roofline(batch_sizes: list[int], tp: int, device: str) -> None:
                                  torch.zeros(1, dtype=torch.int32, device="cuda"), config)  # fmt: skip
         contiguous = 1000 * testing.do_bench_cudagraph(flat, rep=60, return_mode="median")
         emit({"candidate": "roofline", "target": "moe_decode", "m": m, "pass": True, "experts_hit": ids.numel(),
-              "bytes": moved, "us_graph": us, "pct_hbm": 100 * moved / (us * 1e-6) / H200_HBM_BYTES_PER_S,
-              "contiguous_pct_hbm": 100 * moved / (contiguous * 1e-6) / H200_HBM_BYTES_PER_S, "config": config})  # fmt: skip
+              "bytes": moved, "us_graph": us, "pct_hbm": 100 * moved / (us * 1e-6) / peak_hbm(),
+              "contiguous_pct_hbm": 100 * moved / (contiguous * 1e-6) / peak_hbm(), "config": config})  # fmt: skip
 
 
 def tuned_tiles(m: int) -> dict | None:
