@@ -1,0 +1,13 @@
+{
+  "gpu_info": "0, NVIDIA H200, 143771 MiB, 1980 MHz, 3201 MHz, 700.00 W, 620.70.06",
+  "duration_s": 180.04360216,
+  "returncode": 0,
+  "candidates": [
+    "p3a_padpdl",
+    "p7m_hybrid"
+  ],
+  "controls": [],
+  "m": "8,30,32,64",
+  "configs": "all",
+  "seed": 42
+}
