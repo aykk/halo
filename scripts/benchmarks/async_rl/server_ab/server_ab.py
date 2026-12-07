@@ -75,11 +75,11 @@ REPRESENTATIVE_ROWS = 16
 SCHEDULING = r"async_scheduling=\w+|[Aa]synchronous scheduling is \w+|cudagraph_mode=[\w.]+|max_num_seqs=\d+"
 # kernel name fragments -> the kind SERVER_AB_GROUPS counts them as, first match wins
 KINDS = (
-    ("moe", ("fused_moe", "moe_align", "moe_sum", "topk", "_moe_", "count_and_sort", "expert")),
+    ("communication", ("nccl", "allreduce", "all_reduce", "allgather", "cross_device", "custom_ar", "mnnvl", "lamport")),
     ("sampler", ("gumbel", "log_softmax", "_ranks_kernel", "_s4_", "penalt", "argmax", "sampl", "thinking")),
-    ("attention", ("flash", "attn", "attention", "fmha", "kernel_cutlass_kernel_flash", "rotary", "rope", "kv_cache")),
-    ("communication", ("nccl", "allreduce", "all_reduce", "cross_device", "custom_ar", "one_shot", "two_shot")),
-    ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "sm90_", "wgmma", "matmul", "splitk")),
+    ("moe", ("fused_moe", "moe_align", "moe_sum", "_moe_", "moe_forward", "routing", "count_and_sort", "expert")),
+    ("attention", ("flash_attn", "flash_fwd", "flashattention", "fmha", "attention", "rotary", "rope", "kv_cache")),
+    ("gemm", ("nvjet", "gemm_", "_gemm", "cutlass", "xmma", "wgmma", "matmul", "splitk")),
     ("norm and elementwise", ("norm", "elementwise", "vectorized", "act_and_mul", "gelu", "silu", "softcap", "tanh",
                               "copy", "cat", "fill", "index", "reduce", "memcpy", "memset", "triton_")),
 )  # fmt: skip
