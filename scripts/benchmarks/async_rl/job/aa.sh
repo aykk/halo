@@ -140,12 +140,15 @@ for side in $ORDER; do
   touch "$log"
   tail -F "$log" 2>/dev/null | grep --line-buffered -a -E "'(loss|reward)'" \
     | sed -u -E "s/^(.{0,4000}).*/AA_LIVE $i-$side \1/" &
-  # TRAINER_ARGS overrides config keys on both sides alike (--key=value), for a development point (a step count)
+  # TRAINER_ARGS overrides config keys on both sides alike (--key=value), for a development point (a step count);
+  # TRAINER_ARGS_<i> adds keys for launch i alone, for a point that compares two values of a key in one job
   # CORES=0 leaves the trainer unpinned, for a host that grants every core it shows
   pin=""
   [ "$CORES" -gt 0 ] && pin="taskset -c 0-$((CORES - 1))"
+  launch_args="TRAINER_ARGS_$i"
+  [ -n "${!launch_args:-}" ] && echo "AA_LAUNCH_ARGS $i ${!launch_args}"
   env ${TRAINER_GPUS:+CUDA_VISIBLE_DEVICES=$TRAINER_GPUS} PYTHONPATH=$tree $pin torchrun --nproc_per_node="$RANKS" scripts/training/grpo/environmental.py \
-    "$CONFIG" --output_dir="$out" ${TRAINER_ARGS:-} $overlap 2>&1 \
+    "$CONFIG" --output_dir="$out" ${TRAINER_ARGS:-} ${!launch_args:-} $overlap 2>&1 \
     | tee "$log" | python3 -u /tmp/payload/job/telemetry.py stamp > "$log.ts" \
     || { first_error "$log"; tail -n 40 "$log" | cut -c1-500; echo "AA_TASKS_PEAK"; sort -k2 -n -r "/tmp/logs/$i-$side.tasks" | head -n 5 | cut -c1-300; fail "launch $i ($side) exited non-zero"; }
   pkill -f "tail -F $log"
