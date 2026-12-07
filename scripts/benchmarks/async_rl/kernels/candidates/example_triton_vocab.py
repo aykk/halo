@@ -9,43 +9,43 @@ from triton_noise import gumbel_noise
 TARGET = "vocab_pass"
 NAME = "example-triton-vocab"
 BUILDS_ON = ["vLLM v0.32.0 gumbel noise (vllm/v1/worker/gpu/sample/gumbel.py), through triton_noise.py"]
-CONSUMES = "logits"
 CONFIGS: list[dict] = [{"block": 1024}]
 
 
 @triton.jit
-def _row_kernel(logits_ptr, stride, seed_ptr, pos_ptr, temp_ptr, sampled_ptr, logprob_ptr, rank_ptr, vocab,
-                BLOCK: tl.constexpr):  # fmt: skip
+def _row_kernel(logits_ptr, stride, mapping_ptr, temp_ptr, seed_ptr, pos_ptr, sampled_ptr, logprob_ptr, rank_ptr,
+                vocab, BLOCK: tl.constexpr):  # fmt: skip
     row = tl.program_id(0).to(tl.int64)
     base = logits_ptr + row * stride
-    seed = tl.load(seed_ptr + row)
+    request = tl.load(mapping_ptr + row).to(tl.int64)
+    seed = tl.load(seed_ptr + request)
+    temp = tl.load(temp_ptr + request)
     pos = tl.load(pos_ptr + row)
-    temp = tl.load(temp_ptr + row).to(tl.float32)
     running_max = -float("inf")
     running_sum = 0.0
     best_value = -float("inf")
     best_index = row * 0
     for start in range(0, vocab, BLOCK):
         offsets = start + tl.arange(0, BLOCK)
-        mask = offsets < vocab
-        x = tl.load(base + offsets, mask=mask, other=-float("inf")).to(tl.float32) / temp
+        live = offsets < vocab
+        x = tl.load(base + offsets, mask=live, other=-float("inf"))
         new_max = tl.maximum(running_max, tl.max(x, axis=0))
-        running_sum = running_sum * tl.exp(running_max - new_max) + tl.sum(
-            tl.where(mask, tl.exp(x - new_max), 0.0), axis=0
-        )
+        rescale = tl.where(new_max == -float("inf"), 0.0, tl.exp(running_max - new_max))
+        running_sum = running_sum * rescale + tl.sum(tl.where(x > -float("inf"), tl.exp(x - new_max), 0.0), axis=0)
         running_max = new_max
-        noised = tl.where(mask, x + gumbel_noise(seed, pos, offsets), -float("inf"))
+        # gumbel_sample at apply_temperature=False: noise on rows of nonzero temperature, the plain argmax otherwise
+        noised = tl.where(temp != 0.0, x + gumbel_noise(seed, pos, offsets), x)
+        noised = tl.where(live, noised, -float("inf"))
         value, index = tl.max(noised, axis=0, return_indices=True)
         better = value > best_value
         best_index = tl.where(better, (start + index).to(tl.int64), best_index)
         best_value = tl.where(better, value, best_value)
-    # bf16 compares go through fp32, exact for bf16 values: triton's cpu interpreter mis-orders raw bf16
-    chosen = tl.load(base + best_index).to(tl.float32)
-    logprob = chosen / temp - running_max - tl.log(running_sum)
+    chosen = tl.load(base + best_index)
+    logprob = chosen - running_max - tl.log(running_sum)
     count = 0
     for start in range(0, vocab, BLOCK):
         offsets = start + tl.arange(0, BLOCK)
-        x = tl.load(base + offsets, mask=offsets < vocab, other=-float("inf")).to(tl.float32)
+        x = tl.load(base + offsets, mask=offsets < vocab, other=-float("inf"))
         count += tl.sum((x >= chosen).to(tl.int32), axis=0)
     tl.store(sampled_ptr + row, best_index)
     tl.store(logprob_ptr + row, logprob)
@@ -59,7 +59,7 @@ def run(inputs: dict, state, block: int = 1024) -> dict:
     logprob = torch.empty(rows, dtype=torch.float32, device=logits.device)
     rank = torch.empty(rows, dtype=torch.int64, device=logits.device)
     _row_kernel[(rows,)](
-        logits, logits.stride(0), inputs["seed"], inputs["pos"], inputs["temperature"], sampled, logprob, rank, vocab,
-        BLOCK=block,
+        logits, logits.stride(0), inputs["idx_mapping"], inputs["temperature"], inputs["seed"], inputs["pos"],
+        sampled, logprob, rank, vocab, BLOCK=block,
     )  # fmt: skip
     return {"sampled": sampled, "logprob": logprob, "rank": rank}

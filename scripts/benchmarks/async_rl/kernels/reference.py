@@ -5,10 +5,15 @@ moe_decode: vllm's fused_experts for gemma 4 (`vllm/model_executor/models/gemma4
 rows [0, n) and up on rows [n, 2n) (GeluAndMul takes the first half as the gate). The routing weights already carry
 the renormalized softmax and the per-expert scale (gemma4_routing_function_torch).
 
-vocab_pass: what the server computes per decode row at temperature 1.0, top_p 1.0, logprobs 0
-(`vllm/v1/worker/gpu/sample/{gumbel,logprob}.py`): the gumbel-max sample with vllm's murmur3 noise keyed by
-(seed, pos, token id), the sampled token's log-softmax in fp32, and its rank (the count of logits >= its logit).
-The logits are the model's bf16 output after the final softcap, applied as three bf16 torch ops
+vocab_pass: the sampler's work per decode row as the rollouts reach it (`vllm/v1/worker/gpu/sample/sampler.py`).
+every rollout request carries a thinking-token budget, so the sampler copies the batch's logits to fp32 and runs the
+logits processors, the thinking budget among them, which writes 1e9 into the forced end token of a row whose budget
+ran out (`sample/thinking_budget.py:365`). on those processed fp32 logits it samples with gumbel_sample at
+apply_temperature=False (`sampler.py:346-355`): rows of temperature 0 take the plain argmax, the others the argmax
+after vllm's murmur3 gumbel noise keyed by (the request's seed, the row's position, the token id); the request is the
+row's entry in idx_mapping. logprobs mode is processed: the sampled token's fp32 log-softmax and its rank (the count
+of logits >= its logit) are read from the same processed logits (`logprob.py:84-108,173-181`). the logits before
+processing are the model's bf16 output after the final softcap, three bf16 torch ops
 (`vllm/model_executor/layers/logits_processor.py:113-116`).
 """
 
@@ -37,18 +42,24 @@ def moe_decode_ref(x, w13, w2, topk_weights, topk_ids) -> torch.Tensor:
 
 
 def moe_decode_stock_roundings(x, w13, w2, topk_weights, topk_ids) -> torch.Tensor:
-    """the stock triton path's roundings on cpu: each gemm accumulates in fp32 and stores bf16, the activation runs in
-    fp32 and stores bf16, the routed weight multiplies the second gemm's fp32 accumulator, the top-k sum adds bf16
-    rows in fp32. a cpu stand-in for stock's error when no gpu is at hand."""
-    n = w2.shape[2]
-    out = torch.zeros(x.shape[0], x.shape[1], dtype=torch.float32, device=x.device)
+    """the stock triton path's roundings, a cpu stand-in for stock's error when no gpu is at hand. the first gemm
+    accumulates in fp32 and stores bf16; gelu_tanh_and_mul returns the gelu of the gate as bf16 before it multiplies
+    the up half in fp32, then stores the product as bf16 (`csrc/activation_kernels.cu:44`); the second gemm's fp32
+    accumulator takes the routed weight before its bf16 store; moe_sum adds the top-k slots in slot order in fp32."""
+    rows_total, width = x.shape
+    n, top_k = w2.shape[2], topk_ids.shape[1]
+    slots = torch.zeros(rows_total, top_k, width, dtype=torch.bfloat16, device=x.device)
     ids = topk_ids.long()
     for expert in torch.unique(ids).tolist():
-        rows, slots = (ids == expert).nonzero(as_tuple=True)
+        rows, picked = (ids == expert).nonzero(as_tuple=True)
         h = (x[rows].float() @ w13[expert].float().t()).to(torch.bfloat16).float()
-        a = (gelu_tanh(h[:, :n]) * h[:, n:]).to(torch.bfloat16).float()
-        y = (a @ w2[expert].float().t()) * topk_weights[rows, slots].float().unsqueeze(1)
-        out.index_add_(0, rows, y.to(torch.bfloat16).float())
+        gate = gelu_tanh(h[:, :n]).to(torch.bfloat16).float()
+        a = (gate * h[:, n:]).to(torch.bfloat16).float()
+        y = (a @ w2[expert].float().t()) * topk_weights[rows, picked].float().unsqueeze(1)
+        slots[rows, picked] = y.to(torch.bfloat16)
+    out = torch.zeros(rows_total, width, dtype=torch.float32, device=x.device)
+    for slot in range(top_k):
+        out += slots[:, slot].float()
     return out.to(torch.bfloat16)
 
 
@@ -107,7 +118,7 @@ def log1p_neg_stable(value: torch.Tensor) -> torch.Tensor:
 
 
 def gumbel_noise(seed: torch.Tensor, pos: torch.Tensor, vocab: int) -> torch.Tensor:
-    """vllm's fp32 gumbel noise for every (row, token): seed and pos [m] int64."""
+    """vllm's fp32 gumbel noise for every (row, token): seed (the row's request seed) and pos [m] int64."""
     keys = torch.arange(vocab, dtype=torch.int64, device=seed.device).unsqueeze(0)
     u = murmur3_uniform32(seed.long().unsqueeze(1), pos.long().unsqueeze(1), keys)
     return -torch.log(-log1p_neg_stable(u))
@@ -118,17 +129,20 @@ def softcap_bf16(logits_raw: torch.Tensor, cap: float) -> torch.Tensor:
     return torch.tanh(logits_raw / cap) * cap
 
 
-def noised_scores(logits: torch.Tensor, seed, pos, temperature) -> torch.Tensor:
-    scaled = logits.float() / temperature.float().unsqueeze(1)
-    return scaled + gumbel_noise(seed, pos, logits.shape[1])
+def noised_scores(logits, idx_mapping, temperature, seed, pos) -> torch.Tensor:
+    """the scores gumbel_sample takes the argmax of at apply_temperature=False: the processed logits, plus the noise
+    on every row whose request has a nonzero temperature."""
+    request = idx_mapping.long()
+    noise = gumbel_noise(seed[request], pos, logits.shape[1])
+    sampling = (temperature[request] != 0).unsqueeze(1)
+    return torch.where(sampling, logits.float() + noise, logits.float())
 
 
-def vocab_pass_ref(logits, seed, pos, temperature) -> dict:
-    """the sample, its log-prob (fp64 truth) and its rank; temperature > 0 for every row."""
-    scores = noised_scores(logits, seed, pos, temperature)
+def vocab_pass_ref(logits, idx_mapping, temperature, seed, pos) -> dict:
+    """the sample, its log-prob (fp64 truth) and its rank, on processed fp32 logits."""
+    scores = noised_scores(logits, idx_mapping, temperature, seed, pos)
     sampled = scores.argmax(dim=-1)
-    processed = logits.double() / temperature.double().unsqueeze(1)
-    logprob = processed.gather(1, sampled.unsqueeze(1)).squeeze(1) - torch.logsumexp(processed, dim=-1)
-    chosen = logits.gather(1, sampled.unsqueeze(1))
-    rank = (logits >= chosen).sum(dim=-1)
+    truth = logits.double()
+    logprob = truth.gather(1, sampled.unsqueeze(1)).squeeze(1) - torch.logsumexp(truth, dim=-1)
+    rank = (logits >= logits.gather(1, sampled.unsqueeze(1))).sum(dim=-1)
     return {"sampled": sampled, "logprob": logprob, "rank": rank, "scores": scores}

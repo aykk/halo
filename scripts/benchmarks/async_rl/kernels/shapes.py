@@ -53,6 +53,19 @@ def vocab_shape(m: int) -> VocabShape:
     return VocabShape(m=m, vocab=VOCAB)
 
 
-# small enough for triton's cpu interpreter, with the real structure: top-8 of more experts than 8, gated rows
-CPU_MOE = (MoeShape(m=3, k=128, n=32, experts=16, top_k=8), MoeShape(m=8, k=256, n=64, experts=16, top_k=8))
-CPU_VOCAB = (VocabShape(m=8, vocab=3000), VocabShape(m=16, vocab=8192))
+# decode batches a candidate must handle; larger batches (prefill) stay on stock in the server
+MAX_M = 64
+# request slots the sampler's per-request tables hold; rows reach them through idx_mapping
+REQUEST_SLOTS = 64
+MAX_CONFIGS = 6
+MAX_ROUND_CONFIGS = 72
+
+# small enough for triton's cpu interpreter, with the real structure: top-8 of more experts than 8, dimensions that are
+# not powers of two (the real n = 352 = 11 x 32 and k = 2816 = 22 x 128 leave ragged tiles), m = 1 and m = 31, and the
+# full 128 experts once so the last expert id is reached
+CPU_MOE = (
+    MoeShape(m=1, k=176, n=44, experts=16, top_k=8),
+    MoeShape(m=31, k=352, n=88, experts=128, top_k=8),
+    MoeShape(m=8, k=256, n=64, experts=16, top_k=8),
+)
+CPU_VOCAB = (VocabShape(m=8, vocab=3000), VocabShape(m=17, vocab=8195))

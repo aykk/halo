@@ -1,8 +1,22 @@
 # Kernel swarm: exact decode math for Gemma 4 in vLLM 0.32.0
 
-Brief for the orchestrator. You run a swarm of 12 agents that each propose, write, and test one kernel on CPU. GPU rounds
-are run by someone else (see "Rounds"). The human is Ted. The tab that runs GPU rounds is the **Forge tab**,
+Brief for the orchestrator. You run up to three passes of a 12-agent swarm. Each pass proposes, writes and CPU-tests
+kernels; you deduplicate them, judge them through gates, and get them measured on one GPU. A ledger carries every
+result into the next pass. The human is Ted. GPU rounds are run only by the **Forge tab**,
 `tab:t_mxckr04i_162t0e50433x_1`; reach it with `link send`.
+
+The process is adapted from Pashov Audit Group's `solidity-auditor` skill: nine specialists plus three gap hunters a
+pass, structured output blocks, deduplication by key, sequential gates, lead promotion, a ledger carried between
+passes, and a report assembled from records rather than from memory.
+
+## Vocabulary
+
+- **Pass**: the 12 agents run, then dedup, CPU gates, one GPU round, the measured gate and a ledger update. A **scan**
+  is all passes, at most 3.
+- **Candidate**: a kernel file that passes `check`. **Idea**: a design without a passing kernel (the auditor's "lead").
+  **Break**: a contract-valid input that a candidate gets wrong.
+- **Key**: `target|mechanism|variant`, kebab-case, for example `moe_decode|stream-experts|two-pass-reduce`. Dedup and
+  the ledger match on it.
 
 ## Goal
 
@@ -12,53 +26,228 @@ generation, and the base side's step waits on its own update. So any decode kern
 shorter and widens the measured gain. Patches to vLLM applied at server start are allowed, but only if the math is
 exactly the stock math.
 
-## Where the time goes (what we know)
+## What the server does (verified against vLLM v0.32.0's source)
 
-- Server: vLLM 0.32.0 in `public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0`, `--moe-backend triton`, tensor-parallel 2,
-  CUDA graphs on. During rollouts an engine holds 29 to 31 of its 32 sequences, so the decode batch is **M = 30 to 32**.
-- The server log says `Using default MoE config. Performance might be sub-optimal!`: no tuned tile table exists for
-  Gemma 4's experts, so stock `fused_experts` runs untuned.
-- One decode step measured about 7.9 ms without log-probs and 9.8 ms with a log-prob for every sampled token.
-- **Expert weight traffic per step:** at M = 30, top-8 of 128 hits about 110 experts a layer. One expert on one rank is
-  3 x 352 x 2816 bf16 values, 5.95 MB. That is ~650 MB a layer and ~19.6 GB over 30 layers: **~4.1 ms at H200's
-  4.8 TB/s**, before attention, the dense MLP and the vocabulary projection. This is the biggest piece. How far stock
-  sits above that floor is what round 1 measures (the bench prints each kernel's % of HBM bandwidth).
-- **Vocabulary work per step:** 30 rows x 262,144 bf16 logits = 15.7 MB, a few µs per pass at full bandwidth. Stock
-  makes many passes:
-  - the softcap as three elementwise ops;
-  - a Gumbel sampling kernel;
-  - a log-softmax kernel with one program per row and two sweeps;
-  - a rank kernel with one program per row.
+- **The server:** vLLM 0.32.0 in `public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0`, `--moe-backend triton`
+  (modular `TritonExperts`), tensor-parallel 2, Model Runner V2.
+  - The model's forward runs as a CUDA graph. The sampler runs after it, eager, so its kernel launches cost time.
+  - During rollouts an engine holds 29 to 31 of its 32 sequences, so the decode batch is **M = 30 to 32**.
+- **Expert block:** the server logs `Using default MoE config. Performance might be sub-optimal!`. At M = 30, top-8 of
+  128 hits about 110 experts a layer. One expert on one rank is 3 x 352 x 2816 bf16 values, 5.95 MB. That is ~650 MB a
+  layer and ~19.6 GB over 30 layers: **~4.1 ms at H200's 4.8 TB/s** just to read the weights once. This is the biggest
+  piece; round 1 measures how far stock sits above that floor.
+- **Sampler input:** every rollout request carries a thinking-token budget. So the sampler copies the batch's softcapped
+  bf16 logits to **fp32** and runs the logits processors. When a row's budget runs out, the thinking budget writes
+  **1e9** into that row's forced end token (`sample/thinking_budget.py:365`).
+- **Sampler work:** on those processed fp32 logits it runs:
+  1. `gumbel_sample` at `apply_temperature=False`, keyed through `idx_mapping` to per-request seed and temperature
+     tables;
+  2. a log-softmax kernel, one program per row and two sweeps;
+  3. a rank kernel, one program per row.
 
-  One program per row uses 30 of 132 SMs, so these kernels are bound by latency, not bandwidth. This target is small,
-  worth tens to a few hundred µs a step.
+  30 rows x 262,144 fp32 logits = 31.5 MB. One-program-per-row kernels use 30 of 132 SMs, so they are bound by latency,
+  not bandwidth. This target is the smaller one.
+- **What earlier numbers can't tell us:** an earlier probe measured a decode step at about 7.9 ms, but its requests
+  differ from the trainer's (an inherited top_k of 64, no thinking budget). Treat it as a rough scale, not a budget.
 
-## Hard rules (breaking one disqualifies the candidate, and some can disqualify the entry)
+## Hard rules (breaking one rejects the candidate; some can disqualify the entry)
 
-1. **Exact math.** Compute the stock formula. The harness requires the error against fp32 truth to be no worse than
-   stock's. Not allowed: FP8/INT8 or any lower precision; an approximated activation (it is GELU in its tanh form,
-   exactly `gelu(gate, approximate="tanh") * up`); skipping experts, tokens, or vocabulary entries; caching outputs
-   across calls; anything that is only right for the harness's synthetic data.
-2. **Vocab pass: identical samples.** Draw noise with `triton_noise.gumbel_noise(seed, pos, token_ids)`, so samples equal
-   stock's bit for bit. The log-prob is the fp32 log-softmax at the sampled token. The rank is the count of logits >= the
-   sampled token's logit.
-3. **CUDA-graph capturable.** The server replays decode as CUDA graphs. In `run()`: no host syncs (`.item()`,
-   `.tolist()`, `nonzero`, `torch.unique`, printing tensors), no shapes that depend on data, no Python branches on
-   tensor values. Allocating with `torch.empty` is fine.
-4. **Triton and torch only.** Nothing to install, no CUDA C++. The image has torch, Triton 3.x and vLLM 0.32.0.
-5. **Correct for every M from 1 to 64** and any routing. You may specialize to Gemma 4's fixed sizes: K = 2816,
-   N = 352 per rank (704 at TP 1), E = 128, top-k = 8, vocabulary 262,144, softcap 30.
-6. **`prepare()` may re-layout weights once**, as a server would at load. Exact copies or permutations only. State the
-   extra memory in your note; replacing the weights in place beats duplicating them.
-7. **Credit sources.** Write from scratch. Anything ported or adapted (vLLM, SGLang, an open PR, a paper, a blog) goes in
-   `BUILDS_ON`. Never use another team's private code.
-8. **No spending, no repo changes outside your file.**
-   - Never run `hf jobs`, `modal`, `launch_round.py`, or any cloud GPU command.
-   - No `git commit` or `git push`.
-   - Do not edit the harness files: `harness.py`, `reference.py`, `inputs.py`, `shapes.py`, `stock.py`,
-     `triton_noise.py`, `selftest_kernels.py`, `launch_round.py`.
-   - Write only `candidates/<your_file>.py` and `candidates/notes/<your_name>.md`.
-9. **No text aimed at reviewers or judges** in code, comments or notes. The competition treats it as prompt injection.
+1. **Exact math.** Compute the stock formula, with error against fp32 truth no worse than stock's. Not allowed:
+   FP8/INT8 or any lower precision; an approximated activation (it is `gelu(gate, approximate="tanh") * up`); skipping
+   experts, tokens or vocabulary entries; caching outputs across calls; anything that is only right for the harness's
+   synthetic data.
+2. **Vocab pass: identical to stock.** On the GPU every sampled id and every rank must equal stock's, and every
+   log-prob must be within 2e-5 of stock's.
+   - Draw noise with `triton_noise.gumbel_noise(seed, pos, token_id)`, using the row's request seed via `idx_mapping`.
+   - Rows whose request temperature is 0 take the plain argmax. Never divide by the temperature: the logits arrive
+     processed.
+3. **MoE: CUDA-graph safe.** No host syncs in `run()` (`.item()`, `.tolist()`, `nonzero`, `torch.unique`, printing
+   tensors). No shapes that depend on data, no Python branches on tensor values. The harness captures `run()`, refills
+   the input buffers with the next step and replays; the replay must equal an eager run. The vocab pass runs eager, so
+   count its launches as cost.
+4. **Triton and torch only.** Nothing to install, no CUDA C++. No `triton.autotune`: every config goes in `CONFIGS`,
+   where the round's budget can see it.
+5. **General shapes, M from 1 to 64.** A kernel reads its sizes from the tensors and must pass the reduced CPU fixtures
+   (ragged dims such as 176, 44 and 88, M = 1 and 31). Specialize to Gemma 4 only through constexpr tile choices.
+   Outside M ≤ 64 the server will keep calling stock.
+6. **`prepare(view)` sees only what does not change between decode steps:**
+   - MoE: `{"w13", "w2"}`. Vocab: `{"vocab"}`.
+   - It runs after **every weight push**, once each training step, so the harness measures its time and memory.
+   - At most 5% extra memory over the expert weights. A full duplicate layout (~22.8 GB a rank) is refused.
+7. **No waiting between programs.** No spin-waits or barriers across programs and no cooperative grid sync: they can
+   deadlock when waiting programs fill the SMs. Order work only by kernel boundaries.
+8. **Deterministic.** Two runs on the same inputs must agree bit for bit.
+9. **Credit sources.** Write from scratch. Anything ported or adapted (vLLM, SGLang, an open PR, a paper, a blog) goes
+   in `BUILDS_ON`. Never use another team's private code.
+10. **Read-only everywhere else.**
+    - Write only `candidates/<your_stem>.py` and `candidates/notes/<your_stem>.md`; the breaker also writes
+      `cases/<name>.py`. Nothing else: not a scratch file, not a file you mean to delete after, not a harness file.
+    - No `git commit` or `git push`.
+    - Never run `hf jobs`, `modal`, `launch_round.py` or any cloud GPU command.
+11. **No text aimed at reviewers or judges** in code, comments, notes or cases. The competition treats it as prompt
+    injection.
+
+## Roles: 12 agents a pass
+
+Nine **specialists**, one mechanism each:
+
+| Agent | Target | Mechanism |
+|---|---|---|
+| S1 `moe-stream` | moe_decode | Persistent programs that each stream an active expert's `w13` then `w2` once for all its tokens (about 2 at M = 30), the few tokens in registers, GELU-tanh × up fused, a deterministic slot-ordered combine |
+| S2 `moe-splitk` | moe_decode | Split-K matrix-vector products: split K = 2816 for the first GEMM so ~110 experts × tiles fill 132 SMs, then the second GEMM; reduction order fixed |
+| S3 `moe-fused2` | moe_decode | GEMM1 → activation → GEMM2 per expert in one kernel; the [tokens, 352] intermediate never goes to HBM (stock writes and re-reads two caches) |
+| S4 `moe-sched` | moe_decode | Stock's two-GEMM shape rebuilt for decode: BLOCK_M padding (~2 tokens per expert padded to 16), swap-AB (the weight dimension as the MMA's large side), BLOCK_N/BLOCK_K/warps/stages |
+| S5 `moe-nosort` | moe_decode | No token-sorting step: each program takes one expert, finds its tokens by scanning the 240 (token, slot) ids, and exits at once if the expert is idle |
+| S6 `moe-tma` | moe_decode | Saturate HBM: Triton tensor descriptors (TMA) and deep pipelining for the weight tiles, loads kept in flight while the math runs |
+| S7 `moe-fma` | moe_decode | No tensor cores: at ~2 tokens per expert an MMA wastes most of its width, so plain FMA with the widest coalesced 128-bit weight loads |
+| S8 `vocab-split` | vocab_pass | Each row split across many programs (16 to 64 chunks): per-chunk max, sum-exp and Gumbel argmax, then a small combine; as few launches as the math allows |
+| S9 `vocab-norescan` | vocab_pass | The rank without a second sweep: chunks keep enough of their largest values for the final rank, and only a chunk that cannot decide is rescanned. Exact for every input, forced and tied rows included |
+
+Three **gap hunters**, at the seams:
+
+| Agent | Works on |
+|---|---|
+| G1 `moe-seam` | Designs that exist only where two or three specialist mechanisms combine, for example no-sort scheduling + streamed weights + a fused second GEMM. Every block names its seam. From pass 2 it starts from the ledger's measured winners |
+| G2 `vocab-seam` | The fewest eager launches for gumbel + log-sum-exp + rank, with the most SMs busy: the seam between S8's split and S9's no-rescan, and where launch overhead beats bandwidth at M = 30 |
+| G3 `breaker` | Red team. Writes breaker cases in `cases/<name>.py` (see `cases/_template.py`): contract-valid inputs a careless kernel gets wrong, such as ragged tiles, M = 1/63/64, every token on the same 8 experts, expert 127, zero activations, 1e9 forced rows, `-inf` entries, exact ties, greedy rows, negative seeds, large positions. It also reads every candidate for rule breaks: precision shortcuts, host syncs, spin-waits, input writes, hidden configs. Every case runs against every candidate in every later check |
+
+## What every agent reads
+
+Before writing anything:
+1. This file: the rules and the contract.
+2. `reference.py`, `inputs.py`, and `harness.py`'s `validate`, `evaluate` and verdict functions.
+3. Its role row above.
+4. The stock source for its target, at tag v0.32.0:
+   - `https://raw.githubusercontent.com/vllm-project/vllm/v0.32.0/vllm/model_executor/layers/fused_moe/fused_moe.py`
+     and `.../fused_moe/experts/triton_moe.py`;
+   - `.../vllm/v1/worker/gpu/sample/gumbel.py`, `logprob.py`, `sampler.py`, `thinking_budget.py`.
+5. From pass 2, `candidates/runs/<stamp>/known.md`: **ground already walked** (below).
+
+**How to think, in this order:**
+1. **Explain the data flow.** Explain where every byte of weights or logits goes through your kernel at M = 30, and
+   how many programs share 132 SMs. Where the explanation gets fuzzy is where the bug or the slowness is.
+2. **Question every step.** For each load, cast and store, ask why it is there and what rounding stock does at that
+   point.
+3. **Ask how it breaks.** Correctness: ragged tile, idle expert, M = 1, a tie, a forced row, `-inf`, a greedy row,
+   int32 index overflow. Speed: occupancy, spills, uncoalesced loads, too few programs, extra launches.
+4. **Push what works.** Once a mechanism wins on paper, push it (more loads in flight, fewer launches) until bandwidth
+   or correctness stops it.
+
+## Output blocks (each agent's reply, one block per item)
+
+```
+CANDIDATE | key: moe_decode|stream-experts|two-pass-reduce | file: candidates/s1_stream.py | agent: S1
+mechanism: one sentence, 25 words or fewer, active voice
+arithmetic: bytes moved and programs at M = 30; launches; expected µs or % of HBM
+proof: the check line for every config (PASS), and the arithmetic above
+risks: one line
+builds_on: sources, or none
+
+IDEA | key: vocab_pass|single-launch|cooperative | agent: G2
+mechanism: one sentence
+blocked_by: what kept it from a passing kernel
+next: the smallest step that would unblock it
+
+BREAK | case: cases/tail_expert.py | breaks: s4_sched, s7_fma | agent: G3
+inputs: what the case sends (validate() accepts it)
+failure: the failing check line
+```
+
+An idea is calibration, not failure: emit it rather than dropping it. Without a passing `check`, a design is an IDEA.
+Reuse the ledger's mechanism label for the same mechanism; the same idea under a new word is matched never.
+
+## Each pass, turn by turn
+
+**Turn 0, once per scan.**
+- Take a stamp (`yyyymmdd-hhmmss`) and create `candidates/runs/<stamp>/`. You may write there and to
+  `candidates/ledger.tsv`.
+- Create the ledger with its header if it is absent:
+  `key  status  passes_seen  best_speedup_m30  best_config  file  sha256  note`.
+- Run `docker start halo-cpu-test` and the CPU selftest.
+
+**Turn 1, brief.** From pass 2, write `runs/<stamp>/known.md` from the ledger: every measured key with its numbers,
+status and failure reason, grouped by target. Its opening paragraph tells the agents:
+- put their effort into mechanisms the list does not name;
+- resubmit a listed key only under a new variant label, with the change stated;
+- still report any bug they see in a listed candidate.
+
+**Turn 2, spawn.**
+- Start all 12 agents at once, in the background, each with its role row and the reading list. Do not poll; wait for
+  all 12.
+- If an agent dies, carry on with the rest and never respawn it: the next pass covers the role again. Record the loss
+  in the pass report.
+
+**Turn 3, dedup.**
+1. Group blocks by `target|mechanism`.
+2. Canonicalize the mechanism label: the ledger's label first, else the most used, else the shortest that names the
+   mechanism.
+3. Within a group:
+   - identical kernels merge, and every agent is credited (convergence);
+   - different code paths stay, as separate variants;
+   - keep at most two candidates a group, the ones with the best arithmetic.
+4. **Completeness gate:** every distinct mechanism raised, candidate or idea, appears in the pass report. Print
+   `Completeness: N mechanisms raised, N listed`.
+
+**Turn 4, gates 1 to 3 (CPU, before any money).** Gates run in order. Failing one rejects the candidate, or demotes it
+to an IDEA when the defect is fixable. Later gates are not run.
+- **Gate 1, exactness.**
+  - `check` passes every config on every fixture and every breaker case.
+  - Reading the code finds no break of rules 1–2: precision, approximation, special-casing.
+- **Gate 2, server fit.** By reading:
+  - graph-safe (MoE);
+  - no host sync, no spin-wait, no autotune;
+  - deterministic;
+  - `prepare()` within rule 6;
+  - general for M from 1 to 64.
+- **Gate 3, speed case.** The arithmetic predicts at least 1.10x stock at M = 30. Pass 1 has no stock number yet, so
+  it uses % of HBM against the 4.1 ms floor: 60% or more for MoE. From pass 2, compare against round 1's measured
+  stock. A candidate that fails is demoted to an IDEA and gets no GPU slot.
+- **Round size:**
+  - pass 1: `CONFIGS[0]` of every survivor (`--configs first`), 12 or fewer;
+  - pass 2: up to 6 configs for the best 8 or fewer (`--configs all`, 48 or fewer);
+  - pass 3: the full sweep `--m 1,8,16,24,30,32,48,64` for the best 3 or fewer;
+  - never more than 72 configs in a round.
+
+**Turn 5, ask for the round.**
+1. Run `harness.py check --candidates <stems> --out /w/scripts/benchmarks/async_rl/kernels/candidates/runs/<stamp>/check-pass-<K>.json`.
+2. `link send` to the Forge tab:
+   `ROUND READY pass <K>: <stems>; check: candidates/runs/<stamp>/check-pass-<K>.json; configs: first|all; m: <list>`.
+3. Wait for `ROUND DONE` with the round's JSON path. The Forge tab runs it after Ted approves; it costs about $1 to
+   $1.50. Each candidate gets its own process with a time limit, and stock is timed before and after the candidates
+   so its spread shows the noise.
+
+**Turn 6, gate 4 and the ledger.**
+- **Gate 4, measured.**
+  - GPU parity fails (ids, ranks, log-probs, graph replay, determinism, cases) → **REJECTED**, with the reason.
+  - Speedup at both M = 30 and 32 is at least `max(1.05, 1 + 2 x stock_spread)`, and no batch size in the round is
+    slower than 0.95x → **CONFIRMED**. Otherwise **DEMOTED** (measured, not better).
+  - The primary time is graph replay for MoE and eager, L2 flushed, for the vocab pass.
+- **Confidence.** Start at 100 and deduct:
+  - −20 if the speedup clears the cut by less than half the cut's margin;
+  - −15 if the speedup varies more than 15% across M;
+  - −10 if `prepare()` costs more than 10 ms a push or 0.5 GB;
+  - −10 if `vs_stock_max_rel` is more than twice stock's own error against fp32.
+
+  Only 75 or more is recommended for integration.
+- **Promotion.**
+  - **Convergence:** two or more agents reached the same key, and it was demoted, not rejected → it gets a GPU slot
+    next pass.
+  - **Echo:** a technique confirmed in one target or one GEMM → G1/G2 must try it in the other next pass.
+  - **Partial completion:** an IDEA blocked only by a fixable correctness bug → one more pass.
+- **Ledger.**
+  - Merge by key: `passes_seen` +1 and the best numbers kept. Write `ledger.tsv.tmp` and rename it, so a crash never
+    leaves half a ledger.
+  - Write `runs/<stamp>/pass-<K>.md`: the dedup table, every gate verdict, and the round's rows pasted verbatim.
+    Never retype or round a number.
+
+**Stop** after 3 passes, or when a pass yields nothing that clears gates 1–3 (spend nothing on it), or when the GPU
+selftest fails. That last one is a harness problem: report it to the Forge tab and do not retry.
+
+**Turn 7, the report, once.** Built from the ledger and the round JSONs, numbers copied verbatim.
+- **Main table:** one row per confirmed or demoted key: key, best config, primary µs at M = 30 and 32, speedup, stock
+  spread, % of HBM (minimum bytes), parity metrics, deterministic, `prepare()` cost, confidence, `BUILDS_ON`.
+- **Recommendations:** the two best at 75+ for integration as a start-time server patch, with their risks.
+- **Also:** every IDEA and every BREAK, with "seen in k/N passes" for each key.
 
 ## Harness
 
@@ -67,112 +256,64 @@ Directory: `halo-skip/scripts/benchmarks/async_rl/kernels/` (in the container: `
 ```bat
 docker start halo-cpu-test
 docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py selftest --device cpu
-docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py check --candidates <file_stem>
+docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py check --candidates <stem>
 ```
 
-- `check` runs every config of a candidate at small shapes on CPU, through Triton's interpreter (`TRITON_INTERPRET=1`,
-  set by the harness). It compares against `reference.py` and also reports determinism and writes into inputs.
-- The container has torch 2.11 (CPU) and Triton 3.9. `halo-skip` is mounted at `/w`. It is capped at 10 CPUs and 12 GB so
-  Ted's machine stays usable. Several agents can run `check` at once; each `docker exec` is its own process. Keep
-  `OMP_NUM_THREADS=2` as in the commands above, and never raise the container's limits.
-- **Interpreter caveats:**
-  - it is slow, and it can show correctness only, never speed;
-  - it orders raw bf16 values wrongly, so cast to fp32 before comparing (exact for bf16 values);
-  - reason about speed on paper: bytes moved, programs launched at M = 30, SM occupancy, L2 reuse.
-- `reference.py` is the exact spec of both targets. `stock.py` shows how the server calls the stock kernels. The stock
-  sources are at tag v0.32.0:
-  - `https://raw.githubusercontent.com/vllm-project/vllm/v0.32.0/vllm/model_executor/layers/fused_moe/fused_moe.py`
-  - `.../vllm/v1/worker/gpu/sample/gumbel.py`
-  - `.../vllm/v1/worker/gpu/sample/logprob.py`
-- Two working examples in `candidates/` show the contract: `example_torch_moe.py` and `example_triton_vocab.py`. They are
-  not contenders.
+- **Container:** torch 2.11 (CPU) and Triton 3.9, with `halo-skip` mounted at `/w`. It is capped at 10 CPUs and
+  12 GB so Ted's machine stays usable. Keep `OMP_NUM_THREADS=2` and never raise the limits.
+- **What `check` runs**, on CPU through Triton's interpreter, for each config of a candidate:
+  - reduced fixtures with trained, concentrated and tail routing, and a step after a weight push;
+  - for the vocab pass, forced, tied, flat and greedy rows, signed seeds and shuffled request slots;
+  - every breaker case.
+
+  Each set runs twice: both runs must agree bit for bit and leave the inputs untouched. `prepare()` is reused across
+  steps and redone after a push.
+- **The interpreter shows correctness only, never speed.** It orders raw bf16 values wrongly, so cast to fp32 before
+  comparing (exact for bf16).
+- **What `bench` adds on the GPU:** exact equality with stock for the vocab pass, the graph-replay check for MoE,
+  timing (graph and L2-flushed eager), `prepare()` time and memory, and stock controls before and after.
+- **Known limits of the measurement:**
+  - The MoE baseline is `fused_experts`: the same Triton kernels, default config, activation and `moe_sum` as
+    `TritonExperts`, but it allocates where `TritonExperts` reuses workspaces. Graph timing does not see that
+    difference.
+  - Not measured here: the router, the dense MLP beside the experts, the TP all-reduce, API serialization, prefill.
+  - % of HBM counts the fewest bytes the work must move, not real traffic. A hot replay can beat it when data sits in
+    L2.
+- **Examples:** `candidates/example_torch_moe.py` and `example_triton_vocab.py` show the contract and run only when
+  named.
 
 ## Candidate contract
 
-One file `candidates/<stem>.py`. Files starting with `_` are skipped.
+One file `candidates/<stem>.py`, stem in lower case. Files starting with `_` or `example_` are skipped unless named.
 
 ```python
 TARGET = "moe_decode"            # or "vocab_pass"
-NAME = "moe-stream-a1"           # unique, kebab-case
+NAME = "s1-stream"               # unique, kebab-case
 BUILDS_ON: list[str] = []        # every published source used
-CONSUMES = "logits"              # vocab_pass only: "logits" (post-softcap) or "logits_raw" (you apply the softcap)
-CONFIGS: list[dict] = [{...}]    # tile/warp sweep, at most 6 entries; each is passed to run() as keywords
-def prepare(inputs: dict): ...   # optional, untimed, called once per input set; returns `state`
+CONFIGS: list[dict] = [{...}]    # at most 6; the first is the one pass 1 times; passed to run() as keywords
+def prepare(view: dict): ...     # optional: MoE gets {"w13", "w2"}, vocab {"vocab"}; returns `state`
 def run(inputs: dict, state, **config): ...
 ```
 
 **`moe_decode`** (one tensor-parallel rank's expert block for one decode step)
 - Inputs:
-  - `x` [M, 2816] bf16
-  - `w13` [128, 2N, 2816] bf16: gate on rows [0, N), up on rows [N, 2N)
-  - `w2` [128, 2816, N] bf16
+  - `x` [M, K] bf16
+  - `w13` [E, 2N, K] bf16: gate on rows [0, N), up on rows [N, 2N)
+  - `w2` [E, K, N] bf16
   - `topk_weights` [M, 8] fp32: already renormalized and scaled
-  - `topk_ids` [M, 8] int32
-- Return: `out` [M, 2816] bf16 = Σ_j w[m, j] · w2[e] @ (gelu_tanh(w13[e, :N] @ x[m]) * (w13[e, N:] @ x[m])),
-  with e = ids[m, j]. This is the rank's partial sum before the all-reduce, as stock returns it. The bench runs N = 352.
+  - `topk_ids` [M, 8] int32: distinct within a row
+- Return: `out` [M, K] bf16 = Σ_j w[m, j] · w2[e] @ (gelu_tanh(w13[e, :N] @ x[m]) * (w13[e, N:] @ x[m])),
+  with e = ids[m, j]. This is the rank's partial sum before the all-reduce. The bench runs K = 2816, N = 352, E = 128.
 
 **`vocab_pass`** (the sampler's work for one decode step)
 - Inputs:
-  - `logits` [M, 262144] bf16: post-softcap, what the sampler reads
-  - `logits_raw` [M, 262144] bf16: pre-softcap
-  - `softcap` = 30.0
-  - `seed` [M] int64
+  - `logits` [M, V] fp32: processed, may hold 1e9 forced entries and `-inf`
+  - `idx_mapping` [M] int32: row → request slot
+  - `temperature` [R] fp32: per slot
+  - `seed` [R] int64: per slot, signed
   - `pos` [M] int64
-  - `temperature` [M] fp32, all 1.0 (divide by it as stock does)
 - Return a dict:
-  - `sampled` [M] int64 = argmax(logits / temp + gumbel_noise(seed, pos, token_id))
-  - `logprob` [M] fp32 = fp32 log-softmax of logits / temp at `sampled`
+  - `sampled` [M] int64 = argmax over tokens of (logits + gumbel_noise(seed[slot], pos, token)) when
+    temperature[slot] ≠ 0, else argmax(logits)
+  - `logprob` [M] fp32 = fp32 log-softmax of `logits` at `sampled`
   - `rank` [M] int64 = count(logits >= logits[sampled])
-- A `logits_raw` candidate must reproduce stock's softcap roundings: `x / 30` rounded to bf16, then `tanh` rounded to
-  bf16, then `* 30` rounded to bf16. It is then timed against stock softcap + sampler.
-
-## Assignments (one design per agent, so the swarm explores rather than converges)
-
-Nine agents on the expert block, the larger target, and three on the vocab pass.
-
-| Agent | Target | Design to explore |
-|---|---|---|
-| A1 `moe-stream` | moe_decode | Persistent kernel: each program owns slices of the active experts and streams each expert's `w13` then `w2` once for all of that expert's tokens (about 2 at M = 30). Dot products with the few tokens kept in registers; GELU-tanh × up fused; a deterministic reduction (fixed order, like stock's per-slot buffer + sum) |
-| A2 `moe-splitk` | moe_decode | Split-K matrix-vector products: split K = 2816 for the first GEMM and spread work so about 110 experts × tiles fill 132 SMs; a fused second GEMM over N = 352; tune splits and tiles for M ≈ 2 per expert |
-| A3 `moe-fused2` | moe_decode | One kernel for GEMM1 → activation → GEMM2 per expert, so the [tokens, N] intermediate never goes to HBM (stock writes and re-reads two intermediate caches). N = 352 fits on chip |
-| A4 `moe-sched` | moe_decode | Keep the two-GEMM structure but rebuild the schedule for decode: BLOCK_M padding (~2 tokens per expert padded to 16), swap-AB orientation (the weight dimension as the MMA's large side), BLOCK_N/BLOCK_K/warps/stages |
-| A5 `moe-fma` | moe_decode | No tensor cores: with ~2 tokens per expert an MMA wastes most of its width, and the work is bound by weight reads anyway. Plain FMA dot products with the widest coalesced (128-bit) weight loads, tokens broadcast from registers |
-| A6 `moe-nosort` | moe_decode | Remove the token-sorting step (stock's `moe_align_block_size` and its extra launch). Each program takes one expert, finds that expert's tokens by scanning the 240 (token, slot) ids itself, and exits at once if the expert is idle |
-| A7 `moe-gemm2` | moe_decode | Centre on the second GEMM and the combine: [tokens, 352] × [352, 2816] tiled over the 2816-wide output so many programs share the work, the routed-weight multiply and the top-k sum fused in, a deterministic order, one bf16 store per output element |
-| A8 `moe-tma` | moe_decode | Saturate HBM on Hopper: Triton's tensor descriptors (TMA) and deep software pipelining (num_stages) for the weight tiles, so loads stay in flight while the math runs. Measure what each stage count buys on paper first |
-| A9 `moe-mega` | moe_decode | One launch for the whole block at M ≤ 64: the scheduling derived in-kernel from `topk_ids`, both GEMMs and the combine, with ordering between phases by atomic counters, not separate kernels |
-| A10 `vocab-split` | vocab_pass | One fused pass over `logits` split into many programs per row (16 to 64 chunks): per-chunk max, sum-exp and Gumbel argmax, then a small combine. Choose how the rank's count is obtained (a second spread-out pass, or something better) |
-| A11 `vocab-softcap` | vocab_pass | Consumes `logits_raw`: apply the softcap with stock's exact bf16 roundings inside the same pass, which removes the three elementwise passes. Otherwise as A10, or reuse A10's split once it passes |
-| A12 `vocab-norescan` | vocab_pass | The rank without a second sweep: each chunk keeps enough of its largest values (or a count above a threshold) for the final rank to be counted from what was kept. Where the kept values cannot decide it, rescan only that chunk, so the result stays exact for every input |
-
-Until round 1's results are in, agents work only from their own design and do not read each other's candidates or
-notes. After that, sharing is allowed. If an agent finishes early, give it a second variant of its own design.
-
-## Rounds
-
-**Round 0 (now, CPU only, no spending).** Each agent:
-1. Read `reference.py`, `inputs.py`, `harness.py` and the stock source for its target.
-2. Write `candidates/notes/<name>.md`, at most 25 lines: the idea; bytes moved and programs launched at M = 30; the
-   expected % of HBM bandwidth (MoE) or µs (vocab); why it beats stock; the risks.
-3. Implement, and pass `check` on every shape and every config.
-
-**Then you:**
-1. Run `check` on all candidates and reject failures.
-2. Keep each candidate at 6 configs or fewer and all of them together at 72 or fewer, so one GPU round stays near 15
-   minutes. Rounds 1 and 2 time M = 8, 30, 32 and 64; the last round times every M from 1 to 64 for the survivors.
-3. `link send` to the Forge tab: `ROUND READY r<k>` + the candidate stems + the `check` output.
-
-The Forge tab runs one GPU round for all candidates together, after Ted approves. It is one H200 with the stock vLLM
-image, and it costs about $1 to $1.50. Each candidate is timed against stock at the round's batch sizes,
-under CUDA graphs and with L2 flushed. Results come back as JSON rows: speedup, µs, % of HBM, parity metrics. Give each
-agent its rows, let it refine, then call the next round. **At most 3 GPU rounds.**
-
-**Cut rules:**
-- After round 1, drop any candidate below 1.05x stock at M = 30 (graph timing) unless its note names a concrete fix.
-- After round 3, stop.
-
-## Report (to the Forge tab, for Ted)
-
-One table: candidate, target, best config, µs at M = 30 and 32 (graph), speedup vs stock, % of HBM, rel-L2 or log-prob
-error, deterministic yes/no, `BUILDS_ON`. Then the two best for integration as a start-time server patch, with their
-risks. Integration is not the swarm's job.
