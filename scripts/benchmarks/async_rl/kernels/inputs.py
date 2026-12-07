@@ -57,8 +57,9 @@ def vocab_inputs(shape: VocabShape, seed: int = 0, device: str = "cpu", greedy: 
     the bf16 lm-head logits are softcapped as the logits processor does and copied to fp32. even rows hold a few
     strong candidates, as a model writing code has; odd rows are flat, so the noise decides the sample and a candidate
     that draws other noise, or none, fails. every fourth row is forced (its end token at 1e9, as the thinking budget
-    writes), one row holds an exact tie for its largest logit, and rows reach shuffled request slots whose seeds are
-    signed int64. greedy sets temperature 0 on the slots of every third row from row 1, rows the noise would decide."""
+    writes), one row holds an exact tie for its largest logit, one row holds -inf entries as a masking processor
+    writes, and rows reach shuffled request slots whose seeds are signed int64. greedy sets temperature 0 on the slots
+    of every third row from row 1 (rows the noise would decide) and on the tied row."""
     g = _generator(device, seed)
     raw = torch.randn(shape.m, shape.vocab, generator=g, device=device) * 2.5
     spikes = torch.randint(0, shape.vocab, (shape.m, 8), generator=g, device=device)
@@ -71,6 +72,10 @@ def vocab_inputs(shape: VocabShape, seed: int = 0, device: str = "cpu", greedy: 
         top = int(logits[2].argmax())
         twin = (top + 1 + int(torch.randint(0, shape.vocab - 1, (1,), generator=g, device=device))) % shape.vocab
         logits[2, twin] = logits[2, top].item()
+    if shape.m > 1:
+        masked = torch.rand(shape.vocab, generator=g, device=device) < 0.05
+        masked[logits[1].argmax()] = False
+        logits[1, masked] = float("-inf")
     forced = torch.arange(3, shape.m, 4, device=device)
     if forced.numel():
         ids = torch.randint(0, shape.vocab, (forced.numel(),), generator=g, device=device)
@@ -80,6 +85,7 @@ def vocab_inputs(shape: VocabShape, seed: int = 0, device: str = "cpu", greedy: 
     temperature = torch.ones(slots, dtype=torch.float32, device=device)
     if greedy:
         temperature[mapping[1::3].long()] = 0.0
+        temperature[mapping[2:3].long()] = 0.0
     return {
         "logits": logits,
         "idx_mapping": mapping,

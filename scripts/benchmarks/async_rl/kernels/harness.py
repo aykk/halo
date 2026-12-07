@@ -5,22 +5,28 @@ usage, from this directory:
   python harness.py selftest [--device cpu|cuda]
   python harness.py check [--candidates STEM,STEM] [--target moe_decode|vocab_pass] [--out check.json]
   python harness.py bench --candidates STEM,STEM [--m 8,30,32,64] [--configs first|all] [--seed N] [--out r.json]
+  python harness.py tune-stock [--m 8,30,32,64] [--out stock_tuned.json]
 
 check runs on cpu at small shapes with TRITON_INTERPRET=1 and needs no gpu; it also runs every breaker case in cases/.
-bench needs a cuda gpu and vllm 0.32.0 (the stock server image): it times stock twice per batch size and runs each
-candidate in its own process under a time limit, streaming one "ROW <json>" line per result. launch_round.py starts it
-on hf jobs and is not for the swarm's agents. examples run only when named.
+bench needs a cuda gpu and vllm 0.32.0 (the stock server image): it times stock (with its default tiles and, when
+stock_tuned.json exists, with tuned tiles) before and after the candidates, and runs each candidate in its own process
+under a time limit, streaming one "ROW <json>" line per result as it lands. tune-stock searches stock's own tile table
+for these shapes, the knob vllm reads from VLLM_TUNED_CONFIG_FOLDER. launch_round.py starts rounds on hf jobs and is not
+for the swarm's agents. examples run only when named.
 """
 
 import argparse
+import ast
 import hashlib
 import importlib
 import importlib.util
 import json
 import math
 import os
+import queue
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -53,11 +59,14 @@ LOGPROB_ATOL = 2e-5
 # cpu only: the interpreter's transcendental functions may move a near-tie; on gpu every id must equal stock's
 TIE_RTOL = 1e-5
 CANDIDATE_TIMEOUT_S = 600
+# prepare() may keep this much beyond the weights it views: 5% of the expert weights, or 16 mb for the vocab pass
+STATE_CAP_FRACTION, VOCAB_STATE_CAP = 0.05, 16 * 2**20
+STOCK_TUNED = HERE / "stock_tuned.json"
 
 
 def parse() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("selftest", "check", "bench", "bench-one"))
+    parser.add_argument("command", choices=("selftest", "check", "bench", "bench-one", "tune-stock"))
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
     parser.add_argument("--candidates", default="", help="comma-separated file stems; empty runs every contender")
     parser.add_argument("--target", default="", choices=("", *TARGETS))
@@ -179,6 +188,41 @@ def prepare_view(target: str, inputs: dict) -> dict:
     return {"vocab": inputs["logits"].shape[1]}
 
 
+def peek_target(path: Path) -> str | None:
+    """a candidate's TARGET read from its source without running it."""
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "TARGET" for t in node.targets):
+            return node.value.value if isinstance(node.value, ast.Constant) else None
+    return None
+
+
+def state_extra_bytes(state, view: dict) -> int:
+    """bytes of tensors prepare() keeps that do not share storage with the weights it viewed."""
+    owned = {v.untyped_storage().data_ptr() for v in view.values() if torch.is_tensor(v)}
+    seen, total, stack = set(), 0, [state]
+    while stack:
+        item = stack.pop()
+        if id(item) in seen:
+            continue
+        seen.add(id(item))
+        if torch.is_tensor(item):
+            if item.untyped_storage().data_ptr() not in owned:
+                total += item.untyped_storage().nbytes()
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set)):
+            stack.extend(item)
+        elif hasattr(item, "__dict__") and not isinstance(item, type):
+            stack.extend(vars(item).values())
+    return total
+
+
+def state_cap(target: str, view: dict) -> int:
+    if target == "moe_decode":
+        return int(STATE_CAP_FRACTION * (view["w13"].nbytes + view["w2"].nbytes))
+    return VOCAB_STATE_CAP
+
+
 def clone_out(out):
     if isinstance(out, dict):
         return {key: value.clone() if torch.is_tensor(value) else value for key, value in out.items()}
@@ -209,9 +253,11 @@ def moe_verdict(out, ref, base: tuple[float, float], shape: MoeShape, stock=None
     limit_max = max(MOE_MAX_FACTOR * base[1], MOE_MAX_FLOOR)
     ok = rel_l2 <= limit_l2 and max_rel <= limit_max
     reason = "" if ok else f"rel_l2 {rel_l2:.2e} (limit {limit_l2:.2e}), max_rel {max_rel:.2e} (limit {limit_max:.2e})"
-    verdict = {"pass": ok, "reason": reason, "rel_l2": rel_l2, "max_rel": max_rel, "stock_rel_l2": base[0]}
+    verdict = {"pass": ok, "reason": reason, "rel_l2": rel_l2, "max_rel": max_rel, "stock_rel_l2": base[0],
+               "stock_max_rel": base[1]}  # fmt: skip
     if stock is not None:
-        verdict["vs_stock_max_rel"] = ((out.float() - stock.float()).abs().max() / stock.float().abs().max()).item()
+        scale = stock.float().abs().max().clamp_min(1e-30)
+        verdict["vs_stock_max_rel"] = ((out.float() - stock.float()).abs().max() / scale).item()
     return verdict
 
 
@@ -276,37 +322,46 @@ def judge(target: str, out, inputs: dict, truth: dict, stock=None) -> dict:
 
 
 def evaluate(entry: dict, config: dict, sets: list[dict]) -> dict:
-    """parity on every input set. sets sharing a weights object share one prepare(), as the server reuses its state
-    across decode steps; a set with new weights (a push) gets a fresh prepare(). each set runs twice, and both runs must
-    agree bit for bit and leave the inputs untouched."""
+    """parity on every input set, built fresh for this candidate and config. sets sharing a weights tensor share one
+    prepare(), as the server keeps its state across decode steps. a set with a "push" writes new weights into those same
+    tensors in place first, as the server's weight sync does, and keeps the state: state computed from weight values
+    goes stale and fails. each set runs twice; both runs must agree bit for bit and leave the inputs untouched."""
     target, module = entry["target"], entry["module"]
     hook = getattr(module, "prepare", None)
     states: dict[int, object] = {}
     worst: dict = {"pass": True}
     for item in sets:
         inputs = item["inputs"]
+        for key, value in item.get("push", {}).items():
+            inputs[key].copy_(value)
         key = id(inputs["w13"]) if target == "moe_decode" else inputs["logits"].shape[1]
         before = snapshot(inputs)
         if key not in states:
-            states[key] = hook(prepare_view(target, inputs)) if hook else None
-        out = clone_out(module.run(inputs, states[key], **config))
+            view = prepare_view(target, inputs)
+            states[key] = hook(dict(view)) if hook else None
+            extra, cap = state_extra_bytes(states[key], view), state_cap(target, view)
+            worst["state_bytes"] = max(worst.get("state_bytes", 0), extra)
+            if extra > cap:
+                return {"pass": False, "reason": f"prepare() keeps {extra} bytes beyond the weights (cap {cap})",
+                        "set": item["label"]}  # fmt: skip
+        out = clone_out(module.run(dict(inputs), states[key], **config))
         verdict = judge(target, out, inputs, item["truth"], item.get("stock"))
-        again = clone_out(module.run(inputs, states[key], **config))
+        again = clone_out(module.run(dict(inputs), states[key], **config))
         if verdict["pass"] and not outputs_equal(out, again):
             verdict = {"pass": False, "reason": "two runs on the same inputs differ"}
         if verdict["pass"] and not unchanged(inputs, before):
             verdict = {"pass": False, "reason": "the candidate wrote into its inputs or prepare() view"}
         verdict["set"] = item["label"]
         if not verdict["pass"]:
-            return verdict
-        for metric in ("rel_l2", "max_rel", "logprob_err", "vs_stock_max_rel"):
+            return verdict | {"state_bytes": worst.get("state_bytes", 0)}
+        for metric in ("rel_l2", "max_rel", "logprob_err", "vs_stock_max_rel", "stock_rel_l2", "stock_max_rel"):
             if metric in verdict:
                 worst[metric] = max(worst.get(metric, 0.0), verdict[metric])
-        worst["stock_rel_l2"] = max(worst.get("stock_rel_l2", 0.0), verdict.get("stock_rel_l2", 0.0))
     return worst
 
 
-def cpu_sets(target: str) -> list[dict]:
+def cpu_sets(target: str) -> tuple[list[dict], list[dict]]:
+    """fresh input sets for one candidate config, so nothing one candidate does can reach another's."""
     sets = []
     if target == "moe_decode":
         for index, shape in enumerate(CPU_MOE):
@@ -314,8 +369,10 @@ def cpu_sets(target: str) -> list[dict]:
             for step, routing in enumerate(("trained", "trained", "concentrated", "tail")):
                 inputs = moe_inputs(shape, seed=10 * index + step, weights=weights, routing=routing)
                 sets.append({"label": f"{shape} {routing}#{step}", "inputs": inputs})
-            pushed = moe_inputs(shape, seed=10 * index + 9, weights=moe_weights(shape, 200 + index, "cpu"))
-            sets.append({"label": f"{shape} after a push", "inputs": pushed})
+            pushed = moe_weights(shape, 200 + index, "cpu")
+            after = moe_inputs(shape, seed=10 * index + 9, weights=weights)
+            sets.append({"label": f"{shape} after an in-place push", "inputs": after, "push": pushed,
+                         "truth_inputs": after | pushed})  # fmt: skip
     else:
         for index, shape in enumerate(CPU_VOCAB):
             for step in range(2):
@@ -324,25 +381,28 @@ def cpu_sets(target: str) -> list[dict]:
     cases, errors = load_cases(target, "cpu")
     sets += [{"label": label, "inputs": inputs} for label, inputs in cases]
     for item in sets:
-        item["truth"] = reference_for(target, item["inputs"])
+        item["truth"] = reference_for(target, item.get("truth_inputs", item["inputs"]))
     return sets, errors
 
 
 def cpu_check(entries: list[dict]) -> list[dict]:
-    rows, sets = [], {}
+    rows, reported = [], set()
+    case_hashes = {p.name: sha256(p) for p in sorted(CASES.glob("[!_]*.py"))} if CASES.exists() else {}
     for entry in entries:
-        common = {"candidate": entry["candidate"], "file": entry["file"], "sha256": entry.get("sha256")}
+        common = {"candidate": entry["candidate"], "file": entry["file"], "sha256": entry.get("sha256"),
+                  "cases_sha256": case_hashes}  # fmt: skip
         if "error" in entry:
             rows.append(common | {"pass": False, "reason": entry["error"]})
             continue
         target = entry["target"]
-        if target not in sets:
-            sets[target], errors = cpu_sets(target)
-            rows += errors
         for config in entry["configs"]:
             row = common | {"target": target, "config": config, "n_configs": len(entry["configs"])}
             try:
-                row |= evaluate(entry, config, sets[target])
+                sets, errors = cpu_sets(target)
+                if target not in reported:
+                    rows += errors
+                    reported.add(target)
+                row |= evaluate(entry, config, sets)
             except Exception:
                 row |= {"pass": False, "reason": "raised: " + traceback.format_exc(limit=4)}
             rows.append(row)
@@ -360,27 +420,47 @@ def timed(fn, graph: bool) -> dict:
     return result
 
 
+def wall_time(fn, flush: bool, reps: int = 60) -> float:
+    """median host wall clock of one eager call, launches included: the sampler runs eager after the graphed forward,
+    so its launch latency is part of its cost and an event-timed queue would hide it. with flush, l2 is cleared before
+    each call and the clearing is not timed."""
+    scratch = torch.empty(64 * 2**20, dtype=torch.int32, device="cuda") if flush else None
+    for _ in range(5):
+        fn()
+    samples = []
+    for _ in range(reps):
+        if scratch is not None:
+            scratch.zero_()
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        fn()
+        torch.cuda.synchronize()
+        samples.append(1e6 * (time.perf_counter() - start))
+    return sorted(samples)[len(samples) // 2]
+
+
 def gpu_sets(target: str, m: int, tp: int, seed: int, stock) -> list[dict]:
-    """two input sets on one weights object (a step and the next), a third after a push; stock's outputs on each."""
+    """a step and the next on one weights object, then the next step after new weights are written into those same
+    tensors in place; stock's outputs on each. built fresh for every candidate config."""
     if target == "moe_decode":
         shape = moe_shape(m, tp)
         weights = moe_weights(shape, seed + 31 * m, "cuda")
         pushed = moe_weights(shape, seed + 31 * m + 1, "cuda")
-        made = [moe_inputs(shape, seed + 1000 + m, "cuda", weights), moe_inputs(shape, seed + 2000 + m, "cuda", weights),
-                moe_inputs(shape, seed + 3000 + m, "cuda", pushed)]  # fmt: skip
-        sets = [{"label": f"m={m} step", "inputs": made[0]}, {"label": f"m={m} next step", "inputs": made[1]},
-                {"label": f"m={m} after a push", "inputs": made[2]}]  # fmt: skip
+        sets = [{"label": f"m={m} step", "inputs": moe_inputs(shape, seed + 1000 + m, "cuda", weights)},
+                {"label": f"m={m} next step", "inputs": moe_inputs(shape, seed + 2000 + m, "cuda", weights)}]  # fmt: skip
+        after = moe_inputs(shape, seed + 3000 + m, "cuda", weights)
+        sets.append({"label": f"m={m} after an in-place push", "inputs": after, "push": pushed,
+                     "truth_inputs": after | pushed})  # fmt: skip
         for item in sets:
-            item["stock"] = stock.stock_moe(*(item["inputs"][k] for k in MOE_KEYS))
+            item["stock"] = stock.stock_moe(*(item.get("truth_inputs", item["inputs"])[k] for k in MOE_KEYS))
     else:
         shape = vocab_shape(m)
-        sets = [
-            {"label": f"m={m} #{i}", "inputs": vocab_inputs(shape, seed + 4000 + 10 * m + i, "cuda")} for i in range(2)
-        ]
+        sets = [{"label": f"m={m} #{i}", "inputs": vocab_inputs(shape, seed + 4000 + 10 * m + i, "cuda", greedy=i == 1)}
+                for i in range(2)]  # fmt: skip
         for item in sets:
             item["stock"] = stock.stock_vocab(*(item["inputs"][k] for k in VOCAB_KEYS))
     for item in sets:
-        item["truth"] = reference_for(target, item["inputs"])
+        item["truth"] = reference_for(target, item.get("truth_inputs", item["inputs"]))
         if target == "moe_decode":
             item["truth"]["base"] = moe_errors(item["stock"], item["truth"]["ref"])
     return sets
@@ -396,26 +476,29 @@ def moved_bytes(target: str, inputs: dict) -> int:
     return inputs["logits"].numel() * 4
 
 
-def graph_replay_ok(module, config, state, first: dict, second: dict) -> bool:
-    """capture run() on buffers holding one step, refill the buffers with the next step, replay, and compare with an
-    eager run on the next step: a kernel that froze host-side values or data-dependent shapes into the graph fails."""
+def graph_replay_ok(module, config, state, first: dict, second: dict, pushed: dict) -> bool:
+    """capture run() on buffers holding one step, write new weights into the same weight tensors in place and the next
+    step into the activation buffers, replay, and compare with an eager run: a kernel that froze host-side values, data-
+    dependent shapes or weight-derived state into the graph fails."""
     buffers = dict(first)
     for key in ("x", "topk_weights", "topk_ids"):
         buffers[key] = first[key].clone()
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
-        module.run(buffers, state, **config)
+        module.run(dict(buffers), state, **config)
     torch.cuda.current_stream().wait_stream(stream)
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
-        captured = module.run(buffers, state, **config)
+        captured = module.run(dict(buffers), state, **config)
+    for key in ("w13", "w2"):
+        buffers[key].copy_(pushed[key])
     for key in ("x", "topk_weights", "topk_ids"):
         buffers[key].copy_(second[key])
     graph.replay()
     torch.cuda.synchronize()
     replayed = captured.clone()
-    return torch.equal(replayed, module.run(second, state, **config))
+    return torch.equal(replayed, module.run(dict(buffers), state, **config))
 
 
 def bench_one(stem: str, batch_sizes: list[int], tp: int, seed: int, configs_mode: str) -> None:
@@ -424,36 +507,40 @@ def bench_one(stem: str, batch_sizes: list[int], tp: int, seed: int, configs_mod
     stock.enter_vllm_config()
     entry = load_candidates([stem], "")[0]
     if "error" in entry:
-        emit({"candidate": stem, "pass": False, "reason": entry["error"]})
+        emit({"candidate": stem, "stem": stem, "pass": False, "reason": entry["error"]})
         return
     target = entry["target"]
     configs = entry["configs"][:1] if configs_mode == "first" else entry["configs"]
+    for m in batch_sizes:
+        for config in configs:
+            row = {"candidate": entry["candidate"], "stem": stem, "target": target, "config": config, "m": m}
+            try:
+                sets = gpu_sets(target, m, tp, seed, stock)
+                if m == batch_sizes[0]:
+                    sets += gpu_cases(target, stock)
+                verdict = evaluate(entry, config, sets)
+                row |= verdict
+                if verdict["pass"]:
+                    row |= timing(entry, config, gpu_sets(target, m, tp, seed, stock))
+            except Exception:
+                row |= {"pass": False, "reason": "raised: " + traceback.format_exc(limit=4)}
+            emit(row)
+            torch.cuda.empty_cache()
+
+
+def gpu_cases(target: str, stock) -> list[dict]:
     loaded, errors = load_cases(target, "cuda")
     for row in errors:
         emit(row)
     cases = [{"label": label, "inputs": inputs} for label, inputs in loaded]
     for item in cases:
         item["truth"] = reference_for(target, item["inputs"])
-        keys = MOE_KEYS if target == "moe_decode" else VOCAB_KEYS
-        item["stock"] = (stock.stock_moe if target == "moe_decode" else stock.stock_vocab)(
-            *(item["inputs"][k] for k in keys)
-        )
         if target == "moe_decode":
+            item["stock"] = stock.stock_moe(*(item["inputs"][k] for k in MOE_KEYS))
             item["truth"]["base"] = moe_errors(item["stock"], item["truth"]["ref"])
-    for m in batch_sizes:
-        sets = gpu_sets(target, m, tp, seed, stock)
-        for config in configs:
-            row = {"candidate": entry["candidate"], "stem": stem, "target": target, "config": config, "m": m}
-            try:
-                verdict = evaluate(entry, config, sets + (cases if m == batch_sizes[0] else []))
-                row |= verdict
-                if verdict["pass"]:
-                    row |= timing(entry, config, sets)
-            except Exception:
-                row |= {"pass": False, "reason": "raised: " + traceback.format_exc(limit=4)}
-            emit(row)
-        del sets
-        torch.cuda.empty_cache()
+        else:
+            item["stock"] = stock.stock_vocab(*(item["inputs"][k] for k in VOCAB_KEYS))
+    return cases
 
 
 def timing(entry: dict, config: dict, sets: list[dict]) -> dict:
@@ -461,92 +548,182 @@ def timing(entry: dict, config: dict, sets: list[dict]) -> dict:
     inputs = sets[0]["inputs"]
     hook = getattr(module, "prepare", None)
     torch.cuda.synchronize()
-    before_bytes = torch.cuda.memory_allocated()
     start = time.perf_counter()
     state = hook(prepare_view(target, inputs)) if hook else None
     torch.cuda.synchronize()
-    result = {
-        "prepare_ms": 1000 * (time.perf_counter() - start),
-        "prepare_bytes": torch.cuda.memory_allocated() - before_bytes,
-    }
-    moe = target == "moe_decode"
-    result |= timed(lambda: module.run(inputs, state, **config), graph=moe)
-    if moe and result.get("us_graph") is None:
-        return result | {"pass": False, "reason": "the server replays decode as cuda graphs; capture failed"}
-    if moe and not graph_replay_ok(module, config, state, inputs, sets[1]["inputs"]):
-        return result | {"pass": False, "reason": "a graph replay on refilled buffers differs from an eager run"}
-    primary = result["us_graph"] if moe else result["us_flush"]
-    result["us_primary"] = primary
-    result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (primary * 1e-6) / H200_HBM_BYTES_PER_S
+    result = {"prepare_ms": 1000 * (time.perf_counter() - start)}
+    if target == "moe_decode":
+        result |= timed(lambda: module.run(dict(inputs), state, **config), graph=True)
+        if result.get("us_graph") is None:
+            return result | {"pass": False, "reason": "the server replays decode as cuda graphs; capture failed"}
+        if not graph_replay_ok(module, config, state, inputs, sets[1]["inputs"], sets[2]["push"]):
+            return result | {
+                "pass": False,
+                "reason": "a graph replayed after a push and new inputs differs from eager",
+            }
+        result["us_primary"] = result["us_graph"]
+    else:
+        result["us_wall_hot"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=False)
+        result["us_wall_flush"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=True)
+        result["us_primary"] = result["us_wall_hot"]
+    result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / H200_HBM_BYTES_PER_S
     return result
 
 
-def stock_timing(target: str, m: int, tp: int, seed: int, stock) -> dict:
-    inputs = gpu_sets(target, m, tp, seed, stock)[0]["inputs"]
+def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | None = None) -> dict:
+    """stock at its default tiles, or with tuned tiles (the table vllm would read from VLLM_TUNED_CONFIG_FOLDER)."""
     if target == "moe_decode":
-        result = timed(lambda: stock.stock_moe(*(inputs[k] for k in MOE_KEYS)), graph=True)
+        shape = moe_shape(m, tp)
+        inputs = moe_inputs(shape, seed + 1000 + m, "cuda", moe_weights(shape, seed + 31 * m, "cuda"))
+    else:
+        inputs = vocab_inputs(vocab_shape(m), seed + 4000 + 10 * m, "cuda")
+    if target == "moe_decode":
+        override = importlib.import_module("vllm.model_executor.layers.fused_moe").override_config
+        args = [inputs[k] for k in MOE_KEYS]
+
+        def call():
+            if tuned is None:
+                return stock.stock_moe(*args)
+            with override(tuned):
+                return stock.stock_moe(*args)
+
+        result = timed(call, graph=True)
+        if result.get("us_graph") is None:
+            raise RuntimeError(f"stock fused_experts did not capture: {result.get('graph_error')}")
         result["us_primary"] = result["us_graph"]
         result["experts_hit"] = torch.unique(inputs["topk_ids"]).numel()
     else:
-        result = timed(lambda: stock.stock_vocab(*(inputs[k] for k in VOCAB_KEYS)), graph=False)
-        result["us_primary"] = result["us_flush"]
+        args = [inputs[k] for k in VOCAB_KEYS]
+        result = {"us_wall_hot": wall_time(lambda: stock.stock_vocab(*args), flush=False),
+                  "us_wall_flush": wall_time(lambda: stock.stock_vocab(*args), flush=True)}  # fmt: skip
+        result["us_primary"] = result["us_wall_hot"]
     result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / H200_HBM_BYTES_PER_S
     return result
+
+
+def tuned_tiles(m: int) -> dict | None:
+    if not STOCK_TUNED.exists():
+        return None
+    table = {int(k): v for k, v in json.loads(STOCK_TUNED.read_text(encoding="utf-8")).items()}
+    return table[min(table, key=lambda key: abs(key - m))]
+
+
+def tune_stock(batch_sizes: list[int], tp: int, out: str) -> None:
+    """search stock's own tile table for these shapes, as vllm's benchmark_moe would: the best graph time per m."""
+    stock = importlib.import_module("stock")
+    stock.enter_vllm_config()
+    grid = [{"BLOCK_SIZE_M": bm, "BLOCK_SIZE_N": bn, "BLOCK_SIZE_K": bk, "GROUP_SIZE_M": 1, "SPLIT_K": 1,
+             "num_warps": w, "num_stages": s}
+            for bm in (16, 32) for bn in (32, 64, 128) for bk in (64, 128, 256) for w in (4, 8) for s in (3, 4, 5)]  # fmt: skip
+    best = {}
+    for m in batch_sizes:
+        default = stock_timing("moe_decode", m, tp, 0, stock)["us_primary"]
+        scored = []
+        for tiles in grid:
+            try:
+                scored.append((stock_timing("moe_decode", m, tp, 0, stock, tiles)["us_primary"], tiles))
+            except Exception as error:
+                emit({"candidate": "tune-stock", "m": m, "tiles": tiles, "pass": False, "reason": repr(error)[:200]})
+        time_us, tiles = min(scored, key=lambda pair: pair[0])
+        best[str(m)] = tiles
+        emit({"candidate": "tune-stock", "target": "moe_decode", "m": m, "pass": True, "us_default": default,
+              "us_tuned": time_us, "tiles": tiles})  # fmt: skip
+    Path(out or STOCK_TUNED).write_text(json.dumps(best, indent=1), encoding="utf-8")
 
 
 def emit(row: dict) -> None:
     print("ROW " + json.dumps(row, default=str), flush=True)
 
 
-def gpu_bench(entries: list[dict], args: argparse.Namespace) -> list[dict]:
-    """stock timed before and after the candidates at every batch size (its spread is the noise the cut must clear);
-    each candidate in its own process under args.timeout, so one hang or crash costs one candidate, not the round."""
+def gpu_bench(stems: list[str], args: argparse.Namespace) -> list[dict]:
+    """stock timed before and after the candidates at every batch size (default tiles, and tuned tiles when
+    stock_tuned.json exists); the cut is against the best stock row. each candidate runs in its own process under
+    args.timeout; its rows are emitted as they arrive, and a timeout or crash adds a failing row."""
     stock = importlib.import_module("stock")
     stock.enter_vllm_config()
     batch_sizes = [int(m) for m in args.m.split(",") if m]
-    targets = sorted({e["target"] for e in entries if "error" not in e})
-    rows = [{"candidate": e["stem"], "pass": False, "reason": e["error"]} for e in entries if "error" in e]
-    for row in rows:
-        emit(row)
-    controls = {(t, m): [stock_timing(t, m, args.tp, args.seed, stock)] for t in targets for m in batch_sizes}
-    for entry in entries:
-        if "error" in entry:
-            continue
-        command = [sys.executable, str(HERE / "harness.py"), "bench-one", "--candidates", entry["stem"], "--m", args.m,
-                   "--tp", str(args.tp), "--seed", str(args.seed), "--configs", args.configs]  # fmt: skip
-        try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=args.timeout, cwd=HERE)
-            found = [json.loads(line[4:]) for line in done.stdout.splitlines() if line.startswith("ROW ")]
-            if done.returncode != 0 and not found:
-                found = [
-                    {
-                        "candidate": entry["stem"],
-                        "pass": False,
-                        "reason": f"exit {done.returncode}: {done.stderr[-600:]}",
-                    }
-                ]
-        except subprocess.TimeoutExpired:
-            found = [{"candidate": entry["stem"], "pass": False, "reason": f"timed out after {args.timeout} s"}]
-        for row in found:
-            control = controls.get((row.get("target"), row.get("m")))
-            if control and row.get("us_primary"):
-                row["speedup_first_control"] = control[0]["us_primary"] / row["us_primary"]
+    targets = {}
+    for stem in stems:
+        path = CANDIDATES / f"{stem}.py"
+        targets[stem] = peek_target(path) if path.exists() else None
+    controls: dict = {}
+
+    def time_stock(target: str, m: int) -> None:
+        runs = controls.setdefault((target, m), {"default": [], "tuned": []})
+        runs["default"].append(stock_timing(target, m, args.tp, args.seed, stock))
+        tiles = tuned_tiles(m) if target == "moe_decode" else None
+        if tiles:
+            runs["tuned"].append(stock_timing(target, m, args.tp, args.seed, stock, tiles) | {"tiles": tiles})
+
+    wanted = sorted({t for t in targets.values() if t in TARGETS})
+    for target in wanted:
+        for m in batch_sizes:
+            time_stock(target, m)
+    rows = []
+    for stem in stems:
+        if targets[stem] not in TARGETS:
+            row = {"candidate": stem, "stem": stem, "pass": False, "reason": "no such file or no TARGET"}
             emit(row)
             rows.append(row)
-    means = {}
-    for (target, m), runs in controls.items():
-        runs.append(stock_timing(target, m, args.tp, args.seed, stock))
-        first, second = runs[0]["us_primary"], runs[1]["us_primary"]
-        means[(target, m)] = (first + second) / 2
-        row = {"candidate": "stock", "target": target, "m": m, "pass": True, "us_primary": means[(target, m)],
-               "stock_spread": abs(first - second) / means[(target, m)], "runs": runs}  # fmt: skip
-        emit(row)
-        rows.append(row)
+            continue
+        for row in run_child(stem, args, batch_sizes):
+            runs = controls.get((row.get("target"), row.get("m")))
+            if runs and row.get("us_primary"):
+                row["speedup_first_control"] = runs["default"][0]["us_primary"] / row["us_primary"]
+            emit(row)
+            rows.append(row)
+    best = {}
+    for target in wanted:
+        for m in batch_sizes:
+            time_stock(target, m)
+            runs = controls[(target, m)]
+            for kind in ("default", "tuned"):
+                if len(runs[kind]) == 2:
+                    first, second = (r["us_primary"] for r in runs[kind])
+                    mean = (first + second) / 2
+                    best[(target, m)] = min(best.get((target, m), mean), mean)
+                    row = {"candidate": f"stock-{kind}", "target": target, "m": m, "pass": True, "us_primary": mean,
+                           "stock_spread": abs(first - second) / mean, "runs": runs[kind]}  # fmt: skip
+                    emit(row)
+                    rows.append(row)
     for row in rows:
-        mean = means.get((row.get("target"), row.get("m")))
-        if mean and row.get("us_primary") and row.get("candidate") != "stock":
+        mean = best.get((row.get("target"), row.get("m")))
+        if mean and row.get("us_primary") and not str(row.get("candidate", "")).startswith("stock-"):
             row["speedup"] = mean / row["us_primary"]
     return rows
+
+
+def run_child(stem: str, args: argparse.Namespace, batch_sizes: list[int]) -> list[dict]:
+    """one candidate's bench-one process; rows are yielded as they arrive, and the deadline covers the whole process."""
+    command = [sys.executable, str(HERE / "harness.py"), "bench-one", "--candidates", stem, "--m", args.m,
+               "--tp", str(args.tp), "--seed", str(args.seed), "--configs", args.configs]  # fmt: skip
+    errors = Path(os.environ.get("TMPDIR", "/tmp")) / f"bench-one-{stem}.err"
+    with errors.open("w", encoding="utf-8") as stderr:
+        child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr, text=True, cwd=HERE)
+        lines: queue.Queue = queue.Queue()
+        reader = threading.Thread(target=lambda: [lines.put(line) for line in child.stdout] + [lines.put(None)])
+        reader.start()
+        deadline, found, ended = time.monotonic() + args.timeout, [], False
+        while not ended:
+            try:
+                line = lines.get(timeout=max(0.1, deadline - time.monotonic()))
+            except queue.Empty:
+                child.kill()
+                found.append({"candidate": stem, "stem": stem, "pass": False,
+                              "reason": f"timed out after {args.timeout} s with {len(found)} rows finished"})  # fmt: skip
+                break
+            if line is None:
+                ended = True
+            elif line.startswith("ROW "):
+                row = json.loads(line[4:])
+                found.append(row)
+                yield row
+        child.wait()
+    if found and found[-1].get("reason", "").startswith("timed out"):
+        yield found[-1]
+    elif child.returncode != 0:
+        tail = errors.read_text(encoding="utf-8", errors="replace")[-600:]
+        yield {"candidate": stem, "stem": stem, "pass": False, "reason": f"exit {child.returncode}: {tail}"}
 
 
 def selftest(device: str) -> list[str]:
@@ -630,16 +807,22 @@ def main() -> None:
     if args.command == "bench-one":
         bench_one(stems[0], [int(m) for m in args.m.split(",") if m], args.tp, args.seed, args.configs)
         return
+    if args.command == "tune-stock":
+        tune_stock([int(m) for m in args.m.split(",") if m], args.tp, args.out)
+        return
+    if args.command == "bench":
+        if not stems:
+            raise SystemExit("bench needs --candidates: a paid round runs only what was named")
+        rows = gpu_bench(stems, args)
+        rows.sort(key=lambda row: (row.get("target", ""), row.get("m", 0) not in PRIMARY_M, row.get("m", 0)))
+        print_rows(rows)
+        if args.out:
+            Path(args.out).write_text(json.dumps(rows, indent=1, default=str), encoding="utf-8")
+        raise SystemExit(0 if all(row.get("pass") for row in rows) else 1)
     entries = load_candidates(stems, args.target)
     if not entries:
         raise SystemExit("no candidate matched")
-    if args.command == "check":
-        rows = cpu_check(entries)
-    else:
-        if not stems:
-            raise SystemExit("bench needs --candidates: a paid round runs only what was named")
-        rows = gpu_bench(entries, args)
-        rows.sort(key=lambda row: (row.get("target", ""), row.get("m", 0) not in PRIMARY_M, row.get("m", 0)))
+    rows = cpu_check(entries)
     print_rows(rows)
     if args.out:
         Path(args.out).write_text(json.dumps(rows, indent=1, default=str), encoding="utf-8")

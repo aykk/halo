@@ -70,10 +70,14 @@ exactly the stock math.
 5. **General shapes, M from 1 to 64.** A kernel reads its sizes from the tensors and must pass the reduced CPU fixtures
    (ragged dims such as 176, 44 and 88, M = 1 and 31). Specialize to Gemma 4 only through constexpr tile choices.
    Outside M ≤ 64 the server will keep calling stock.
-6. **`prepare(view)` sees only what does not change between decode steps:**
-   - MoE: `{"w13", "w2"}`. Vocab: `{"vocab"}`.
-   - It runs after **every weight push**, once each training step, so the harness measures its time and memory.
-   - At most 5% extra memory over the expert weights. A full duplicate layout (~22.8 GB a rank) is refused.
+6. **`prepare(view)` runs once, at load, and may keep only views and shape-derived tables.**
+   - It sees MoE `{"w13", "w2"}` or vocab `{"vocab"}`.
+   - The server's weight sync writes each push **into the same parameter tensors in place**, and the CUDA graphs
+     captured before it stay in use (Halo's `agent-docs/infrastructure/rollout-servers.md`). So nothing in the state
+     may be computed from weight values: no re-laid-out copy, no cached norm or slice.
+   - The harness checks this. It pushes new weights in place with the same state, and on GPU replays a graph captured
+     before the push against an eager run.
+   - Extra memory is capped at 5% of the expert weights (16 MB for the vocab pass), enforced.
 7. **No waiting between programs.** No spin-waits or barriers across programs and no cooperative grid sync: they can
    deadlock when waiting programs fill the SMs. Order work only by kernel boundaries.
 8. **Deterministic.** Two runs on the same inputs must agree bit for bit.
@@ -96,9 +100,9 @@ Nine **specialists**, one mechanism each:
 | S1 `moe-stream` | moe_decode | Persistent programs that each stream an active expert's `w13` then `w2` once for all its tokens (about 2 at M = 30), the few tokens in registers, GELU-tanh × up fused, a deterministic slot-ordered combine |
 | S2 `moe-splitk` | moe_decode | Split-K matrix-vector products: split K = 2816 for the first GEMM so ~110 experts × tiles fill 132 SMs, then the second GEMM; reduction order fixed |
 | S3 `moe-fused2` | moe_decode | GEMM1 → activation → GEMM2 per expert in one kernel; the [tokens, 352] intermediate never goes to HBM (stock writes and re-reads two caches) |
-| S4 `moe-sched` | moe_decode | Stock's two-GEMM shape rebuilt for decode: BLOCK_M padding (~2 tokens per expert padded to 16), swap-AB (the weight dimension as the MMA's large side), BLOCK_N/BLOCK_K/warps/stages |
+| S4 `moe-sched` | moe_decode | Stock's two-GEMM shape rebuilt for decode: BLOCK_M padding (~2 tokens per expert padded to 16), swap-AB (the weight dimension as the MMA's large side), fewer launches. Tile, warp and stage choices alone are stock's own tuned table, which the bench times as a stock row: S4 must beat tuned stock, not default stock |
 | S5 `moe-nosort` | moe_decode | No token-sorting step: each program takes one expert, finds its tokens by scanning the 240 (token, slot) ids, and exits at once if the expert is idle |
-| S6 `moe-tma` | moe_decode | Saturate HBM: Triton tensor descriptors (TMA) and deep pipelining for the weight tiles, loads kept in flight while the math runs |
+| S6 `moe-tma` | moe_decode | Saturate HBM: Triton tensor descriptors (TMA) and deep pipelining for the weight tiles, loads kept in flight while the math runs. Two upstream facts the interpreter cannot show: vLLM's tensor-descriptor gather needs sm_100, and ptxas rejects it on Hopper (`fused_moe/utils.py`, `moe_use_td_hw_supported`); a descriptor with `tl.dot` miscompiles when K is not a multiple of BLOCK_SIZE_K (`fused_moe.py:844-853`; K = 2816 = 11 x 256) |
 | S7 `moe-fma` | moe_decode | No tensor cores: at ~2 tokens per expert an MMA wastes most of its width, so plain FMA with the widest coalesced 128-bit weight loads |
 | S8 `vocab-split` | vocab_pass | Each row split across many programs (16 to 64 chunks): per-chunk max, sum-exp and Gumbel argmax, then a small combine; as few launches as the math allows |
 | S9 `vocab-norescan` | vocab_pass | The rank without a second sweep: chunks keep enough of their largest values for the final rank, and only a chunk that cannot decide is rescanned. Exact for every input, forced and tied rows included |
@@ -109,7 +113,7 @@ Three **gap hunters**, at the seams:
 |---|---|
 | G1 `moe-seam` | Designs that exist only where two or three specialist mechanisms combine, for example no-sort scheduling + streamed weights + a fused second GEMM. Every block names its seam. From pass 2 it starts from the ledger's measured winners |
 | G2 `vocab-seam` | The fewest eager launches for gumbel + log-sum-exp + rank, with the most SMs busy: the seam between S8's split and S9's no-rescan, and where launch overhead beats bandwidth at M = 30 |
-| G3 `breaker` | Red team. Writes breaker cases in `cases/<name>.py` (see `cases/_template.py`): contract-valid inputs a careless kernel gets wrong, such as ragged tiles, M = 1/63/64, every token on the same 8 experts, expert 127, zero activations, 1e9 forced rows, `-inf` entries, exact ties, greedy rows, negative seeds, large positions. It also reads every candidate for rule breaks: precision shortcuts, host syncs, spin-waits, input writes, hidden configs. Every case runs against every candidate in every later check |
+| G3 `breaker` | Red team. Writes breaker cases in `cases/<name>.py` (see `cases/_template.py`; write `cases/_name.py` first and rename it when done, so a half-written case never fails someone else's check): contract-valid inputs a careless kernel gets wrong, such as ragged tiles, M = 1/63/64, every token on the same 8 experts, expert 127, zero activations, 1e9 forced rows, `-inf` entries, exact ties, greedy rows, negative seeds, large positions. It also reads every candidate for rule breaks: precision shortcuts, host syncs, spin-waits, input writes, hidden configs. Every case runs against every candidate in every later check |
 
 ## What every agent reads
 
@@ -158,6 +162,14 @@ Reuse the ledger's mechanism label for the same mechanism; the same idea under a
 
 ## Each pass, turn by turn
 
+**Round 0, before pass 1 (the Forge tab, stock only).** One cheap GPU round with no swarm candidates:
+- the cuda selftest;
+- stock's own tile search (`harness.py tune-stock`), which writes `stock_tuned.json`;
+- the two examples and the `_ctl_*` controls (built to fail).
+
+It proves the GPU path works and gives stock's % of HBM at M = 30 and 32, with default and tuned tiles. That number
+bounds the MoE target before nine agents spend effort on it. Agents may work on CPU while it runs; Gate 3 waits for it.
+
 **Turn 0, once per scan.**
 - Take a stamp (`yyyymmdd-hhmmss`) and create `candidates/runs/<stamp>/`. You may write there and to
   `candidates/ledger.tsv`.
@@ -199,9 +211,9 @@ to an IDEA when the defect is fixable. Later gates are not run.
   - deterministic;
   - `prepare()` within rule 6;
   - general for M from 1 to 64.
-- **Gate 3, speed case.** The arithmetic predicts at least 1.10x stock at M = 30. Pass 1 has no stock number yet, so
-  it uses % of HBM against the 4.1 ms floor: 60% or more for MoE. From pass 2, compare against round 1's measured
-  stock. A candidate that fails is demoted to an IDEA and gets no GPU slot.
+- **Gate 3, speed case.** The arithmetic predicts at least 1.10x the best stock row at M = 30 (round 0's numbers,
+  default or tuned tiles). A candidate that fails is demoted to an IDEA and gets no GPU slot. In pass 1 this gate only
+  ranks: with 12 slots for 12 agents, it removes candidates only when more than 12 survive gates 1-2.
 - **Round size:**
   - pass 1: `CONFIGS[0]` of every survivor (`--configs first`), 12 or fewer;
   - pass 2: up to 6 configs for the best 8 or fewer (`--configs all`, 48 or fewer);
@@ -213,25 +225,29 @@ to an IDEA when the defect is fixable. Later gates are not run.
 2. `link send` to the Forge tab:
    `ROUND READY pass <K>: <stems>; check: candidates/runs/<stamp>/check-pass-<K>.json; configs: first|all; m: <list>`.
 3. Wait for `ROUND DONE` with the round's JSON path. The Forge tab runs it after Ted approves; it costs about $1 to
-   $1.50. Each candidate gets its own process with a time limit, and stock is timed before and after the candidates
-   so its spread shows the noise.
+   $1.50 for pass 1 and up to $3.33 (the 40-minute cap) for passes 2 and 3. Each candidate gets its own process with a
+   time limit, and stock is timed before and after the candidates, with default and with tuned tiles, so its spread
+   shows the noise.
 
 **Turn 6, gate 4 and the ledger.**
 - **Gate 4, measured.**
   - GPU parity fails (ids, ranks, log-probs, graph replay, determinism, cases) → **REJECTED**, with the reason.
-  - Speedup at both M = 30 and 32 is at least `max(1.05, 1 + 2 x stock_spread)`, and no batch size in the round is
-    slower than 0.95x → **CONFIRMED**. Otherwise **DEMOTED** (measured, not better).
-  - The primary time is graph replay for MoE and eager, L2 flushed, for the vocab pass.
+  - Speedup over the **best stock row** (default or tuned tiles) at both M = 30 and 32 is at least
+    `max(1.05, 1 + 2 x stock_spread)`, and no batch size in the round is slower than 0.95x → **CONFIRMED**.
+    Otherwise **DEMOTED** (measured, not better). A kernel that beats default stock but not tuned stock is a tile
+    table, not a kernel.
+  - The primary time is graph replay for MoE, and host wall clock around one eager call for the vocab pass (launches
+    included, logits hot in L2 as the processors leave them; the flushed time is reported too).
 - **Confidence.** Start at 100 and deduct:
   - −20 if the speedup clears the cut by less than half the cut's margin;
   - −15 if the speedup varies more than 15% across M;
-  - −10 if `prepare()` costs more than 10 ms a push or 0.5 GB;
-  - −10 if `vs_stock_max_rel` is more than twice stock's own error against fp32.
+  - −10 if `prepare()` keeps more than 1% of the expert weights (`state_bytes`);
+  - −10 if `vs_stock_max_rel` is more than twice `stock_max_rel` (stock's own max error against fp32).
 
   Only 75 or more is recommended for integration.
 - **Promotion.**
-  - **Convergence:** two or more agents reached the same key, and it was demoted, not rejected → it gets a GPU slot
-    next pass.
+  - **Convergence:** two or more agents reached the same key, it was demoted, not rejected, and it comes back as a
+    changed variant → it gets a GPU slot next pass. An unchanged kernel never gets a second slot.
   - **Echo:** a technique confirmed in one target or one GEMM → G1/G2 must try it in the other next pass.
   - **Partial completion:** an IDEA blocked only by a fixable correctness bug → one more pass.
 - **Ledger.**
@@ -266,12 +282,17 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
   - for the vocab pass, forced, tied, flat and greedy rows, signed seeds and shuffled request slots;
   - every breaker case.
 
-  Each set runs twice: both runs must agree bit for bit and leave the inputs untouched. `prepare()` is reused across
-  steps and redone after a push.
+  Each set runs twice: both runs must agree bit for bit and leave the inputs untouched. Every candidate config gets
+  fresh sets. `prepare()` runs once per weights tensor and keeps its state through an in-place weight push, as the
+  server does.
 - **The interpreter shows correctness only, never speed.** It orders raw bf16 values wrongly, so cast to fp32 before
   comparing (exact for bf16).
-- **What `bench` adds on the GPU:** exact equality with stock for the vocab pass, the graph-replay check for MoE,
-  timing (graph and L2-flushed eager), `prepare()` time and memory, and stock controls before and after.
+- **What `bench` adds on the GPU:**
+  - exact equality with stock for the vocab pass;
+  - for MoE, a graph captured before an in-place push and replayed after it must equal an eager run;
+  - timing: graph replay for MoE; host wall clock, hot and flushed, for the vocab pass;
+  - stock rows with default and tuned tiles, before and after the candidates;
+  - each candidate in its own process, its rows streamed as they land, a failing row on a timeout or crash.
 - **Known limits of the measurement:**
   - The MoE baseline is `fused_experts`: the same Triton kernels, default config, activation and `moe_sum` as
     `TritonExperts`, but it allocates where `TritonExperts` reuses workspaces. Graph timing does not see that
@@ -279,7 +300,8 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
   - Not measured here: the router, the dense MLP beside the experts, the TP all-reduce, API serialization, prefill.
   - % of HBM counts the fewest bytes the work must move, not real traffic. A hot replay can beat it when data sits in
     L2.
-- **Examples:** `candidates/example_torch_moe.py` and `example_triton_vocab.py` show the contract and run only when
+- **Examples and controls:** `candidates/example_torch_moe.py` and `example_triton_vocab.py` show the contract. The
+  `candidates/_ctl_*.py` files are controls built to fail, for harness checks: never edit them. Both run only when
   named.
 
 ## Candidate contract
