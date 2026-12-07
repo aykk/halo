@@ -149,8 +149,9 @@ rollout_server_configs:
   trains `prefetch_depth` rounds after it was drawn.
 - Until the pipeline is full a step is a cold round: it collects its own prompts synchronously and submits them too.
   A run opens with `prefetch_depth` cold rounds, each trained twice.
-- `HALO_EARLY_ROUND_SCORING=1` scores a round's finished episodes while the step waits for the rest, which takes
-  their no-grad recompute out of the step ([Scoring a round as it arrives](performance.md#scoring-a-round-as-it-arrives)).
+- `HALO_EARLY_ROUND_SCORING=1` scores a round's finished episodes while the step waits for the rest, so the build
+  recomputes only the rest; the step shortens only where the round and the update take about as long
+  ([Scoring a round as it arrives](performance.md#scoring-a-round-as-it-arrives)).
 - Raise `prefetch_depth` when every step misses while the servers drain at each round's tail; the next round's
   episodes fill them. Each round in flight holds its own `max_concurrent_rollouts`, so the servers carry up to
   `prefetch_depth` rounds' KV, every sync lands on all of them, and an eval round shares the servers with them.
