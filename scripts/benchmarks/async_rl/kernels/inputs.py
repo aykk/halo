@@ -2,7 +2,7 @@
 
 import torch
 from reference import softcap_bf16
-from shapes import FINAL_LOGIT_SOFTCAP, REQUEST_SLOTS, MoeShape, VocabShape
+from shapes import FINAL_LOGIT_SOFTCAP, REQUEST_SLOTS, DenseMlpShape, DenseShape, MoeShape, VocabShape
 
 # the forced end token's logit the thinking budget writes
 FORCED_LOGIT = 1.0e9
@@ -29,6 +29,31 @@ def moe_weights(shape: MoeShape, seed: int, device: str) -> dict:
     w13 = (torch.randn(shape.experts, 2 * shape.n, shape.k, generator=g, device=device) * 0.02).to(torch.bfloat16)
     w2 = (torch.randn(shape.experts, shape.k, shape.n, generator=g, device=device) * 0.03).to(torch.bfloat16)
     return {"w13": w13, "w2": w2}
+
+
+def dense_weights(shape: DenseShape, seed: int, device: str) -> dict:
+    g = _generator(device, seed)
+    return {"w": (torch.randn(shape.n, shape.k, generator=g, device=device) * 0.02).to(torch.bfloat16)}
+
+
+def dense_inputs(shape: DenseShape, seed: int = 0, device: str = "cpu", weights: dict | None = None) -> dict:
+    """unit-scale bf16 activations (a projection's input is rms-normed or an attention output) and the weight."""
+    weights = weights if weights is not None else dense_weights(shape, seed + 7919, device)
+    g = _generator(device, seed)
+    return {"x": torch.randn(shape.m, shape.k, generator=g, device=device).to(torch.bfloat16)} | weights
+
+
+def dense_mlp_weights(shape: DenseMlpShape, seed: int, device: str) -> dict:
+    g = _generator(device, seed)
+    w13 = (torch.randn(2 * shape.n, shape.k, generator=g, device=device) * 0.02).to(torch.bfloat16)
+    w2 = (torch.randn(shape.k, shape.n, generator=g, device=device) * 0.03).to(torch.bfloat16)
+    return {"w13": w13, "w2": w2}
+
+
+def dense_mlp_inputs(shape: DenseMlpShape, seed: int = 0, device: str = "cpu", weights: dict | None = None) -> dict:
+    weights = weights if weights is not None else dense_mlp_weights(shape, seed + 7919, device)
+    g = _generator(device, seed)
+    return {"x": torch.randn(shape.m, shape.k, generator=g, device=device).to(torch.bfloat16)} | weights
 
 
 def moe_inputs(shape: MoeShape, seed: int = 0, device: str = "cpu", weights: dict | None = None,

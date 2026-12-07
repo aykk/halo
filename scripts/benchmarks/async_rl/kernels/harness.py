@@ -3,7 +3,7 @@
 
 usage, from this directory:
   python harness.py selftest [--device cpu|cuda]
-  python harness.py check [--candidates STEM,STEM] [--target moe_decode|vocab_pass] [--out check.json]
+  python harness.py check [--candidates STEM,STEM] [--target moe_decode|vocab_pass|dense_decode|dense_mlp] [--out f]
   python harness.py bench --candidates STEM,STEM [--m 8,30,32,64] [--configs first|all] [--seed N] [--out r.json]
   python harness.py tune-stock [--m 8,30,32,64] [--out stock_tuned.json]
   python harness.py roofline [--device cpu|cuda] [--m 8,30,32,64]
@@ -37,9 +37,28 @@ import traceback
 from pathlib import Path
 
 import torch
-from inputs import moe_inputs, moe_weights, vocab_inputs
-from reference import moe_decode_ref, moe_decode_stock_roundings, murmur3_uniform32, vocab_pass_ref
+from inputs import (
+    dense_inputs,
+    dense_mlp_inputs,
+    dense_mlp_weights,
+    dense_weights,
+    moe_inputs,
+    moe_weights,
+    vocab_inputs,
+)
+from reference import (
+    dense_mlp_ref,
+    dense_mlp_stock_roundings,
+    dense_ref,
+    dense_stock_roundings,
+    moe_decode_ref,
+    moe_decode_stock_roundings,
+    murmur3_uniform32,
+    vocab_pass_ref,
+)
 from shapes import (
+    CPU_DENSE,
+    CPU_DENSE_MLP,
     CPU_MOE,
     CPU_VOCAB,
     H200_HBM_BYTES_PER_S,
@@ -47,6 +66,8 @@ from shapes import (
     MAX_M,
     PRIMARY_M,
     MoeShape,
+    dense_mlp_shape,
+    dense_shapes,
     moe_shape,
     vocab_shape,
 )
@@ -54,9 +75,14 @@ from shapes import (
 HERE = Path(__file__).resolve().parent
 CANDIDATES = HERE / "candidates"
 CASES = HERE / "cases"
-TARGETS = ("moe_decode", "vocab_pass")
+TARGETS = ("moe_decode", "vocab_pass", "dense_decode", "dense_mlp")
 MOE_KEYS = ("x", "w13", "w2", "topk_weights", "topk_ids")
 VOCAB_KEYS = ("logits", "idx_mapping", "temperature", "seed", "pos")
+DENSE_KEYS = ("x", "w")
+DENSE_MLP_KEYS = ("x", "w13", "w2")
+KEYS = {"moe_decode": MOE_KEYS, "vocab_pass": VOCAB_KEYS, "dense_decode": DENSE_KEYS, "dense_mlp": DENSE_MLP_KEYS}
+# the targets whose weights a step reads, which prepare() may view and a push rewrites in place; they replay as graphs
+WEIGHT_KEYS = {"moe_decode": ("w13", "w2"), "dense_decode": ("w",), "dense_mlp": ("w13", "w2")}
 # screening thresholds: a candidate's error against fp32 truth within these factors of stock's, or under the floor
 MOE_REL_L2_FACTOR, MOE_REL_L2_FLOOR = 1.25, 1e-3
 MOE_MAX_FACTOR, MOE_MAX_FLOOR = 2.0, 4e-3
@@ -162,6 +188,17 @@ def validate(target: str, inputs: dict) -> None:
         assert ids.shape[0] == m and ((ids >= 0) & (ids < experts)).all(), "expert ids in range"
         assert all(row.unique().numel() == ids.shape[1] for row in ids), "a row's top-k experts are distinct"
         assert torch.isfinite(weights).all() and torch.isfinite(x.float()).all(), "finite inputs"
+    elif target == "dense_decode":
+        x, w = inputs["x"], inputs["w"]
+        assert x.dtype == w.dtype == torch.bfloat16 and x.dim() == w.dim() == 2, "x and w are bf16 matrices"
+        assert 1 <= x.shape[0] <= MAX_M and w.shape[1] == x.shape[1], "x [m, k], w [n, k]"
+        assert torch.isfinite(x.float()).all() and torch.isfinite(w.float()).all(), "finite inputs"
+    elif target == "dense_mlp":
+        x, w13, w2 = (inputs[k] for k in DENSE_MLP_KEYS)
+        assert x.dtype == w13.dtype == w2.dtype == torch.bfloat16, "x, w13 and w2 are bf16"
+        m, k = x.shape
+        assert 1 <= m <= MAX_M and w13.shape == (2 * w2.shape[1], k) and w2.shape[0] == k, "w13 [2n, k], w2 [k, n]"
+        assert torch.isfinite(x.float()).all(), "finite inputs"
     else:
         logits, mapping, temperature, seed, pos = (inputs[k] for k in VOCAB_KEYS)
         assert logits.dtype == torch.float32 and logits.dim() == 2 and 1 <= logits.shape[0] <= MAX_M, "fp32 [m, v]"
@@ -208,8 +245,8 @@ def unchanged(inputs: dict, before: dict) -> bool:
 
 def prepare_view(target: str, inputs: dict) -> dict:
     """what prepare() may see: the weights or the vocabulary size, never the step's activations, routes or logits."""
-    if target == "moe_decode":
-        return {"w13": inputs["w13"], "w2": inputs["w2"]}
+    if target in WEIGHT_KEYS:
+        return {key: inputs[key] for key in WEIGHT_KEYS[target]}
     return {"vocab": inputs["logits"].shape[1]}
 
 
@@ -250,8 +287,8 @@ def state_extra_bytes(state, view: dict) -> int:
 
 
 def state_cap(target: str, view: dict) -> int:
-    if target == "moe_decode":
-        return int(STATE_CAP_FRACTION * (view["w13"].nbytes + view["w2"].nbytes))
+    if target in WEIGHT_KEYS:
+        return int(STATE_CAP_FRACTION * sum(view[key].nbytes for key in WEIGHT_KEYS[target]))
     return VOCAB_STATE_CAP
 
 
@@ -275,9 +312,14 @@ def moe_errors(out, ref) -> tuple[float, float]:
 
 
 def moe_verdict(out, ref, base: tuple[float, float], shape: MoeShape, stock=None) -> dict:
-    if not torch.is_tensor(out) or tuple(out.shape) != (shape.m, shape.k) or out.dtype != torch.bfloat16:
+    return tensor_verdict(out, ref, base, (shape.m, shape.k), stock)
+
+
+def tensor_verdict(out, ref, base: tuple[float, float], want: tuple[int, int], stock=None) -> dict:
+    """a bf16 output of shape want, its error against fp32 truth within the bands of stock's own (base)."""
+    if not torch.is_tensor(out) or tuple(out.shape) != want or out.dtype != torch.bfloat16:
         got = (tuple(out.shape), out.dtype) if torch.is_tensor(out) else type(out)
-        return {"pass": False, "reason": f"output must be bf16 [{shape.m}, {shape.k}], got {got}"}
+        return {"pass": False, "reason": f"output must be bf16 {list(want)}, got {got}"}
     if not torch.isfinite(out.float()).all():
         return {"pass": False, "reason": "non-finite output"}
     rel_l2, max_rel = moe_errors(out, ref)
@@ -340,6 +382,13 @@ def reference_for(target: str, inputs: dict) -> dict:
         args = [inputs[k] for k in MOE_KEYS]
         ref = moe_decode_ref(*args)
         return {"ref": ref, "base": moe_errors(moe_decode_stock_roundings(*args), ref)}
+    if target == "dense_decode":
+        ref = dense_ref(inputs["x"], inputs["w"])
+        return {"ref": ref, "base": moe_errors(dense_stock_roundings(inputs["x"], inputs["w"]), ref)}
+    if target == "dense_mlp":
+        args = [inputs[k] for k in DENSE_MLP_KEYS]
+        ref = dense_mlp_ref(*args)
+        return {"ref": ref, "base": moe_errors(dense_mlp_stock_roundings(*args), ref)}
     return {"ref": vocab_pass_ref(*(inputs[k] for k in VOCAB_KEYS))}
 
 
@@ -350,6 +399,11 @@ def judge(target: str, out, inputs: dict, truth: dict, stock=None) -> dict:
             m=x.shape[0], k=x.shape[1], n=w2.shape[2], experts=w13.shape[0], top_k=inputs["topk_ids"].shape[1]
         )
         return moe_verdict(out, truth["ref"], truth["base"], shape, stock)
+    if target == "dense_decode":
+        want = (inputs["x"].shape[0], inputs["w"].shape[0])
+        return tensor_verdict(out, truth["ref"], truth["base"], want, stock)
+    if target == "dense_mlp":
+        return tensor_verdict(out, truth["ref"], truth["base"], tuple(inputs["x"].shape), stock)
     return vocab_verdict(out, inputs, truth["ref"], stock)
 
 
@@ -368,7 +422,7 @@ def evaluate(entry: dict, config: dict, sets: list[dict]) -> dict:
         inputs = item["inputs"]
         for key, value in item.get("push", {}).items() | item.get("refill", {}).items():
             inputs[key].copy_(value)
-        key = id(inputs["w13"]) if target == "moe_decode" else inputs["logits"].shape[1]
+        key = id(inputs[WEIGHT_KEYS[target][0]]) if target in WEIGHT_KEYS else inputs["logits"].shape[1]
         before = snapshot(inputs)
         if key not in states:
             view = prepare_view(target, inputs)
@@ -410,6 +464,24 @@ def cpu_sets(target: str) -> tuple[list[dict], list[dict]]:
                          "truth_inputs": first | refill})  # fmt: skip
             pushed = moe_weights(shape, 200 + index, "cpu")
             after = moe_inputs(shape, seed=10 * index + 9, weights=weights)
+            sets.append({"label": f"{shape} after an in-place push", "inputs": after, "push": pushed,
+                         "truth_inputs": after | pushed})  # fmt: skip
+    elif target in ("dense_decode", "dense_mlp"):
+        shapes, make_weights, make_inputs = (
+            (CPU_DENSE, dense_weights, dense_inputs)
+            if target == "dense_decode"
+            else (CPU_DENSE_MLP, dense_mlp_weights, dense_mlp_inputs)
+        )
+        for index, shape in enumerate(shapes):
+            weights = make_weights(shape, 300 + index, "cpu")
+            first = make_inputs(shape, 40 + 10 * index, "cpu", weights)
+            sets.append({"label": f"{shape} step", "inputs": first})
+            sets.append({"label": f"{shape} next step", "inputs": make_inputs(shape, 41 + 10 * index, "cpu", weights)})
+            refill = {"x": make_inputs(shape, 42 + 10 * index, "cpu", weights)["x"]}
+            sets.append({"label": f"{shape} refilled buffers", "inputs": first, "refill": refill,
+                         "truth_inputs": first | refill})  # fmt: skip
+            pushed = make_weights(shape, 400 + index, "cpu")
+            after = make_inputs(shape, 43 + 10 * index, "cpu", weights)
             sets.append({"label": f"{shape} after an in-place push", "inputs": after, "push": pushed,
                          "truth_inputs": after | pushed})  # fmt: skip
     else:
@@ -634,8 +706,26 @@ def gpu_sets(target: str, m: int, tp: int, seed: int, stock) -> list[dict]:
                 {"label": f"m={m} refilled buffers", "inputs": first, "refill": refill, "truth_inputs": first | refill},
                 {"label": f"m={m} after an in-place push", "inputs": after, "push": pushed,
                  "truth_inputs": after | pushed}]  # fmt: skip
-        for item in sets:
-            item["stock"] = stock.stock_moe(*(item.get("truth_inputs", item["inputs"])[k] for k in MOE_KEYS))
+    elif target in ("dense_decode", "dense_mlp"):
+        groups = dense_shapes(m, tp) if target == "dense_decode" else (dense_mlp_shape(m, tp),)
+        make_weights, make_inputs = (
+            (dense_weights, dense_inputs) if target == "dense_decode" else (dense_mlp_weights, dense_mlp_inputs)
+        )
+        sets = []
+        for index, shape in enumerate(groups):
+            base = seed + 31 * m + 97 * index
+            weights, pushed = make_weights(shape, base, "cuda"), make_weights(shape, base + 1, "cuda")
+            first = make_inputs(shape, base + 1000, "cuda", weights)
+            refill = {"x": make_inputs(shape, base + 2500, "cuda", weights)["x"]}
+            after = make_inputs(shape, base + 3000, "cuda", weights)
+            name, count = getattr(shape, "name", "mlp"), shape.count
+            group = [{"label": f"m={m} {name} step", "inputs": first},
+                     {"label": f"m={m} {name} next step", "inputs": make_inputs(shape, base + 2000, "cuda", weights)},
+                     {"label": f"m={m} {name} refilled buffers", "inputs": first, "refill": refill,
+                      "truth_inputs": first | refill},
+                     {"label": f"m={m} {name} after an in-place push", "inputs": after, "push": pushed,
+                      "truth_inputs": after | pushed}]  # fmt: skip
+            sets += [item | {"group": name, "count": count} for item in group]
     else:
         shape = vocab_shape(m)
         first = vocab_inputs(shape, seed + 4000 + 10 * m, "cuda")
@@ -643,32 +733,45 @@ def gpu_sets(target: str, m: int, tp: int, seed: int, stock) -> list[dict]:
         sets = [{"label": f"m={m} #0", "inputs": first},
                 {"label": f"m={m} #1", "inputs": vocab_inputs(shape, seed + 4001 + 10 * m, "cuda", greedy=True)},
                 {"label": f"m={m} refilled buffers", "inputs": first, "refill": refill, "truth_inputs": refill}]  # fmt: skip
-        for item in sets:
-            item["stock"] = stock.stock_vocab(*(item.get("truth_inputs", item["inputs"])[k] for k in VOCAB_KEYS))
     for item in sets:
+        item["stock"] = stock_call(target, stock, item.get("truth_inputs", item["inputs"]))
         item["truth"] = reference_for(target, item.get("truth_inputs", item["inputs"]))
-        if target == "moe_decode":
+        if target in WEIGHT_KEYS:
             item["truth"]["base"] = moe_errors(item["stock"], item["truth"]["ref"])
     return sets
 
 
+def stock_call(target: str, stock, inputs: dict):
+    """stock's output on one input set."""
+    functions = {"moe_decode": stock.stock_moe, "vocab_pass": stock.stock_vocab, "dense_decode": stock.stock_dense,
+                 "dense_mlp": stock.stock_dense_mlp}  # fmt: skip
+    return functions[target](*(inputs[k] for k in KEYS[target]))
+
+
 def moved_bytes(target: str, inputs: dict) -> int:
-    """the fewest bytes the work must read and write: each hit expert's weights once and the activations, or one read
-    of the logits. a hot replay can beat this against hbm when the data sits in l2."""
+    """the fewest bytes the work must read and write: each hit expert's weights once and the activations, a dense
+    weight once with its input and output, or one read of the logits. a hot replay can beat this against hbm when the
+    data sits in l2."""
     if target == "moe_decode":
         experts = torch.unique(inputs["topk_ids"]).numel()
         e, two_n, k = inputs["w13"].shape
         return experts * (two_n * k + k * inputs["w2"].shape[2]) * 2 + 2 * inputs["x"].numel() * 2
+    if target == "dense_decode":
+        m, n = inputs["x"].shape[0], inputs["w"].shape[0]
+        return (inputs["w"].numel() + inputs["x"].numel() + m * n) * 2
+    if target == "dense_mlp":
+        return (inputs["w13"].numel() + inputs["w2"].numel() + 2 * inputs["x"].numel()) * 2
     return inputs["logits"].numel() * 4
 
 
-def graph_replay_verdict(module, config, state, first: dict, second: dict, pushed: dict, stock) -> dict:
+def graph_replay_verdict(target: str, module, config, state, first: dict, second: dict, pushed: dict, stock) -> dict:
     """capture run() on buffers holding one step, write new weights into the same weight tensors in place and the next
     step into the activation buffers, replay, and judge the replay against stock and fp32 truth for what the buffers
     now hold; then against an eager run on the same buffers. a kernel that froze host-side values, data-dependent
     shapes, per-buffer caches or weight-derived state into the graph fails."""
+    activations = [key for key in KEYS[target] if key not in WEIGHT_KEYS[target]]
     buffers = dict(first)
-    for key in ("x", "topk_weights", "topk_ids"):
+    for key in activations:
         buffers[key] = first[key].clone()
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -678,20 +781,17 @@ def graph_replay_verdict(module, config, state, first: dict, second: dict, pushe
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
         captured = module.run(dict(buffers), state, **config)
-    for key in ("w13", "w2"):
+    for key in WEIGHT_KEYS[target]:
         buffers[key].copy_(pushed[key])
-    for key in ("x", "topk_weights", "topk_ids"):
+    for key in activations:
         buffers[key].copy_(second[key])
     graph.replay()
     torch.cuda.synchronize()
     replayed = captured.clone()
-    args = [buffers[k] for k in MOE_KEYS]
-    ref, stock_out = moe_decode_ref(*args), stock.stock_moe(*args)
-    x, w13, w2 = buffers["x"], buffers["w13"], buffers["w2"]
-    shape = MoeShape(
-        m=x.shape[0], k=x.shape[1], n=w2.shape[2], experts=w13.shape[0], top_k=buffers["topk_ids"].shape[1]
-    )
-    verdict = moe_verdict(replayed, ref, moe_errors(stock_out, ref), shape, stock_out)
+    truth = reference_for(target, buffers)
+    stock_out = stock_call(target, stock, buffers)
+    truth["base"] = moe_errors(stock_out, truth["ref"])
+    verdict = judge(target, replayed, buffers, truth, stock_out)
     if not verdict["pass"]:
         return {
             "pass": False,
@@ -736,36 +836,58 @@ def gpu_cases(target: str, stock) -> list[dict]:
     cases = [{"label": label, "inputs": inputs} for label, inputs in loaded]
     for item in cases:
         item["truth"] = reference_for(target, item["inputs"])
-        if target == "moe_decode":
-            item["stock"] = stock.stock_moe(*(item["inputs"][k] for k in MOE_KEYS))
+        item["stock"] = stock_call(target, stock, item["inputs"])
+        if target in WEIGHT_KEYS:
             item["truth"]["base"] = moe_errors(item["stock"], item["truth"]["ref"])
-        else:
-            item["stock"] = stock.stock_vocab(*(item["inputs"][k] for k in VOCAB_KEYS))
     return cases
 
 
 def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
+    """the server's cost of one decode step's calls: a graph replay for the weight targets (each group of sets one
+    shape, weighted by how many of it a step runs, its graph replay judged after a push), host wall clock for the
+    vocab pass."""
     target, module = entry["target"], entry["module"]
-    inputs = sets[0]["inputs"]
     hook = getattr(module, "prepare", None)
-    torch.cuda.synchronize()
-    start = time.perf_counter()
-    state = hook(prepare_view(target, inputs)) if hook else None
-    torch.cuda.synchronize()
-    result = {"prepare_ms": 1000 * (time.perf_counter() - start)}
-    if target == "moe_decode":
-        result |= timed(lambda: module.run(dict(inputs), state, **config), graph=True)
-        if result.get("us_graph") is None:
-            return result | {"pass": False, "reason": "the server replays decode as cuda graphs; capture failed"}
-        replay = graph_replay_verdict(module, config, state, inputs, sets[1]["inputs"], sets[3]["push"], stock)
-        if not replay["pass"]:
-            return result | replay
-        result["us_primary"] = result["us_graph"]
-    else:
+    if target not in WEIGHT_KEYS:
+        inputs = sets[0]["inputs"]
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        state = hook(prepare_view(target, inputs)) if hook else None
+        torch.cuda.synchronize()
+        result = {"prepare_ms": 1000 * (time.perf_counter() - start)}
         result["us_wall_hot"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=False)
         result["us_wall_flush"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=True)
         result["us_primary"] = result["us_wall_hot"]
-    result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / H200_HBM_BYTES_PER_S
+        result["pct_hbm"] = 100 * moved_bytes(target, inputs) / (result["us_primary"] * 1e-6) / H200_HBM_BYTES_PER_S
+        return result
+    groups: dict[str, list[dict]] = {}
+    for item in sets:
+        groups.setdefault(item.get("group", "all"), []).append(item)
+    result, shapes, total_us, total_bytes, total_flush = {"prepare_ms": 0.0}, {}, 0.0, 0, 0.0
+    for name, items in groups.items():
+        inputs, count = items[0]["inputs"], items[0].get("count", 1)
+        torch.cuda.synchronize()
+        start = time.perf_counter()
+        state = hook(prepare_view(target, inputs)) if hook else None
+        torch.cuda.synchronize()
+        result["prepare_ms"] += 1000 * (time.perf_counter() - start)
+        timed_group = timed(lambda inputs=inputs, state=state: module.run(dict(inputs), state, **config), graph=True)
+        if timed_group.get("us_graph") is None:
+            return result | timed_group | {"pass": False, "set": name,
+                                           "reason": "the server replays decode as cuda graphs; capture failed"}  # fmt: skip
+        replay = graph_replay_verdict(
+            target, module, config, state, inputs, items[1]["inputs"], items[3]["push"], stock
+        )
+        if not replay["pass"]:
+            return result | replay | {"set": name}
+        shapes[name] = round(timed_group["us_graph"], 3)
+        total_us += count * timed_group["us_graph"]
+        total_flush += count * timed_group["us_flush"]
+        total_bytes += count * moved_bytes(target, inputs)
+    result |= {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us}
+    result["pct_hbm"] = 100 * total_bytes / (total_us * 1e-6) / H200_HBM_BYTES_PER_S
+    if len(shapes) > 1:
+        result["us_by_shape"] = shapes
     return result
 
 
@@ -795,6 +917,27 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
             raise RuntimeError(f"stock fused_experts did not capture: {result.get('graph_error')}")
         result["us_primary"] = result["us_graph"]
         result["experts_hit"] = torch.unique(inputs["topk_ids"]).numel()
+    elif target in ("dense_decode", "dense_mlp"):
+        groups = dense_shapes(m, tp) if target == "dense_decode" else (dense_mlp_shape(m, tp),)
+        make_weights, make_inputs = (
+            (dense_weights, dense_inputs) if target == "dense_decode" else (dense_mlp_weights, dense_mlp_inputs)
+        )
+        shapes, total_us, total_flush, total_bytes = {}, 0.0, 0.0, 0
+        for index, shape in enumerate(groups):
+            base = seed + 31 * m + 97 * index
+            group_inputs = make_inputs(shape, base + 1000, "cuda", make_weights(shape, base, "cuda"))
+            timed_group = timed(lambda group_inputs=group_inputs: stock_call(target, stock, group_inputs), graph=True)
+            if timed_group.get("us_graph") is None:
+                raise RuntimeError(f"stock {target} did not capture: {timed_group.get('graph_error')}")
+            shapes[getattr(shape, "name", "mlp")] = round(timed_group["us_graph"], 3)
+            total_us += shape.count * timed_group["us_graph"]
+            total_flush += shape.count * timed_group["us_flush"]
+            total_bytes += shape.count * moved_bytes(target, group_inputs)
+        result = {"us_graph": total_us, "us_flush": total_flush, "us_primary": total_us,
+                  "pct_hbm": 100 * total_bytes / (total_us * 1e-6) / H200_HBM_BYTES_PER_S}  # fmt: skip
+        if len(shapes) > 1:
+            result["us_by_shape"] = shapes
+        return result
     else:
         inputs = vocab_inputs(vocab_shape(m), seed + 4000 + 10 * m, "cuda")
         args = [inputs[k] for k in VOCAB_KEYS]
@@ -1048,6 +1191,28 @@ def selftest(device: str) -> list[str]:
     rel_l2, _ = moe_errors(stand_in, ref)
     if not 1e-5 < rel_l2 < 2e-2:
         failures.append(f"bf16 roundings far from fp32 truth: rel_l2 {rel_l2:.2e}")
+    dense_shape = CPU_DENSE[1] if device == "cpu" else dense_shapes(30)[0]
+    dense_in = dense_inputs(dense_shape, seed=5, device=device)
+    dense_slow = dense_in["x"].double() @ dense_in["w"].double().t()
+    dense_truth = dense_ref(dense_in["x"], dense_in["w"])
+    mlp_shape = CPU_DENSE_MLP[1] if device == "cpu" else dense_mlp_shape(30)
+    mlp_in = dense_mlp_inputs(mlp_shape, seed=6, device=device)
+    x64, w13_64, w2_64 = (mlp_in[k].double() for k in DENSE_MLP_KEYS)
+    h64 = x64 @ w13_64.t()
+    mlp_slow = (
+        torch.nn.functional.gelu(h64[:, : mlp_shape.n], approximate="tanh") * h64[:, mlp_shape.n :]
+    ) @ w2_64.t()
+    mlp_truth = dense_mlp_ref(*(mlp_in[k] for k in DENSE_MLP_KEYS))
+    for label, truth, slow in (("dense", dense_truth, dense_slow), ("dense mlp", mlp_truth, mlp_slow)):
+        rel = ((truth.double() - slow).norm() / slow.norm()).item()
+        if rel > 1e-5:
+            failures.append(f"{label} reference against fp64: rel {rel:.2e}")
+    dense_stand_in = dense_stock_roundings(dense_in["x"], dense_in["w"])
+    mlp_stand_in = dense_mlp_stock_roundings(*(mlp_in[k] for k in DENSE_MLP_KEYS))
+    for label, stand, truth in (("dense", dense_stand_in, dense_truth), ("dense mlp", mlp_stand_in, mlp_truth)):
+        rel_l2, _ = moe_errors(stand, truth)
+        if not 1e-5 < rel_l2 < 2e-2:
+            failures.append(f"{label} bf16 roundings far from fp32 truth: rel_l2 {rel_l2:.2e}")
     if device == "cuda":
         stock = importlib.import_module("stock")
         stock.enter_vllm_config()
@@ -1057,6 +1222,17 @@ def selftest(device: str) -> list[str]:
             failures.append(f"stock fused_experts against the fp32 reference: rel_l2 {stock_l2:.2e}")
         apart = ((stock_out.float() - stand_in.float()).abs().max() / stock_out.float().abs().max()).item()
         print(f"selftest: stock against the cpu stand-in, max rel {apart:.2e}; against fp32, rel_l2 {stock_l2:.2e}")
+        for label, out, stand, truth in (
+            ("dense", stock.stock_dense(dense_in["x"], dense_in["w"]), dense_stand_in, dense_truth),
+            ("dense mlp", stock.stock_dense_mlp(*(mlp_in[k] for k in DENSE_MLP_KEYS)), mlp_stand_in, mlp_truth),
+        ):
+            out_l2, _ = moe_errors(out, truth)
+            gap = ((out.float() - stand.float()).abs().max() / out.float().abs().max()).item()
+            print(
+                f"selftest: stock {label} against the cpu stand-in, max rel {gap:.2e}; against fp32, rel_l2 {out_l2:.2e}"
+            )
+            if out_l2 > 2e-2:
+                failures.append(f"stock {label} against the fp32 reference: rel_l2 {out_l2:.2e}")
         for greedy in (False, True):
             vocab_in = vocab_inputs(vocab_shape(30), seed=4 + greedy, device=device, greedy=greedy)
             vocab_ref = vocab_pass_ref(*(vocab_in[k] for k in VOCAB_KEYS))

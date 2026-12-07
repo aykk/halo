@@ -8,6 +8,7 @@ then compute_topk_scores' token log-prob and rank kernels (`sample/logprob.py:84
 """
 
 import contextlib
+import functools
 import importlib
 
 import torch
@@ -49,6 +50,22 @@ def enter_vllm_config() -> None:
 
 def stock_moe(x, w13, w2, topk_weights, topk_ids) -> torch.Tensor:
     return fused_experts(x, w13, w2, topk_weights, topk_ids, activation=GELU_TANH)
+
+
+def stock_dense(x, w) -> torch.Tensor:
+    """vllm's UnquantizedLinearMethod: torch.nn.functional.linear, cublaslt's kernels (nvjet on hopper)."""
+    return torch.nn.functional.linear(x, w)
+
+
+@functools.cache
+def _gelu_and_mul():
+    activation = importlib.import_module("vllm.model_executor.layers.activation")
+    return activation.GeluAndMul(approximate="tanh")
+
+
+def stock_dense_mlp(x, w13, w2) -> torch.Tensor:
+    """Gemma4MLP's decode path: gate_up linear, vllm's gelu_tanh_and_mul op, down linear."""
+    return torch.nn.functional.linear(_gelu_and_mul()(torch.nn.functional.linear(x, w13)), w2)
 
 
 def stock_vocab(logits, idx_mapping, temperature, seed, pos) -> dict:

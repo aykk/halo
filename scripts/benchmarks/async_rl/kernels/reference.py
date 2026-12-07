@@ -1,4 +1,4 @@
-"""fp32 truth for the two targets, and the bf16 roundings of vllm 0.32.0's stock path for the moe one.
+"""fp32 truth for the targets, and the bf16 roundings of vllm 0.32.0's stock path for the moe and dense ones.
 
 moe_decode: vllm's fused_experts for gemma 4 (`vllm/model_executor/models/gemma4.py`, FusedMoE with activation
 "gelu_tanh"): out[m] = sum_j w[m, j] * w2[e] @ (gelu_tanh(gate) * up), e = ids[m, j], where w13[e] stacks gate on
@@ -61,6 +61,33 @@ def moe_decode_stock_roundings(x, w13, w2, topk_weights, topk_ids) -> torch.Tens
     for slot in range(top_k):
         out += slots[:, slot].float()
     return out.to(torch.bfloat16)
+
+
+def dense_ref(x, w) -> torch.Tensor:
+    """fp32 math of one projection: x @ w^T."""
+    return x.float() @ w.float().t()
+
+
+def dense_stock_roundings(x, w) -> torch.Tensor:
+    """cublas's roundings, the cpu stand-in for stock's error: an fp32 accumulator stored as bf16."""
+    return dense_ref(x, w).to(torch.bfloat16)
+
+
+def dense_mlp_ref(x, w13, w2) -> torch.Tensor:
+    """fp32 math of the dense mlp (vllm's Gemma4MLP: MergedColumnParallelLinear gate_up, GeluAndMul("tanh"), down)."""
+    n = w2.shape[1]
+    h = x.float() @ w13.float().t()
+    return (gelu_tanh(h[:, :n]) * h[:, n:]) @ w2.float().t()
+
+
+def dense_mlp_stock_roundings(x, w13, w2) -> torch.Tensor:
+    """stock's roundings: gate_up stored as bf16, the gelu of the gate as bf16 times up in fp32 stored as bf16
+    (csrc/activation_kernels.cu:44, as in the moe stand-in), down stored as bf16."""
+    n = w2.shape[1]
+    h = (x.float() @ w13.float().t()).to(torch.bfloat16).float()
+    gate = gelu_tanh(h[:, :n]).to(torch.bfloat16).float()
+    a = (gate * h[:, n:]).to(torch.bfloat16).float()
+    return (a @ w2.float().t()).to(torch.bfloat16)
 
 
 def _mul32(value: torch.Tensor, constant: int) -> torch.Tensor:

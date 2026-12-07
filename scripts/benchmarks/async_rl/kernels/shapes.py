@@ -2,7 +2,9 @@
 
 google/gemma-4-26B-A4B-it at 4d7ae4984b7db7de8f8457170b3f1a419ee76d52, text_config: hidden_size 2816, num_experts 128,
 top_k_experts 8, moe_intermediate_size 704, intermediate_size 2112 (the dense mlp beside the experts), 30 layers,
-vocab_size 262144, final_logit_softcapping 30.0, hidden_activation gelu_pytorch_tanh.
+vocab_size 262144, final_logit_softcapping 30.0, hidden_activation gelu_pytorch_tanh; attention: 16 heads, head_dim 256
+and 8 kv heads on the sliding layers, global_head_dim 512 and 2 kv heads on the full-attention ones (every sixth layer of
+layer_types), attention_k_eq_v true.
 """
 
 from dataclasses import dataclass
@@ -17,6 +19,8 @@ DENSE_INTERMEDIATE = 2112
 LAYERS = 30
 VOCAB = 262144
 FINAL_LOGIT_SOFTCAP = 30.0
+HEADS, HEAD_DIM, KV_HEADS = 16, 256, 8
+GLOBAL_HEAD_DIM, GLOBAL_KV_HEADS, GLOBAL_LAYERS = 512, 2, 5
 # the rollout servers run at tensor-parallel 2, so a rank holds half of every expert's intermediate width
 TP = 2
 # an engine holds 29 to 31 of its 32 sequences through the benchmark's rounds, so decode batches sit at 30 to 32
@@ -45,6 +49,50 @@ class VocabShape:
     vocab: int
 
 
+@dataclass(frozen=True)
+class DenseShape:
+    """one decode gemm on one tp rank: m tokens of width k times an [n, k] weight. count is how many of it a decode
+    step runs, the weight of its time in the step."""
+
+    name: str
+    m: int
+    n: int
+    k: int
+    count: int = 1
+
+
+@dataclass(frozen=True)
+class DenseMlpShape:
+    """one decode call of the dense mlp on one tp rank: gate and up ([2n, k], gate first), gelu_tanh(gate) * up, down
+    ([k, n]); count as in DenseShape."""
+
+    m: int
+    k: int
+    n: int
+    count: int = 1
+
+
+def dense_shapes(m: int, tp: int = TP) -> tuple[DenseShape, ...]:
+    """the step's dense gemms per rank, column-parallel ones split along n and row-parallel ones along k. read from the
+    config: the global layers' value is their key (attention_k_eq_v), so their projection is taken as q and k alone;
+    lm_head (one 2816 x 131072 gemm, already at about 83% of hbm in the server's profile) is left out."""
+    sliding = LAYERS - GLOBAL_LAYERS
+    q, kv = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
+    global_q, global_kv = HEADS * GLOBAL_HEAD_DIM, GLOBAL_KV_HEADS * GLOBAL_HEAD_DIM
+    return (
+        DenseShape("qkv_sliding", m, (q + 2 * kv) // tp, HIDDEN, sliding),
+        DenseShape("o_sliding", m, HIDDEN, q // tp, sliding),
+        DenseShape("qk_global", m, (global_q + global_kv) // tp, HIDDEN, GLOBAL_LAYERS),
+        DenseShape("o_global", m, HIDDEN, global_q // tp, GLOBAL_LAYERS),
+        DenseShape("gate_up", m, 2 * DENSE_INTERMEDIATE // tp, HIDDEN, LAYERS),
+        DenseShape("down", m, HIDDEN, DENSE_INTERMEDIATE // tp, LAYERS),
+    )
+
+
+def dense_mlp_shape(m: int, tp: int = TP) -> DenseMlpShape:
+    return DenseMlpShape(m=m, k=HIDDEN, n=DENSE_INTERMEDIATE // tp, count=LAYERS)
+
+
 def moe_shape(m: int, tp: int = TP) -> MoeShape:
     return MoeShape(m=m, k=HIDDEN, n=MOE_INTERMEDIATE // tp, experts=EXPERTS, top_k=TOP_K)
 
@@ -69,3 +117,10 @@ CPU_MOE = (
     MoeShape(m=8, k=256, n=64, experts=16, top_k=8),
 )
 CPU_VOCAB = (VocabShape(m=8, vocab=3000), VocabShape(m=17, vocab=8195))
+# ragged n and k as the real ones (1056 = 33 x 32, 2112, 2816 = 22 x 128), m = 1 and m = 31
+CPU_DENSE = (
+    DenseShape("small", m=1, n=96, k=176),
+    DenseShape("ragged", m=31, n=200, k=352),
+    DenseShape("wide", m=8, n=264, k=128),
+)
+CPU_DENSE_MLP = (DenseMlpShape(m=1, k=176, n=44), DenseMlpShape(m=31, k=352, n=66))
