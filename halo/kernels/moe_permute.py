@@ -10,8 +10,32 @@ import triton.language as tl
 from halo.kernels.histogram import sync_free_bincount
 
 _BLOCK_H = 1024
+_GATHER_BLOCK_H = 256
+_GATHER_ROWS = 8
+_GATHER_WARPS = 2
 # index_select reads an index of up to this many rows with a kernel of its own, and a longer one through gather's.
 _SMALL_INDEX_ROWS = 16
+
+
+@triton.jit(do_not_specialize=["n_sorted"])
+def _gather_permute_fwd_kernel(
+    src_ptr,
+    idx_ptr,
+    out_ptr,
+    n_sorted,
+    HIDDEN: tl.constexpr,
+    BLOCK_H: tl.constexpr,
+    ROWS: tl.constexpr,
+):
+    """Unmasked vectorized token gather for hidden widths divisible by ``BLOCK_H``."""
+    row0 = tl.program_id(0).to(tl.int64) * ROWS
+    cols = tl.program_id(1) * BLOCK_H + tl.arange(0, BLOCK_H)
+    for r in tl.static_range(ROWS):
+        row = row0 + r
+        if row < n_sorted:
+            tok = tl.load(idx_ptr + row).to(tl.int64)
+            vals = tl.load(src_ptr + tok * HIDDEN + cols)
+            tl.store(out_ptr + row * HIDDEN + cols, vals)
 
 
 # ``n_src`` (the dispatch's sorted-row count) changes every step; see ``fused_glu._glu_fwd_kernel``.
@@ -97,7 +121,11 @@ def _gather_reduce(src: torch.Tensor, inv_map: torch.Tensor, weight: torch.Tenso
     if n_out == 0:
         return out
     src = src.contiguous()
-    grid = (n_out, triton.cdiv(hidden, _BLOCK_H))
+    if weight is None and hidden % _GATHER_BLOCK_H == 0:
+        block_h, num_warps = _GATHER_BLOCK_H, _GATHER_WARPS
+    else:
+        block_h, num_warps = _BLOCK_H, 4
+    grid = (n_out, triton.cdiv(hidden, block_h))
     _gather_reduce_kernel[grid](
         src,
         weight.contiguous() if weight is not None else src,
@@ -107,7 +135,8 @@ def _gather_reduce(src: torch.Tensor, inv_map: torch.Tensor, weight: torch.Tenso
         hidden,
         TOP_K=top_k,
         HAS_WEIGHT=weight is not None,
-        BLOCK_H=_BLOCK_H,
+        BLOCK_H=block_h,
+        num_warps=num_warps,
     )
     return out
 
@@ -133,6 +162,24 @@ class MoEGatherPermute(torch.autograd.Function):
     @staticmethod
     def forward(ctx, tokens: torch.Tensor, sorted_token_idx: torch.Tensor, inv_map: torch.Tensor):
         ctx.save_for_backward(inv_map)
+        n_sorted = sorted_token_idx.shape[0]
+        hidden = tokens.shape[-1]
+        if tokens.is_cuda and n_sorted > 0 and hidden % _GATHER_BLOCK_H == 0:
+            src = tokens.contiguous()
+            idx = sorted_token_idx.contiguous()
+            out = torch.empty((n_sorted, hidden), device=tokens.device, dtype=tokens.dtype)
+            grid = (triton.cdiv(n_sorted, _GATHER_ROWS), hidden // _GATHER_BLOCK_H)
+            _gather_permute_fwd_kernel[grid](
+                src,
+                idx,
+                out,
+                n_sorted,
+                HIDDEN=hidden,
+                BLOCK_H=_GATHER_BLOCK_H,
+                ROWS=_GATHER_ROWS,
+                num_warps=_GATHER_WARPS,
+            )
+            return out
         return tokens.index_select(0, sorted_token_idx)
 
     @staticmethod

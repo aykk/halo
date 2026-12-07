@@ -2,10 +2,15 @@
 (sequence × vocab) matmul with online softmax and a recompute backward. A row may carry several targets that share its
 one ``log Z`` (a sampled token and its candidates). A LoRA adapter's delta joins each tile as its low-rank pair."""
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
+import triton
+import triton.language as tl
+from triton.language.extra.libdevice import tanh
 
 from halo.kernels.fp32_matmul import gemm_dtype, mm_fp32
 
@@ -13,6 +18,274 @@ from halo.kernels.fp32_matmul import gemm_dtype, mm_fp32
 # leave the sweep launch-bound on large-vocabulary models.
 SEQ_TILE = 4096
 VOCAB_TILE = 16384
+
+# L2-resident vocab-outer tiling for single-target bf16 CUDA sweeps: keeps W_tile + fp32 dW_tile hot in L2 and writes
+# grad_weight directly in weight dtype, avoiding a full fp32 [V, H] buffer (~2.4 GiB saved at V=262k).
+_TRITON_SEQ_TILE = 4096
+_TRITON_VOCAB_TILE = 8192
+_TRITON_FWD_BLOCK_W = 2048
+_TRITON_BWD_BLOCK_W = 1024
+
+
+@triton.jit(do_not_specialize=["n_rows", "width", "vocab_start", "stride_r0"])
+def _vocab_outer_fwd_tile_kernel(
+    raw_ptr,
+    targets_ptr,
+    max_ptr,
+    sum_ptr,
+    sumz_ptr,
+    tlogit_ptr,
+    n_rows,
+    width,
+    vocab_start,
+    stride_r0,
+    inv_t,
+    softcap,
+    HAS_SOFTCAP: tl.constexpr,
+    COMPUTE_ENTROPY: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    if row >= n_rows:
+        return
+    row_base = raw_ptr + row * stride_r0
+    local_t = tl.load(targets_ptr + row).to(tl.int64) - vocab_start
+
+    m_old = tl.load(max_ptr + row)
+    s_old = tl.load(sum_ptr + row)
+    sz_old = tl.load(sumz_ptr + row) if COMPUTE_ENTROPY else 0.0
+
+    tile_max = m_old
+    offs_base = tl.arange(0, BLOCK_W)
+    for w0 in range(0, width, BLOCK_W):
+        offs = w0 + offs_base
+        mask = offs < width
+        z = tl.load(row_base + offs, mask=mask, other=-float("inf"))
+        if HAS_SOFTCAP:
+            z = tanh(z / softcap) * softcap
+        z = z * inv_t
+        tile_max = tl.maximum(tile_max, tl.max(tl.where(mask, z, -float("inf")), axis=0))
+
+    rescale = tl.exp(m_old - tile_max)
+    s_new = s_old * rescale
+    sz_new = sz_old * rescale if COMPUTE_ENTROPY else 0.0
+
+    for w0 in range(0, width, BLOCK_W):
+        offs = w0 + offs_base
+        mask = offs < width
+        z = tl.load(row_base + offs, mask=mask, other=0.0)
+        if HAS_SOFTCAP:
+            z = tanh(z / softcap) * softcap
+        z = z * inv_t
+        exps = tl.where(mask, tl.exp(z - tile_max), 0.0)
+        s_new += tl.sum(exps, axis=0)
+        if COMPUTE_ENTROPY:
+            sz_new += tl.sum(exps * z, axis=0)
+
+    tl.store(max_ptr + row, tile_max)
+    tl.store(sum_ptr + row, s_new)
+    if COMPUTE_ENTROPY:
+        tl.store(sumz_ptr + row, sz_new)
+
+    if (local_t >= 0) & (local_t < width):
+        tz = tl.load(row_base + local_t)
+        if HAS_SOFTCAP:
+            tz = tanh(tz / softcap) * softcap
+        tl.store(tlogit_ptr + row, tz * inv_t)
+
+
+@triton.jit(do_not_specialize=["n_rows", "width", "vocab_start", "stride_r0", "stride_o0"])
+def _vocab_outer_bwd_tile_kernel(
+    raw_ptr,
+    targets_ptr,
+    logz_ptr,
+    grad_ptr,
+    out_ptr,
+    n_rows,
+    width,
+    vocab_start,
+    stride_r0,
+    stride_o0,
+    inv_t,
+    softcap,
+    HAS_SOFTCAP: tl.constexpr,
+    BLOCK_W: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    col_blk = tl.program_id(1).to(tl.int64)
+    if row >= n_rows:
+        return
+    offs = col_blk * BLOCK_W + tl.arange(0, BLOCK_W)
+    mask = offs < width
+
+    z = tl.load(raw_ptr + row * stride_r0 + offs, mask=mask, other=0.0)
+    grad = tl.load(grad_ptr + row)
+    lz = tl.load(logz_ptr + row)
+    local_t = tl.load(targets_ptr + row).to(tl.int64) - vocab_start
+
+    if HAS_SOFTCAP:
+        th = tanh(z / softcap)
+        logits = th * softcap
+    else:
+        logits = z
+
+    probs = tl.exp(logits * inv_t - lz)
+    grad_logits = (tl.where(offs == local_t, grad, 0.0) - grad * probs) * inv_t
+    if HAS_SOFTCAP:
+        grad_logits = grad_logits * (1.0 - th * th)
+
+    tl.store(out_ptr + row * stride_o0 + offs, grad_logits.to(tl.bfloat16), mask=mask)
+
+
+def _use_triton_vocab_outer(
+    hidden: torch.Tensor,
+    weight: torch.Tensor,
+    targets: torch.Tensor,
+    bias: torch.Tensor | None,
+    logit_scale: float | None,
+    low_rank: Sequence[LowRankDelta],
+) -> bool:
+    return (
+        hidden.is_cuda
+        and weight.is_cuda
+        and hidden.dtype == torch.bfloat16
+        and weight.dtype == torch.bfloat16
+        and targets.dim() == 1
+        and bias is None
+        and logit_scale is None
+        and not low_rank
+        and hidden.shape[0] > 0
+        and weight.shape[0] >= _TRITON_VOCAB_TILE
+    )
+
+
+@torch.no_grad()
+def _triton_vocab_outer_forward(
+    hidden: torch.Tensor,
+    weight: torch.Tensor,
+    targets: torch.Tensor,
+    temperature: float,
+    softcap: float | None,
+    compute_entropy: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    n_rows = hidden.shape[0]
+    vocab_size = weight.shape[0]
+    device = hidden.device
+    inv_t = 1.0 / temperature
+    has_cap = softcap is not None
+    cap_val = float(softcap) if has_cap else 1.0
+
+    hidden_c = hidden.contiguous()
+    targets_c = targets.contiguous()
+    max_all = torch.full((n_rows,), float("-inf"), device=device, dtype=torch.float32)
+    sum_all = torch.zeros((n_rows,), device=device, dtype=torch.float32)
+    sumz_all = torch.zeros((n_rows,), device=device, dtype=torch.float32) if compute_entropy else max_all
+    target_logit = torch.zeros((n_rows,), device=device, dtype=torch.float32)
+
+    for v0 in range(0, vocab_size, _TRITON_VOCAB_TILE):
+        v1 = min(v0 + _TRITON_VOCAB_TILE, vocab_size)
+        vw = v1 - v0
+        w_chunk = weight[v0:v1]
+        for s0 in range(0, n_rows, _TRITON_SEQ_TILE):
+            s1 = min(s0 + _TRITON_SEQ_TILE, n_rows)
+            sn = s1 - s0
+            raw = mm_fp32(hidden_c[s0:s1], w_chunk.t())
+            _vocab_outer_fwd_tile_kernel[(sn,)](
+                raw,
+                targets_c[s0:s1],
+                max_all[s0:s1],
+                sum_all[s0:s1],
+                sumz_all[s0:s1] if compute_entropy else max_all[s0:s1],
+                target_logit[s0:s1],
+                sn,
+                vw,
+                v0,
+                raw.stride(0),
+                inv_t,
+                cap_val,
+                HAS_SOFTCAP=has_cap,
+                COMPUTE_ENTROPY=compute_entropy,
+                BLOCK_W=_TRITON_FWD_BLOCK_W,
+                num_warps=8,
+            )
+
+    log_z = max_all + torch.log(sum_all)
+    logprobs = target_logit - log_z
+    entropy = (
+        (log_z - sumz_all / sum_all) if compute_entropy else torch.zeros((n_rows,), device=device, dtype=torch.float32)
+    )
+    return logprobs, log_z, entropy
+
+
+def _triton_vocab_outer_backward(
+    hidden: torch.Tensor,
+    weight: torch.Tensor,
+    targets: torch.Tensor,
+    log_z: torch.Tensor,
+    grad_logprobs: torch.Tensor,
+    temperature: float,
+    softcap: float | None,
+    needs_hidden: bool,
+    needs_weight: bool,
+) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+    n_rows, hidden_dim = hidden.shape
+    vocab_size = weight.shape[0]
+    device = hidden.device
+    inv_t = 1.0 / temperature
+    has_cap = softcap is not None
+    cap_val = float(softcap) if has_cap else 1.0
+
+    hidden_c = hidden.contiguous()
+    targets_c = targets.contiguous()
+    log_z_c = log_z.contiguous()
+    grad_c = grad_logprobs.to(torch.float32).contiguous()
+
+    grad_hidden = torch.zeros((n_rows, hidden_dim), device=device, dtype=torch.float32) if needs_hidden else None
+    grad_weight = torch.empty(weight.shape, device=device, dtype=weight.dtype) if needs_weight else None
+    dw_tile_buf = (
+        torch.empty((_TRITON_VOCAB_TILE, hidden_dim), device=device, dtype=torch.float32) if needs_weight else None
+    )
+    gl_buf = torch.empty((min(n_rows, _TRITON_SEQ_TILE), _TRITON_VOCAB_TILE), device=device, dtype=torch.bfloat16)
+
+    for v0 in range(0, vocab_size, _TRITON_VOCAB_TILE):
+        v1 = min(v0 + _TRITON_VOCAB_TILE, vocab_size)
+        vw = v1 - v0
+        w_chunk = weight[v0:v1]
+        if dw_tile_buf is not None:
+            dw_tile = dw_tile_buf[:vw]
+            dw_tile.zero_()
+        for s0 in range(0, n_rows, _TRITON_SEQ_TILE):
+            s1 = min(s0 + _TRITON_SEQ_TILE, n_rows)
+            sn = s1 - s0
+            h_chunk = hidden_c[s0:s1]
+            raw = mm_fp32(h_chunk, w_chunk.t())
+            gl = gl_buf[:sn, :vw]
+            _vocab_outer_bwd_tile_kernel[(sn, triton.cdiv(vw, _TRITON_BWD_BLOCK_W))](
+                raw,
+                targets_c[s0:s1],
+                log_z_c[s0:s1],
+                grad_c[s0:s1],
+                gl,
+                sn,
+                vw,
+                v0,
+                raw.stride(0),
+                gl.stride(0),
+                inv_t,
+                cap_val,
+                HAS_SOFTCAP=has_cap,
+                BLOCK_W=_TRITON_BWD_BLOCK_W,
+                num_warps=4,
+            )
+            if grad_hidden is not None:
+                mm_fp32(gl, w_chunk, out=grad_hidden[s0:s1])
+            if dw_tile_buf is not None:
+                mm_fp32(gl.t(), h_chunk, out=dw_tile)
+        if grad_weight is not None and dw_tile_buf is not None:
+            grad_weight[v0:v1].copy_(dw_tile)
+
+    return grad_hidden, grad_weight
+
 
 # A CPU compile costs seconds per graph on a path only tests take, so there the same functions run eagerly.
 _COMPILED_DEVICE_TYPES = frozenset({"cuda"})
@@ -200,6 +473,8 @@ def _online_softmax_tile(
 def _logprobs_forward(
     hidden, weight, targets, bias, temperature, logit_scale, softcap, compute_entropy, low_rank
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    if _use_triton_vocab_outer(hidden, weight, targets, bias, logit_scale, low_rank):
+        return _triton_vocab_outer_forward(hidden, weight, targets, temperature, softcap, compute_entropy)
     n_rows = hidden.shape[0]
     inv_t = 1.0 / temperature
     bias = _tile_bias(bias)
@@ -242,6 +517,11 @@ def _logprobs_backward(
     vocab_size = weight.shape[0]
     grad_dtype = gemm_dtype(hidden)
     needs_hidden, needs_weight, needs_bias, needs_low_rank = needs_grad
+    if _use_triton_vocab_outer(hidden, weight, targets, bias, logit_scale, low_rank):
+        grad_hidden, grad_weight = _triton_vocab_outer_backward(
+            hidden, weight, targets, log_z, grad_logprobs, temperature, softcap, needs_hidden, needs_weight
+        )
+        return grad_hidden, grad_weight, None, []
 
     grad_hidden = torch.zeros(hidden.shape, device=hidden.device, dtype=torch.float32) if needs_hidden else None
     grad_weight = torch.zeros(weight.shape, device=weight.device, dtype=torch.float32) if needs_weight else None

@@ -23,6 +23,7 @@ from halo.kernels.gemma4_norms import (
     fused_gemma4_post_attn_dual_prenorm,
     fused_gemma4_post_ffn_dual_norm_scale,
 )
+from halo.kernels.head_logprobs import chunked_head_logprobs
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.config_access import model_type_matches, text_config
 from halo.models.kernel_warmups import register_kernel_warmup
@@ -293,6 +294,19 @@ def _warm_gemma4_kernels(model: torch.nn.Module) -> None:
         (h.sum() + h1.sum() + h2.sum()).backward()
         out = fused_gemma4_post_ffn_dual_norm_scale(res, x1, x2, w1, w2, w3, scalar, eps)
         out.sum().backward()
+
+    vocab_size = getattr(text, "vocab_size", 0)
+    if hidden_size > 0 and vocab_size >= 8192:
+        softcap = getattr(text, "final_logit_softcapping", None)
+        h_lm = torch.zeros((8, hidden_size), device=device, dtype=torch.bfloat16, requires_grad=True)
+        w_lm = torch.zeros((8192, hidden_size), device=device, dtype=torch.bfloat16, requires_grad=True)
+        t_lm = torch.zeros((8,), device=device, dtype=torch.long)
+        for compute_entropy in (False, True):
+            lp, _ = chunked_head_logprobs(
+                h_lm, w_lm, t_lm, None, 1.0, softcap=softcap, compute_entropy=compute_entropy
+            )
+            if not compute_entropy:
+                lp.sum().backward()
 
 
 def gemma4_kernels_enabled() -> bool:
