@@ -1,9 +1,6 @@
-"""Activation checkpointing per packed slot, under ``HALO_UNCHECKPOINTED_BIN_TOKENS``. A slot whose heaviest bin across
-ranks holds at most that many attended tokens runs its loss forward with no decoder layer checkpointed, so its backward
-recomputes nothing; a heavier slot leaves its last ``layers * threshold // tokens`` layers unchecked, which hold no more
-activations than a threshold-sized bin does. Only the layers' flags move, and only for the forward: transformers
-checkpoints a layer's ``forward`` inside FSDP2's hooks, so a layer issues the same gathers and reduce-scatters either
-way, and the recompute calls the function its checkpoint saved, not the flag."""
+"""Activation checkpointing per packed slot, under ``HALO_UNCHECKPOINTED_BIN_TOKENS``: the slot sizes agreed across ranks,
+the decoder layers a slot of a given size runs unchecked, and the flag switch around its loss forward. Why FSDP2's
+collectives and the gradients stay the same: agent-docs/training-methods/async-grpo/performance.md#checkpointing-per-slot."""
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
