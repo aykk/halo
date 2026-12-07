@@ -38,8 +38,9 @@ FILES = {
 COPIES = {BUNDLE / "s4_hostlean.py": KERNELS / "candidates" / "s4_hostlean.py",
           BUNDLE / "d2_splitk3.py": KERNELS / "candidates" / "d2_splitk3.py",
           BUNDLE / "p3c_splitk_bands.py": KERNELS / "candidates" / "p3c_splitk_bands.py",
+          BUNDLE / "p3a_padpdl.py": KERNELS / "candidates" / "p3a_padpdl.py",
           BUNDLE / "triton_noise.py": KERNELS / "triton_noise.py"}  # fmt: skip
-VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all|p-mlp|p-all3)(\+async|\+eager)?"
+VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all|p-mlp|p-all3|p-moe|p-all4)(\+async|\+eager)?"
 
 
 def option(flag: str, default: str) -> str:

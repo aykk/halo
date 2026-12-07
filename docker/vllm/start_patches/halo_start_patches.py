@@ -8,6 +8,8 @@ them). HALO_START_PATCHES picks them, comma-separated, every one by default:
          (halo_vocab_patch.py), applied in every engine process when vllm imports its sampler
   mlp    gemma 4's dense mlp (gate_up, gelu_tanh * up, down) as one split-k kernel set at decode batches
          (halo_dense_mlp_patch.py), applied when vllm imports its gemma4 model
+  moe    the triton expert block (align, gate/up, gelu_tanh, down, slot sum) as the swarm's padded swap-ab kernels at
+         decode batches (halo_moe_patch.py), applied when vllm imports its triton experts
 
 install() puts the import hook in this process, which forked processes inherit; export_env() puts this folder first on
 PYTHONPATH, where sitecustomize.py installs the hook again in spawned processes before it runs the image's own. each
@@ -23,12 +25,13 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ALL = ("fa4", "vocab", "mlp")
+ALL = ("fa4", "vocab", "mlp", "moe")
 FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
 # vllm module -> the patch module that changes it, per patch
 HOOKS = {
     "vocab": {"vllm.v1.worker.gpu.sample.sampler": "halo_vocab_patch"},
     "mlp": {"vllm.model_executor.models.gemma4": "halo_dense_mlp_patch"},
+    "moe": {"vllm.model_executor.layers.fused_moe.experts.triton_moe": "halo_moe_patch"},
 }
 # a flag file: while it exists, the patches check their fused paths against stock (HALO_VOCAB_SHADOW, the first name)
 SHADOW_ENV = ("HALO_START_SHADOW", "HALO_VOCAB_SHADOW")
@@ -103,7 +106,7 @@ def disable_compile_cache() -> None:
     on disk would replay stock's mlp and skip the patch without a word (bundle-c, HF 6b168773: p-all3 ran at p-all's
     speed and never called the fused path). so a start with the mlp patch compiles afresh."""
     os.environ["VLLM_DISABLE_COMPILE_CACHE"] = "1"
-    say("mlp: VLLM_DISABLE_COMPILE_CACHE=1, so no cached stock graph replaces the patched forward")
+    say("VLLM_DISABLE_COMPILE_CACHE=1, so no cached stock graph replaces a patched forward")
 
 
 def run_patch(patch: str, module) -> None:
