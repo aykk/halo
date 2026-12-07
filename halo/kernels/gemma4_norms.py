@@ -18,9 +18,149 @@ _NORM_ROPE_BWD_WARPS = 4
 _SANDWICH_FWD_WARPS = 4
 _SANDWICH_BWD_WARPS = 4
 _SANDWICH_BWD_ROWS = 64
+_RMSNORM_WARPS = 8
+_RMSNORM_MAX_CTAS = 264
 
 MAX_SANDWICH_HIDDEN_SIZE = 8192
 SUPPORTED_NORM_ROPE_HEAD_DIMS = (128, 256, 512)
+
+
+@triton.jit
+def _gemma4_rmsnorm_fwd_kernel(
+    X_ptr,
+    W_ptr,
+    Y_ptr,
+    RSTD_ptr,
+    T,
+    EPS: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    HAS_W: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    if row >= T:
+        return
+    offs = tl.arange(0, BLOCK_D)
+    mask = offs < D
+    x = tl.load(X_ptr + row * D + offs, mask=mask, other=0.0).to(tl.float32)
+    rstd = tl.math.rsqrt(tl.sum(x * x, axis=0) / D + EPS)
+    tl.store(RSTD_ptr + row, rstd)
+    y = x * rstd
+    if HAS_W:
+        w = tl.load(W_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
+        y = y * w
+    tl.store(Y_ptr + row * D + offs, y.to(tl.bfloat16), mask=mask)
+
+
+@triton.jit
+def _gemma4_rmsnorm_bwd_kernel(
+    X_ptr,
+    W_ptr,
+    RSTD_ptr,
+    DY_ptr,
+    DX_ptr,
+    DW_part_ptr,
+    T,
+    D: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    HAS_W: tl.constexpr,
+    NEED_DW: tl.constexpr,
+):
+    pid = tl.program_id(0).to(tl.int64)
+    n_ctas = tl.num_programs(0)
+    offs = tl.arange(0, BLOCK_D)
+    mask = offs < D
+    if HAS_W:
+        w = tl.load(W_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
+    if NEED_DW:
+        dw = tl.zeros([BLOCK_D], dtype=tl.float32)
+    for row in range(pid, T, n_ctas):
+        x = tl.load(X_ptr + row * D + offs, mask=mask, other=0.0).to(tl.float32)
+        dy = tl.load(DY_ptr + row * D + offs, mask=mask, other=0.0).to(tl.float32)
+        rstd = tl.load(RSTD_ptr + row)
+        xn = x * rstd
+        if NEED_DW:
+            dw += dy * xn
+        dyw = dy * w if HAS_W else dy
+        c = tl.sum(dyw * xn, axis=0) / D
+        tl.store(DX_ptr + row * D + offs, ((dyw - xn * c) * rstd).to(tl.bfloat16), mask=mask)
+    if NEED_DW:
+        tl.store(DW_part_ptr + pid * D + offs, dw, mask=mask)
+
+
+class _FusedGemma4RMSNorm(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, weight: torch.Tensor | None, eps: float) -> torch.Tensor:
+        orig_shape = x.shape
+        dim = orig_shape[-1]
+        x2 = x.reshape(-1, dim).contiguous()
+        total = x2.shape[0]
+        y = torch.empty_like(x2)
+        has_w = weight is not None
+        if total == 0:
+            ctx.save_for_backward(x2, weight, x2)
+            ctx.orig_shape = orig_shape
+            ctx.has_w = has_w
+            return y.view(orig_shape)
+
+        rstd = torch.empty(total, device=x2.device, dtype=torch.float32)
+        block_d = triton.next_power_of_2(dim)
+        _gemma4_rmsnorm_fwd_kernel[(total,)](
+            x2,
+            weight if has_w else x2,
+            y,
+            rstd,
+            total,
+            EPS=eps,
+            D=dim,
+            BLOCK_D=block_d,
+            HAS_W=has_w,
+            num_warps=_RMSNORM_WARPS,
+        )
+        if any(ctx.needs_input_grad[:2]):
+            ctx.save_for_backward(x2, weight if has_w else None, rstd)
+            ctx.orig_shape = orig_shape
+            ctx.has_w = has_w
+        return y.view(orig_shape)
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        x2, weight, rstd = ctx.saved_tensors
+        total, dim = x2.shape
+        has_w = ctx.has_w
+        need_dx = ctx.needs_input_grad[0]
+        need_dw = has_w and ctx.needs_input_grad[1]
+        if total == 0:
+            return (
+                torch.empty(ctx.orig_shape, device=x2.device, dtype=x2.dtype) if need_dx else None,
+                torch.zeros_like(weight) if need_dw else None,
+                None,
+            )
+
+        dy2 = grad_output.reshape(total, dim).contiguous()
+        dx = torch.empty_like(x2)
+        n_ctas = min(total, _RMSNORM_MAX_CTAS)
+        dw_part = torch.empty((n_ctas, dim), device=x2.device, dtype=torch.float32) if need_dw else dx
+        block_d = triton.next_power_of_2(dim)
+        _gemma4_rmsnorm_bwd_kernel[(n_ctas,)](
+            x2,
+            weight if has_w else x2,
+            rstd,
+            dy2,
+            dx,
+            dw_part,
+            total,
+            D=dim,
+            BLOCK_D=block_d,
+            HAS_W=has_w,
+            NEED_DW=need_dw,
+            num_warps=_RMSNORM_WARPS,
+        )
+        return (
+            dx.view(ctx.orig_shape) if need_dx else None,
+            dw_part.sum(dim=0).to(weight.dtype) if need_dw else None,
+            None,
+        )
 
 
 @triton.jit
@@ -405,15 +545,19 @@ def _post_attn_add_dual_prenorm_fwd_kernel(
     W_POST_ptr,
     W_PRE1_ptr,
     W_PRE2_ptr,
+    W_RTR_ptr,
     H_ptr,
     H1_ptr,
     H2_ptr,
+    HR_ptr,
     RSTD_X_ptr,
     RSTD_H_ptr,
     T,
+    ROOT_SIZE,
     EPS: tl.constexpr,
     D: tl.constexpr,
     BLOCK_D: tl.constexpr,
+    HAS_ROUTER: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     if row >= T:
@@ -422,7 +566,7 @@ def _post_attn_add_dual_prenorm_fwd_kernel(
     mask = offs < D
     x = tl.load(X_ptr + row * D + offs, mask=mask, other=0.0).to(tl.float32)
     rstd_x = tl.math.rsqrt(tl.sum(x * x, axis=0) / D + EPS)
-    w_post = tl.load(W_POST_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    w_post = tl.load(W_POST_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
     post = (x * rstd_x * w_post).to(tl.bfloat16).to(tl.float32)
     res = tl.load(RES_ptr + row * D + offs, mask=mask, other=0.0).to(tl.float32)
     h = (res + post).to(tl.bfloat16)
@@ -433,10 +577,14 @@ def _post_attn_add_dual_prenorm_fwd_kernel(
     rstd_h = tl.math.rsqrt(tl.sum(hf * hf, axis=0) / D + EPS)
     tl.store(RSTD_H_ptr + row, rstd_h)
     hn = hf * rstd_h
-    w1 = tl.load(W_PRE1_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-    w2 = tl.load(W_PRE2_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    w1 = tl.load(W_PRE1_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
+    w2 = tl.load(W_PRE2_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
     tl.store(H1_ptr + row * D + offs, (hn * w1).to(tl.bfloat16), mask=mask)
     tl.store(H2_ptr + row * D + offs, (hn * w2).to(tl.bfloat16), mask=mask)
+    if HAS_ROUTER:
+        wr = tl.load(W_RTR_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
+        hr = (hn.to(tl.bfloat16).to(tl.float32) * wr * ROOT_SIZE).to(tl.bfloat16)
+        tl.store(HR_ptr + row * D + offs, hr, mask=mask)
 
 
 @triton.jit
@@ -446,32 +594,42 @@ def _post_attn_add_dual_prenorm_bwd_kernel(
     W_POST_ptr,
     W_PRE1_ptr,
     W_PRE2_ptr,
+    W_RTR_ptr,
     RSTD_X_ptr,
     RSTD_H_ptr,
     DH_ptr,
     DH1_ptr,
     DH2_ptr,
+    DHR_ptr,
     DRES_ptr,
     DX_ptr,
     DW_POST_part,
     DW_PRE1_part,
     DW_PRE2_part,
+    DW_RTR_part,
     T,
+    ROOT_SIZE,
     D: tl.constexpr,
     BLOCK_D: tl.constexpr,
     ROWS_PER_CTA: tl.constexpr,
+    HAS_ROUTER: tl.constexpr,
 ):
     blk = tl.program_id(0).to(tl.int64)
     t_start = blk * ROWS_PER_CTA
     t_end = tl.minimum(t_start + ROWS_PER_CTA, T)
     offs = tl.arange(0, BLOCK_D)
     mask = offs < D
-    w_post = tl.load(W_POST_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-    w1 = tl.load(W_PRE1_ptr + offs, mask=mask, other=0.0).to(tl.float32)
-    w2 = tl.load(W_PRE2_ptr + offs, mask=mask, other=0.0).to(tl.float32)
+    w_post = tl.load(W_POST_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
+    w1 = tl.load(W_PRE1_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
+    w2 = tl.load(W_PRE2_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32)
     dw_post = tl.zeros([BLOCK_D], dtype=tl.float32)
     dw1 = tl.zeros([BLOCK_D], dtype=tl.float32)
     dw2 = tl.zeros([BLOCK_D], dtype=tl.float32)
+    if HAS_ROUTER:
+        wr_eff = (
+            tl.load(W_RTR_ptr + offs, mask=mask, other=0.0, eviction_policy="evict_last").to(tl.float32) * ROOT_SIZE
+        )
+        dwr = tl.zeros([BLOCK_D], dtype=tl.float32)
 
     for t in range(t_start, t_end):
         h = tl.load(H_ptr + t * D + offs, mask=mask, other=0.0).to(tl.float32)
@@ -482,6 +640,10 @@ def _post_attn_add_dual_prenorm_bwd_kernel(
         dw1 += dh1 * hn
         dw2 += dh2 * hn
         dyw_h = dh1 * w1 + dh2 * w2
+        if HAS_ROUTER:
+            dhr = tl.load(DHR_ptr + t * D + offs, mask=mask, other=0.0).to(tl.float32)
+            dwr += dhr * (hn * ROOT_SIZE)
+            dyw_h += dhr * wr_eff
         c_h = tl.sum(dyw_h * hn, axis=0) / D
         dh_from_pre = (dyw_h - hn * c_h) * rstd_h
         dh_total = tl.load(DH_ptr + t * D + offs, mask=mask, other=0.0).to(tl.float32) + dh_from_pre
@@ -499,6 +661,8 @@ def _post_attn_add_dual_prenorm_bwd_kernel(
     tl.store(DW_POST_part + blk * D + offs, dw_post, mask=mask)
     tl.store(DW_PRE1_part + blk * D + offs, dw1, mask=mask)
     tl.store(DW_PRE2_part + blk * D + offs, dw2, mask=mask)
+    if HAS_ROUTER:
+        tl.store(DW_RTR_part + blk * D + offs, dwr, mask=mask)
 
 
 @triton.jit
@@ -663,15 +827,19 @@ class _FusedPostAttnDualPrenorm(torch.autograd.Function):
             w_post,
             w_pre1,
             w_pre2,
+            w_pre1,
             h,
             h1,
+            h2,
             h2,
             rstd_x,
             rstd_h,
             total,
+            1.0,
             EPS=eps,
             D=dim,
             BLOCK_D=block_d,
+            HAS_ROUTER=False,
             num_warps=_SANDWICH_FWD_WARPS,
         )
         if any(ctx.needs_input_grad[:5]):
@@ -710,20 +878,25 @@ class _FusedPostAttnDualPrenorm(torch.autograd.Function):
             w_post,
             w_pre1,
             w_pre2,
+            w_pre1,
             rstd_x,
             rstd_h,
             dh,
             dh1,
+            dh2,
             dh2,
             dres,
             dx,
             dw_post_part,
             dw_pre1_part,
             dw_pre2_part,
+            dw_pre2_part,
             total,
+            1.0,
             D=dim,
             BLOCK_D=block_d,
             ROWS_PER_CTA=_SANDWICH_BWD_ROWS,
+            HAS_ROUTER=False,
             num_warps=_SANDWICH_BWD_WARPS,
         )
         return (
@@ -732,6 +905,132 @@ class _FusedPostAttnDualPrenorm(torch.autograd.Function):
             dw_post_part.sum(dim=0).to(w_post.dtype) if need[2] else None,
             dw_pre1_part.sum(dim=0).to(w_pre1.dtype) if need[3] else None,
             dw_pre2_part.sum(dim=0).to(w_pre2.dtype) if need[4] else None,
+            None,
+        )
+
+
+class _FusedPostAttnQuadPrenorm(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        residual: torch.Tensor,
+        attn_out: torch.Tensor,
+        w_post: torch.Tensor,
+        w_pre1: torch.Tensor,
+        w_pre2: torch.Tensor,
+        w_router: torch.Tensor,
+        root_size: float,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        orig_shape = residual.shape
+        dim = orig_shape[-1]
+        res2 = residual.reshape(-1, dim).contiguous()
+        x2 = attn_out.reshape(-1, dim).contiguous()
+        total = res2.shape[0]
+        h = torch.empty_like(res2)
+        h1 = torch.empty_like(res2)
+        h2 = torch.empty_like(res2)
+        hr = torch.empty_like(res2)
+        if total == 0:
+            ctx.save_for_backward(x2, h, w_post, w_pre1, w_pre2, w_router, x2, x2)
+            ctx.orig_shape = orig_shape
+            ctx.root_size = root_size
+            return h.view(orig_shape), h1.view(orig_shape), h2.view(orig_shape), hr.view(orig_shape)
+
+        rstd_x = torch.empty(total, device=res2.device, dtype=torch.float32)
+        rstd_h = torch.empty(total, device=res2.device, dtype=torch.float32)
+        block_d = triton.next_power_of_2(dim)
+        _post_attn_add_dual_prenorm_fwd_kernel[(total,)](
+            res2,
+            x2,
+            w_post,
+            w_pre1,
+            w_pre2,
+            w_router,
+            h,
+            h1,
+            h2,
+            hr,
+            rstd_x,
+            rstd_h,
+            total,
+            root_size,
+            EPS=eps,
+            D=dim,
+            BLOCK_D=block_d,
+            HAS_ROUTER=True,
+            num_warps=_SANDWICH_FWD_WARPS,
+        )
+        if any(ctx.needs_input_grad[:6]):
+            ctx.save_for_backward(x2, h, w_post, w_pre1, w_pre2, w_router, rstd_x, rstd_h)
+            ctx.orig_shape = orig_shape
+            ctx.root_size = root_size
+        return h.view(orig_shape), h1.view(orig_shape), h2.view(orig_shape), hr.view(orig_shape)
+
+    @staticmethod
+    def backward(ctx, grad_h: torch.Tensor, grad_h1: torch.Tensor, grad_h2: torch.Tensor, grad_hr: torch.Tensor):
+        x2, h, w_post, w_pre1, w_pre2, w_router, rstd_x, rstd_h = ctx.saved_tensors
+        total, dim = x2.shape
+        need = ctx.needs_input_grad[:6]
+        if total == 0:
+            return (
+                torch.empty(ctx.orig_shape, device=x2.device, dtype=x2.dtype) if need[0] else None,
+                torch.empty(ctx.orig_shape, device=x2.device, dtype=x2.dtype) if need[1] else None,
+                torch.zeros_like(w_post) if need[2] else None,
+                torch.zeros_like(w_pre1) if need[3] else None,
+                torch.zeros_like(w_pre2) if need[4] else None,
+                torch.zeros_like(w_router) if need[5] else None,
+                None,
+                None,
+            )
+
+        dh = grad_h.reshape(total, dim).contiguous() if grad_h is not None else torch.zeros_like(x2)
+        dh1 = grad_h1.reshape(total, dim).contiguous() if grad_h1 is not None else torch.zeros_like(x2)
+        dh2 = grad_h2.reshape(total, dim).contiguous() if grad_h2 is not None else torch.zeros_like(x2)
+        dhr = grad_hr.reshape(total, dim).contiguous() if grad_hr is not None else torch.zeros_like(x2)
+        dres = torch.empty_like(x2)
+        dx = torch.empty_like(x2)
+        n_blks = triton.cdiv(total, _SANDWICH_BWD_ROWS)
+        dw_post_part = torch.empty((n_blks, dim), device=x2.device, dtype=torch.float32)
+        dw_pre1_part = torch.empty((n_blks, dim), device=x2.device, dtype=torch.float32)
+        dw_pre2_part = torch.empty((n_blks, dim), device=x2.device, dtype=torch.float32)
+        dw_rtr_part = torch.empty((n_blks, dim), device=x2.device, dtype=torch.float32)
+        block_d = triton.next_power_of_2(dim)
+        _post_attn_add_dual_prenorm_bwd_kernel[(n_blks,)](
+            x2,
+            h,
+            w_post,
+            w_pre1,
+            w_pre2,
+            w_router,
+            rstd_x,
+            rstd_h,
+            dh,
+            dh1,
+            dh2,
+            dhr,
+            dres,
+            dx,
+            dw_post_part,
+            dw_pre1_part,
+            dw_pre2_part,
+            dw_rtr_part,
+            total,
+            ctx.root_size,
+            D=dim,
+            BLOCK_D=block_d,
+            ROWS_PER_CTA=_SANDWICH_BWD_ROWS,
+            HAS_ROUTER=True,
+            num_warps=_SANDWICH_BWD_WARPS,
+        )
+        return (
+            dres.view(ctx.orig_shape) if need[0] else None,
+            dx.view(ctx.orig_shape) if need[1] else None,
+            dw_post_part.sum(dim=0).to(w_post.dtype) if need[2] else None,
+            dw_pre1_part.sum(dim=0).to(w_pre1.dtype) if need[3] else None,
+            dw_pre2_part.sum(dim=0).to(w_pre2.dtype) if need[4] else None,
+            dw_rtr_part.sum(dim=0).to(w_router.dtype) if need[5] else None,
+            None,
             None,
         )
 
@@ -852,6 +1151,15 @@ class _FusedPostFfnDualNormScale(torch.autograd.Function):
         )
 
 
+def fused_gemma4_rmsnorm(
+    x: torch.Tensor,
+    weight: torch.Tensor | None,
+    eps: float,
+) -> torch.Tensor:
+    """Single-load Triton RMSNorm for Gemma 4 bf16 hidden states (with or without scale weight)."""
+    return _FusedGemma4RMSNorm.apply(x, weight, float(eps))
+
+
 def fused_gemma4_norm_rope(
     x: torch.Tensor,
     weight: torch.Tensor | None,
@@ -873,6 +1181,22 @@ def fused_gemma4_post_attn_dual_prenorm(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Fused ``h = res + rms_norm(attn_out, w_post)`` and dual pre-norms ``(h, rms_norm(h, w1), rms_norm(h, w2))``."""
     return _FusedPostAttnDualPrenorm.apply(residual, attn_out, w_post_attn, w_pre_ff1, w_pre_ff2, float(eps))
+
+
+def fused_gemma4_post_attn_quad_prenorm(
+    residual: torch.Tensor,
+    attn_out: torch.Tensor,
+    w_post_attn: torch.Tensor,
+    w_pre_ff1: torch.Tensor,
+    w_pre_ff2: torch.Tensor,
+    w_router: torch.Tensor,
+    root_size: float,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused ``h = res + rms_norm(attn_out, w_post)`` plus ``(h, h_mlp, h_moe, h_router)`` in one pass."""
+    return _FusedPostAttnQuadPrenorm.apply(
+        residual, attn_out, w_post_attn, w_pre_ff1, w_pre_ff2, w_router, float(root_size), float(eps)
+    )
 
 
 def fused_gemma4_post_ffn_dual_norm_scale(

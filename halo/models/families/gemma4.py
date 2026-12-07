@@ -10,18 +10,22 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import threading
 
 import torch
 import transformers.models.gemma4.modeling_gemma4 as gemma4_modeling
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.env import env_flag
+from halo.kernels.fused_glu import GluCombine, fused_glu_enabled, is_gelu_tanh_activation
 from halo.kernels.gemma4_norms import (
     MAX_SANDWICH_HIDDEN_SIZE,
     SUPPORTED_NORM_ROPE_HEAD_DIMS,
     fused_gemma4_norm_rope,
     fused_gemma4_post_attn_dual_prenorm,
+    fused_gemma4_post_attn_quad_prenorm,
     fused_gemma4_post_ffn_dual_norm_scale,
+    fused_gemma4_rmsnorm,
 )
 from halo.kernels.head_logprobs import chunked_head_logprobs
 from halo.models.gradient_checkpointing import patch_layer_forward
@@ -33,6 +37,9 @@ from halo.runtime.ranks import is_global_main_process
 logger = logging.getLogger(__name__)
 
 _PATCHED_ATTR = "_halo_gemma4_kernels"
+_PRE_SCALED_ROUTER_INPUT = threading.local()
+_GELU_TANH_COMBINE = GluCombine.gelu_tanh()
+_MLP_GELU_TANH_CACHE: dict[type, bool] = {}
 
 
 def _norm_eps(norm: torch.nn.Module) -> float:
@@ -123,6 +130,75 @@ def _gemma4_attention_forward(
     return attn_output, attn_weights
 
 
+def _can_run_fused_rmsnorm(self, x: torch.Tensor) -> bool:
+    if not (
+        x.is_cuda
+        and x.dtype == torch.bfloat16
+        and not torch.is_autocast_enabled("cuda")
+        and x.shape[-1] <= MAX_SANDWICH_HIDDEN_SIZE
+    ):
+        return False
+    if getattr(self, "with_scale", True):
+        w = getattr(self, "weight", None)
+        return w is not None and w.shape == (x.shape[-1],) and w.device == x.device
+    return True
+
+
+def _is_gelu_tanh_mlp(mlp: torch.nn.Module) -> bool:
+    act = getattr(mlp, "act_fn", None)
+    if act is None:
+        return False
+    key = type(act)
+    cached = _MLP_GELU_TANH_CACHE.get(key)
+    if cached is None:
+        cached = is_gelu_tanh_activation(act)
+        _MLP_GELU_TANH_CACHE[key] = cached
+    return cached
+
+
+def _can_fuse_router_prenorm(self, hidden_states: torch.Tensor, eps: float) -> bool:
+    router = getattr(self, "router", None)
+    if router is None or not getattr(type(router).forward, _PATCHED_ATTR, False):
+        return False
+    scale = getattr(router, "scale", None)
+    root = getattr(router, "scalar_root_size", None)
+    norm = getattr(router, "norm", None)
+    if scale is None or root is None or norm is None:
+        return False
+    if getattr(norm, "with_scale", True) or _norm_eps(norm) != eps:
+        return False
+    if scale.shape != (hidden_states.shape[-1],) or scale.device != hidden_states.device:
+        return False
+    return not isinstance(root, torch.Tensor) or root.numel() == 1
+
+
+def _gemma4_rmsnorm_forward(self, x: torch.Tensor) -> torch.Tensor:
+    weight = self.weight if getattr(self, "with_scale", True) else None
+    return fused_gemma4_rmsnorm(x, weight, _norm_eps(self))
+
+
+def _gemma4_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
+    return self.down_proj(_GELU_TANH_COMBINE(self.gate_proj(x), self.up_proj(x)))
+
+
+def _gemma4_router_forward(self, hidden_states: torch.Tensor):
+    pre_scaled = getattr(_PRE_SCALED_ROUTER_INPUT, "tensor", None)
+    if pre_scaled is None or hidden_states is not pre_scaled:
+        hidden_states = self.norm(hidden_states)
+        hidden_states = hidden_states * self.scale * self.scalar_root_size
+
+    expert_scores = self.proj(hidden_states)
+    router_probabilities = torch.nn.functional.softmax(expert_scores, dim=-1, dtype=torch.float32)
+    top_k_weights, top_k_index = torch.topk(
+        router_probabilities,
+        k=self.config.top_k_experts,
+        dim=-1,
+    )
+    top_k_weights = top_k_weights / top_k_weights.sum(dim=-1, keepdim=True)
+    top_k_weights = top_k_weights * self.per_expert_scale[top_k_index]
+    return router_probabilities, top_k_weights, top_k_index
+
+
 @takes_legacy_cache_names
 def _gemma4_decoder_layer_forward(
     self,
@@ -147,17 +223,39 @@ def _gemma4_decoder_layer_forward(
         cache=cache,
         **kwargs,
     )
-    h, h_mlp, h_moe = fused_gemma4_post_attn_dual_prenorm(
-        residual,
-        attn_out,
-        self.post_attention_layernorm.weight,
-        self.pre_feedforward_layernorm.weight,
-        self.pre_feedforward_layernorm_2.weight,
-        eps,
-    )
-    mlp_out = self.mlp(h_mlp)
-    h_flat = h.reshape(-1, h.shape[-1])
-    _, top_k_weights, top_k_index = self.router(h_flat)
+    if _can_fuse_router_prenorm(self, hidden_states, eps):
+        root = self.router.scalar_root_size
+        root_f = float(root.item()) if isinstance(root, torch.Tensor) else float(root)
+        h, h_mlp, h_moe, h_router = fused_gemma4_post_attn_quad_prenorm(
+            residual,
+            attn_out,
+            self.post_attention_layernorm.weight,
+            self.pre_feedforward_layernorm.weight,
+            self.pre_feedforward_layernorm_2.weight,
+            self.router.scale,
+            root_f,
+            eps,
+        )
+        mlp_out = self.mlp(h_mlp)
+        h_router_flat = h_router.reshape(-1, h_router.shape[-1])
+        prev = getattr(_PRE_SCALED_ROUTER_INPUT, "tensor", None)
+        _PRE_SCALED_ROUTER_INPUT.tensor = h_router_flat
+        try:
+            _, top_k_weights, top_k_index = self.router(h_router_flat)
+        finally:
+            _PRE_SCALED_ROUTER_INPUT.tensor = prev
+    else:
+        h, h_mlp, h_moe = fused_gemma4_post_attn_dual_prenorm(
+            residual,
+            attn_out,
+            self.post_attention_layernorm.weight,
+            self.pre_feedforward_layernorm.weight,
+            self.pre_feedforward_layernorm_2.weight,
+            eps,
+        )
+        mlp_out = self.mlp(h_mlp)
+        h_flat = h.reshape(-1, h.shape[-1])
+        _, top_k_weights, top_k_index = self.router(h_flat)
     moe_out = self.experts(h_moe.reshape(-1, h_moe.shape[-1]), top_k_index, top_k_weights).reshape(h.shape)
     return fused_gemma4_post_ffn_dual_norm_scale(
         h,
@@ -254,6 +352,70 @@ def _install_decoder_layer_patch() -> None:
         logger.info("Patched Gemma4TextDecoderLayer.forward onto fused sandwich-norm kernels")
 
 
+def _install_rmsnorm_patch() -> None:
+    owner = gemma4_modeling.Gemma4RMSNorm
+    stock = owner.forward
+    if getattr(stock, _PATCHED_ATTR, False):
+        return
+    verify_upstream_parameters(stock, ("self", "hidden_states"), "apply_gemma4_patches")
+
+    @functools.wraps(stock)
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        if _can_run_fused_rmsnorm(self, hidden_states):
+            return _gemma4_rmsnorm_forward(self, hidden_states)
+        return stock(self, hidden_states)
+
+    setattr(forward, _PATCHED_ATTR, True)
+    patch_layer_forward(owner, forward)
+    if is_global_main_process():
+        logger.info("Patched Gemma4RMSNorm.forward onto fused Triton RMSNorm kernel")
+
+
+def _install_mlp_patch() -> None:
+    owner = gemma4_modeling.Gemma4TextMLP
+    stock = owner.forward
+    if getattr(stock, _PATCHED_ATTR, False):
+        return
+    verify_upstream_parameters(stock, ("self", "x"), "apply_gemma4_patches")
+
+    @functools.wraps(stock)
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if (
+            x.is_cuda
+            and x.dtype == torch.bfloat16
+            and not torch.is_autocast_enabled("cuda")
+            and fused_glu_enabled()
+            and _is_gelu_tanh_mlp(self)
+        ):
+            return _gemma4_mlp_forward(self, x)
+        return stock(self, x)
+
+    setattr(forward, _PATCHED_ATTR, True)
+    patch_layer_forward(owner, forward)
+    if is_global_main_process():
+        logger.info("Patched Gemma4TextMLP.forward onto fused GeGLU kernel")
+
+
+def _install_router_patch() -> None:
+    owner = gemma4_modeling.Gemma4TextRouter
+    stock = owner.forward
+    if getattr(stock, _PATCHED_ATTR, False):
+        return
+    verify_upstream_parameters(stock, ("self", "hidden_states"), "apply_gemma4_patches")
+
+    @functools.wraps(stock)
+    def forward(self, hidden_states: torch.Tensor):
+        pre_scaled = getattr(_PRE_SCALED_ROUTER_INPUT, "tensor", None)
+        if pre_scaled is not None and hidden_states is pre_scaled:
+            return _gemma4_router_forward(self, hidden_states)
+        return stock(self, hidden_states)
+
+    setattr(forward, _PATCHED_ATTR, True)
+    patch_layer_forward(owner, forward)
+    if is_global_main_process():
+        logger.info("Patched Gemma4TextRouter.forward to accept fused quad-prenorm router input")
+
+
 def _warm_gemma4_kernels(model: torch.nn.Module) -> None:
     """Compile every Gemma 4 fused Triton kernel once at load so no rank compiles mid-run."""
     config = getattr(model, "config", None)
@@ -278,6 +440,19 @@ def _warm_gemma4_kernels(model: torch.nn.Module) -> None:
         fused_gemma4_norm_rope(xv, None, None, None, eps).sum().backward()
 
     hidden_size = getattr(text, "hidden_size", 0)
+    if 0 < hidden_size <= MAX_SANDWICH_HIDDEN_SIZE:
+        x_rn = torch.zeros((8, hidden_size), device=device, dtype=torch.bfloat16, requires_grad=True)
+        w_rn = torch.ones(hidden_size, device=device, dtype=torch.bfloat16, requires_grad=True)
+        fused_gemma4_rmsnorm(x_rn, w_rn, eps).sum().backward()
+        x_rn2 = torch.zeros((8, hidden_size), device=device, dtype=torch.bfloat16, requires_grad=True)
+        fused_gemma4_rmsnorm(x_rn2, None, eps).sum().backward()
+
+    inter_size = getattr(text, "intermediate_size", 0)
+    if inter_size > 0 and fused_glu_enabled():
+        g_mlp = torch.zeros((8, inter_size), device=device, dtype=torch.bfloat16, requires_grad=True)
+        u_mlp = torch.zeros((8, inter_size), device=device, dtype=torch.bfloat16, requires_grad=True)
+        _GELU_TANH_COMBINE(g_mlp, u_mlp).sum().backward()
+
     if (
         getattr(text, "enable_moe_block", False)
         and not getattr(text, "hidden_size_per_layer_input", 0)
@@ -289,9 +464,12 @@ def _warm_gemma4_kernels(model: torch.nn.Module) -> None:
         w1 = torch.ones(hidden_size, device=device, dtype=torch.bfloat16, requires_grad=True)
         w2 = torch.ones(hidden_size, device=device, dtype=torch.bfloat16, requires_grad=True)
         w3 = torch.ones(hidden_size, device=device, dtype=torch.bfloat16, requires_grad=True)
+        w4 = torch.ones(hidden_size, device=device, dtype=torch.bfloat16, requires_grad=True)
         scalar = torch.ones(1, device=device, dtype=torch.bfloat16, requires_grad=True)
         h, h1, h2 = fused_gemma4_post_attn_dual_prenorm(res, x1, w1, w2, w3, eps)
         (h.sum() + h1.sum() + h2.sum()).backward()
+        hq, hq1, hq2, hqr = fused_gemma4_post_attn_quad_prenorm(res, x1, w1, w2, w3, w4, hidden_size**-0.5, eps)
+        (hq.sum() + hq1.sum() + hq2.sum() + hqr.sum()).backward()
         out = fused_gemma4_post_ffn_dual_norm_scale(res, x1, x2, w1, w2, w3, scalar, eps)
         out.sum().backward()
 
@@ -314,9 +492,12 @@ def gemma4_kernels_enabled() -> bool:
 
 
 def apply_gemma4_patches() -> None:
-    """Install Gemma 4's fused QK/V-norm + RoPE and MoE sandwich-norm forwards and register their load-time warm-up."""
+    """Install Gemma 4's fused RMSNorm, QK/V-norm + RoPE, MLP GeGLU, router pre-norm, and MoE sandwich-norm forwards."""
     if not gemma4_kernels_enabled():
         return
+    _install_rmsnorm_patch()
     _install_attention_patch()
+    _install_mlp_patch()
+    _install_router_patch()
     _install_decoder_layer_patch()
     register_kernel_warmup(_warm_gemma4_kernels)
