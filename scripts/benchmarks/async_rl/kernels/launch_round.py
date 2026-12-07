@@ -3,7 +3,7 @@ refuses to start without --confirm-spend, and only for candidates whose current 
 agents never run it.
 
 usage: python launch_round.py <name> --candidates a,b --check-json check.json [--controls c,d] [--gpu-controls e]
-    [--m 8,30,32,64]
+    [--m 8,30,32,64] [--roofline]
     [--configs first|all] [--round0] [--timeout 40m] [--candidate-timeout 600] [--dry-run] --confirm-spend
 
 check.json comes from `harness.py check --candidates a,b,c,d --out check.json` on the same files: every row of every
@@ -11,7 +11,7 @@ named candidate must pass and carry the file's current sha256, every control (a 
 every gpu control (built to fail only where the gpu can show it, such as a cuda graph replay) must pass on cpu,
 and the breaker cases must be the ones checked. the payload holds the harness, stock_tuned.json when it exists, the
 named files and the cases, nothing else. the job runs the cuda selftest, then (with --round0) the stock tile search,
-then the bench with a held-out seed (it runs without the tuned table if the search failed; the search's own status is
+then (with --round0 or --roofline) the measured read ceiling of roofline.py, then the bench with a held-out seed (it runs without the tuned table if the search failed; the search's own status is
 printed as TUNE_EXIT); ROW lines stream as results land, and the log ends with the rows as json between
 ROUND_JSON_BEGIN and ROUND_JSON_END, the tuned table between STOCK_TUNED_BEGIN and STOCK_TUNED_END, and the bench's own
 exit status. read it with `hf jobs logs <id>`. at $5 an hour for one h200, the 40-minute cap is at most $3.33.
@@ -45,6 +45,7 @@ HARNESS = (
     "stock.py",
     "triton_noise.py",
     "selftest_kernels.py",
+    "roofline.py",
 )
 MAX_CONFIGS, MAX_ROUND_CONFIGS = 6, 72
 
@@ -128,6 +129,7 @@ def main() -> None:
     if not re.fullmatch(r"\d+(,\d+)*", batch) or not all(1 <= int(m) <= 64 for m in batch.split(",")):
         raise SystemExit("refused: --m is comma-separated batch sizes from 1 to 64")
     round0 = "--round0" in sys.argv
+    roofline = round0 or "--roofline" in sys.argv
     configs_mode = option("--configs", "first")
     if configs_mode not in ("first", "all"):
         raise SystemExit("refused: --configs is first or all")
@@ -142,6 +144,11 @@ def main() -> None:
         f"set -o pipefail; {UNPACK} || exit 4; cd /tmp/payload || exit 4; "
         "python3 harness.py selftest --device cuda || exit 3; "
         + (f"{shlex.join(['python3', 'harness.py', 'tune-stock', '--m', batch])}; tune=$?; " if round0 else "tune=-; ")
+        + (
+            f"{shlex.join(['python3', 'harness.py', 'roofline', '--device', 'cuda', '--m', batch])}; "
+            if roofline
+            else ""
+        )
         + f"{shlex.join(bench)}; status=$?; "
         "echo ROUND_JSON_BEGIN; cat /tmp/payload/round.json 2>/dev/null; echo; echo ROUND_JSON_END; "
         "echo STOCK_TUNED_BEGIN; cat /tmp/payload/stock_tuned.json 2>/dev/null; echo; echo STOCK_TUNED_END; "

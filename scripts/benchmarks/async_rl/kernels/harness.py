@@ -6,6 +6,7 @@ usage, from this directory:
   python harness.py check [--candidates STEM,STEM] [--target moe_decode|vocab_pass] [--out check.json]
   python harness.py bench --candidates STEM,STEM [--m 8,30,32,64] [--configs first|all] [--seed N] [--out r.json]
   python harness.py tune-stock [--m 8,30,32,64] [--out stock_tuned.json]
+  python harness.py roofline [--device cpu|cuda] [--m 8,30,32,64]
 
 check runs on cpu at small shapes with TRITON_INTERPRET=1 and needs no gpu; it also runs every breaker case in cases/,
 then compiles every kernel launch it saw for sm_90 in a process without the interpreter, since the interpreter never
@@ -19,6 +20,7 @@ for the swarm's agents. examples run only when named.
 
 import argparse
 import ast
+import functools
 import hashlib
 import importlib
 import importlib.util
@@ -78,7 +80,9 @@ RECORDING: dict = {}
 
 def parse() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=("selftest", "check", "bench", "bench-one", "tune-stock", "compile-check"))
+    parser.add_argument(
+        "command", choices=("selftest", "check", "bench", "bench-one", "tune-stock", "compile-check", "roofline")
+    )
     parser.add_argument("--device", default="cpu", choices=("cpu", "cuda"))
     parser.add_argument("--candidates", default="", help="comma-separated file stems; empty runs every contender")
     parser.add_argument("--target", default="", choices=("", *TARGETS))
@@ -789,6 +793,44 @@ def stock_timing(target: str, m: int, tp: int, seed: int, stock, tuned: dict | N
     return result
 
 
+def roofline(batch_sizes: list[int], tp: int, device: str) -> None:
+    """the measured read ceiling for each batch size's hit experts (roofline.py). on cpu it only proves the kernel
+    reads every byte, at a small shape through the interpreter."""
+    probe = importlib.import_module("roofline")
+    if device == "cpu":
+        inputs = moe_inputs(CPU_MOE[1], seed=5)
+        ids = torch.unique(inputs["topk_ids"]).to(torch.int32)
+        ok = all(probe.check(inputs["w13"], inputs["w2"], ids, config) for config in probe.SWEEP[:3])
+        emit({"candidate": "roofline", "device": "cpu", "pass": ok, "reason": "" if ok else "sums differ from torch"})
+        return
+    testing = importlib.import_module("triton.testing")
+    for m in batch_sizes:
+        shape = moe_shape(m, tp)
+        inputs = moe_inputs(shape, 1000 + m, "cuda", moe_weights(shape, 31 * m, "cuda"))
+        ids = torch.unique(inputs["topk_ids"]).to(torch.int32)
+        w13, w2 = inputs["w13"], inputs["w2"]
+        moved = ids.numel() * (w13[0].numel() + w2[0].numel()) * 2
+        scored = []
+        for config in probe.SWEEP:
+            try:
+                if probe.check(w13, w2, ids, config):
+                    step = functools.partial(probe.read_step, w13, w2, ids, config)
+                    scored.append((1000 * testing.do_bench_cudagraph(step, rep=60, return_mode="median"), config))
+            except Exception as error:
+                emit({"candidate": "roofline", "m": m, "config": config, "pass": False, "reason": repr(error)[:200]})
+        if not scored:
+            emit({"candidate": "roofline", "m": m, "pass": False, "reason": "no config ran"})
+            continue
+        us, config = min(scored, key=lambda item: item[0])
+        n13, n2 = ids.numel() * w13[0].numel(), ids.numel() * w2[0].numel()
+        flat = functools.partial(probe.read_step, w13.reshape(1, -1)[:, :n13], w2.reshape(1, -1)[:, :n2],
+                                 torch.zeros(1, dtype=torch.int32, device="cuda"), config)  # fmt: skip
+        contiguous = 1000 * testing.do_bench_cudagraph(flat, rep=60, return_mode="median")
+        emit({"candidate": "roofline", "target": "moe_decode", "m": m, "pass": True, "experts_hit": ids.numel(),
+              "bytes": moved, "us_graph": us, "pct_hbm": 100 * moved / (us * 1e-6) / H200_HBM_BYTES_PER_S,
+              "contiguous_pct_hbm": 100 * moved / (contiguous * 1e-6) / H200_HBM_BYTES_PER_S, "config": config})  # fmt: skip
+
+
 def tuned_tiles(m: int) -> dict | None:
     if not STOCK_TUNED.exists():
         return None
@@ -1033,7 +1075,7 @@ def print_rows(rows: list[dict]) -> None:
 
 def main() -> None:
     args = parse()
-    if args.command == "check" or (args.command == "selftest" and args.device == "cpu"):
+    if args.command == "check" or (args.command in ("selftest", "roofline") and args.device == "cpu"):
         if "triton" in sys.modules:
             raise SystemExit("triton was imported before TRITON_INTERPRET could be set")
         os.environ["TRITON_INTERPRET"] = "1"
@@ -1051,6 +1093,9 @@ def main() -> None:
         return
     if args.command == "compile-check":
         compile_check(args.launches)
+        return
+    if args.command == "roofline":
+        roofline([int(m) for m in args.m.split(",") if m], args.tp, args.device)
         return
     if args.command == "bench":
         if not stems:

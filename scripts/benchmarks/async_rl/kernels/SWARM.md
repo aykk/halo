@@ -172,8 +172,9 @@ It proves the GPU path works and gives stock's % of HBM at M = 30 and 32, with d
 on CPU while it runs; Gate 3 waits for it.
 
 **Round 0 decision rule, fixed before its numbers arrive.** Let *s* be the best stock row's % of HBM at M = 32
-(default or tuned tiles). Take 80% of HBM as the most a decode MoE kernel can reach. The bound on any MoE kernel's gain
-is then 0.80 / *s*.
+(default or tuned tiles). Let *c* be the most a decode MoE kernel can reach: 80% of HBM as first assumed, replaced by
+the measured read ceiling once `harness.py roofline` has run (a kernel that only reads the same hit experts' weights
+once, best of a sweep). The bound on any MoE kernel's gain is then *c* / *s*.
 - Bound 1.20x or more: the MoE assignments stand.
 - 1.10x to 1.20x: keep S1, S3, S5 and G1 on MoE, and give the other MoE roles' slots to the vocab pass.
 - Below 1.10x: drop the MoE target, since it cannot clear the cut. The swarm works on the vocab pass only.
