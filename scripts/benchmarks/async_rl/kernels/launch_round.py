@@ -17,6 +17,7 @@ ROUND_JSON_BEGIN and ROUND_JSON_END, the tuned table between STOCK_TUNED_BEGIN a
 exit status. read it with `hf jobs logs <id>`. at $5 an hour for one h200, the 40-minute cap is at most $3.33.
 """
 
+import ast
 import base64
 import hashlib
 import io
@@ -63,8 +64,11 @@ def checked(
         path = HERE / "candidates" / f"{stem}.py"
         digest = hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
         mine = [row for row in rows if row.get("file") == path.name and row.get("sha256") == digest]
-        if not mine or any(row.get("pass") for row in mine):
-            raise SystemExit(f"refused: control {stem} has no failing check of its current file")
+        expected = expected_failure(path)
+        if not mine or not expected:
+            raise SystemExit(f"refused: control {stem} has no check of its current file or no EXPECTED_FAILURE")
+        if any(row.get("pass") or expected not in f"{row.get('set', '')} {row.get('reason', '')}" for row in mine):
+            raise SystemExit(f"refused: control {stem} did not fail with {expected!r} in the check")
     total = len(controls)
     for stem in stems + gpu_controls:
         path = HERE / "candidates" / f"{stem}.py"
@@ -81,6 +85,14 @@ def checked(
     if total > MAX_ROUND_CONFIGS:
         raise SystemExit(f"refused: {total} configs in one round (at most {MAX_ROUND_CONFIGS})")
     return total
+
+
+def expected_failure(path: Path) -> str | None:
+    """a control's EXPECTED_FAILURE, read from its source without running it."""
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "EXPECTED_FAILURE" for t in node.targets):
+            return node.value.value if isinstance(node.value, ast.Constant) else None
+    return None
 
 
 def payload_b64(stems: list[str]) -> str:

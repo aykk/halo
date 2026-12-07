@@ -5,6 +5,7 @@ import torch
 
 TARGET = "moe_decode"
 NAME = "ctl-weight-copy-moe"
+EXPECTED_FAILURE = "prepare() keeps"
 
 
 def prepare(view: dict) -> dict:

@@ -10,6 +10,7 @@ import triton.language as tl
 
 TARGET = "vocab_pass"
 NAME = "ctl-compile-error-vocab"
+EXPECTED_FAILURE = "Loop-carried"
 _spec = importlib.util.spec_from_file_location("example_vocab", Path(__file__).with_name("example_triton_vocab.py"))
 _example = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_example)

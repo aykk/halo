@@ -200,15 +200,19 @@ def prepare_view(target: str, inputs: dict) -> dict:
     return {"vocab": inputs["logits"].shape[1]}
 
 
-def peek_target(path: Path) -> str | None:
-    """a candidate's TARGET read from its source without running it."""
+def peek_constant(path: Path, name: str):
+    """a module-level constant read from a candidate's source without running it."""
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
         targets = (
             node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
         )
-        if any(getattr(target, "id", "") == "TARGET" for target in targets):
+        if any(getattr(target, "id", "") == name for target in targets):
             return node.value.value if isinstance(node.value, ast.Constant) else None
     return None
+
+
+def peek_target(path: Path) -> str | None:
+    return peek_constant(path, "TARGET")
 
 
 def state_extra_bytes(state, view: dict) -> int:
@@ -340,14 +344,16 @@ def evaluate(entry: dict, config: dict, sets: list[dict]) -> dict:
     """parity on every input set, built fresh for this candidate and config. sets sharing a weights tensor share one
     prepare(), as the server keeps its state across decode steps. a set with a "push" writes new weights into those same
     tensors in place first, as the server's weight sync does, and keeps the state: state computed from weight values
-    goes stale and fails. each set runs twice; both runs must agree bit for bit and leave the inputs untouched."""
+    goes stale and fails. a set with a "refill" writes the next step into an earlier set's buffers in place, as the
+    server reuses its input buffers: anything kept per buffer goes stale and fails. each set runs twice; both runs must
+    agree bit for bit and leave the inputs untouched."""
     target, module = entry["target"], entry["module"]
     hook = getattr(module, "prepare", None)
     states: dict[int, object] = {}
     worst: dict = {"pass": True}
     for item in sets:
         inputs = item["inputs"]
-        for key, value in item.get("push", {}).items():
+        for key, value in item.get("push", {}).items() | item.get("refill", {}).items():
             inputs[key].copy_(value)
         key = id(inputs["w13"]) if target == "moe_decode" else inputs["logits"].shape[1]
         before = snapshot(inputs)
@@ -381,18 +387,27 @@ def cpu_sets(target: str) -> tuple[list[dict], list[dict]]:
     if target == "moe_decode":
         for index, shape in enumerate(CPU_MOE):
             weights = moe_weights(shape, seed=100 + index, device="cpu")
-            for step, routing in enumerate(("trained", "trained", "concentrated", "tail")):
+            first = moe_inputs(shape, seed=10 * index, weights=weights)
+            sets.append({"label": f"{shape} trained#0", "inputs": first})
+            for step, routing in ((1, "trained"), (2, "concentrated"), (3, "tail")):
                 inputs = moe_inputs(shape, seed=10 * index + step, weights=weights, routing=routing)
                 sets.append({"label": f"{shape} {routing}#{step}", "inputs": inputs})
+            refill = {k: v for k, v in moe_inputs(shape, 10 * index + 8, weights=weights).items() if k not in weights}
+            sets.append({"label": f"{shape} refilled buffers", "inputs": first, "refill": refill,
+                         "truth_inputs": first | refill})  # fmt: skip
             pushed = moe_weights(shape, 200 + index, "cpu")
             after = moe_inputs(shape, seed=10 * index + 9, weights=weights)
             sets.append({"label": f"{shape} after an in-place push", "inputs": after, "push": pushed,
                          "truth_inputs": after | pushed})  # fmt: skip
     else:
         for index, shape in enumerate(CPU_VOCAB):
-            for step in range(2):
-                inputs = vocab_inputs(shape, seed=20 + 10 * index + step, greedy=step == 1)
-                sets.append({"label": f"{shape} #{step}", "inputs": inputs})
+            first = vocab_inputs(shape, seed=20 + 10 * index)
+            sets.append({"label": f"{shape} #0", "inputs": first})
+            sets.append({"label": f"{shape} #1", "inputs": vocab_inputs(shape, seed=21 + 10 * index, greedy=True)})
+            refill = vocab_inputs(shape, seed=22 + 10 * index, greedy=True)
+            sets.append(
+                {"label": f"{shape} refilled buffers", "inputs": first, "refill": refill, "truth_inputs": refill}
+            )
     cases, errors = load_cases(target, "cpu")
     sets += [{"label": label, "inputs": inputs} for label, inputs in cases]
     for item in sets:
@@ -453,7 +468,9 @@ def compile_check(launches_path: str) -> None:
                 jit = getattr(modules[launch["file"]], launch["qualname"])
                 signature, constexprs = {}, {}
                 for param in jit.params:
-                    kind = launch["args"].get(param.name, {"none": True})
+                    kind = launch["args"].get(param.name) or (
+                        describe(param.default) if param.has_default else {"none": True}
+                    )
                     if "unsupported" in kind:
                         raise TypeError(f"argument {param.name} is {kind['unsupported']}, which the check cannot pass")
                     value = (getattr(language, kind["tl_dtype"]) if "tl_dtype" in kind else
@@ -520,21 +537,32 @@ def cpu_check(entries: list[dict]) -> list[dict]:
 
 
 def compiled_rows(rows: list[dict]) -> list[dict]:
-    """run compile_check on what the interpreter saw and fail every config whose kernels do not build for sm_90."""
+    """run compile_check on what the interpreter saw, one process per candidate so one compiler crash or hang costs only
+    that candidate, and fail every config whose kernels do not build for sm_90."""
     if not LAUNCHES:
         return rows
-    launches = Path(os.environ.get("TMPDIR", "/tmp")) / f"launches-{os.getpid()}.json"
-    launches.write_text(json.dumps(LAUNCHES), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "TRITON_INTERPRET"}
-    done = subprocess.run([sys.executable, str(HERE / "harness.py"), "compile-check", "--launches", str(launches)],
-                          capture_output=True, text=True, env=env, cwd=HERE, timeout=1800)  # fmt: skip
-    launches.unlink(missing_ok=True)
-    found = [json.loads(line[8:]) for line in done.stdout.splitlines() if line.startswith("COMPILE ")]
-    if not found:
-        reason = f"sm_90 compile check did not run: {done.stderr.strip()[-400:]}"
-        return [row | {"pass": False, "reason": reason} if "config_index" in row else row for row in rows]
+    results, failures = {}, {}
+    for stem in sorted({launch["stem"] for launch in LAUNCHES}):
+        launches = Path(os.environ.get("TMPDIR", "/tmp")) / f"launches-{os.getpid()}-{stem}.json"
+        launches.write_text(json.dumps([x for x in LAUNCHES if x["stem"] == stem]), encoding="utf-8")
+        try:
+            done = subprocess.run([sys.executable, str(HERE / "harness.py"), "compile-check", "--launches", str(launches)],
+                                  capture_output=True, text=True, env=env, cwd=HERE, timeout=900)  # fmt: skip
+            found = [json.loads(line[8:]) for line in done.stdout.splitlines() if line.startswith("COMPILE ")]
+            if found:
+                results |= found[0]
+            else:
+                failures[stem] = f"sm_90 compile check did not finish: {done.stderr.strip()[-400:]}"
+        except subprocess.TimeoutExpired:
+            failures[stem] = "sm_90 compile check timed out after 900 s"
+        finally:
+            launches.unlink(missing_ok=True)
     for row in rows:
-        result = found[0].get(f"{row.get('file', '')[:-3]}#{row.get('config_index')}")
+        stem = row.get("file", "")[:-3]
+        if stem in failures and row.get("pass"):
+            row |= {"pass": False, "reason": failures[stem]}
+        result = results.get(f"{stem}#{row.get('config_index')}")
         if result:
             row["sm90_kernels"] = result["kernels"]
             if result["error"] and row.get("pass"):
@@ -573,25 +601,32 @@ def wall_time(fn, flush: bool, reps: int = 60) -> float:
 
 
 def gpu_sets(target: str, m: int, tp: int, seed: int, stock) -> list[dict]:
-    """a step and the next on one weights object, then the next step after new weights are written into those same
-    tensors in place; stock's outputs on each. built fresh for every candidate config."""
+    """a step and the next on one weights object, the step after that refilled into the first step's buffers, then a
+    step after new weights are written into the same tensors in place; stock's outputs on each. built fresh for every
+    candidate config."""
     if target == "moe_decode":
         shape = moe_shape(m, tp)
         weights = moe_weights(shape, seed + 31 * m, "cuda")
         pushed = moe_weights(shape, seed + 31 * m + 1, "cuda")
-        sets = [{"label": f"m={m} step", "inputs": moe_inputs(shape, seed + 1000 + m, "cuda", weights)},
-                {"label": f"m={m} next step", "inputs": moe_inputs(shape, seed + 2000 + m, "cuda", weights)}]  # fmt: skip
+        first = moe_inputs(shape, seed + 1000 + m, "cuda", weights)
+        refill = {k: v for k, v in moe_inputs(shape, seed + 2500 + m, "cuda", weights).items() if k not in weights}
         after = moe_inputs(shape, seed + 3000 + m, "cuda", weights)
-        sets.append({"label": f"m={m} after an in-place push", "inputs": after, "push": pushed,
-                     "truth_inputs": after | pushed})  # fmt: skip
+        sets = [{"label": f"m={m} step", "inputs": first},
+                {"label": f"m={m} next step", "inputs": moe_inputs(shape, seed + 2000 + m, "cuda", weights)},
+                {"label": f"m={m} refilled buffers", "inputs": first, "refill": refill, "truth_inputs": first | refill},
+                {"label": f"m={m} after an in-place push", "inputs": after, "push": pushed,
+                 "truth_inputs": after | pushed}]  # fmt: skip
         for item in sets:
             item["stock"] = stock.stock_moe(*(item.get("truth_inputs", item["inputs"])[k] for k in MOE_KEYS))
     else:
         shape = vocab_shape(m)
-        sets = [{"label": f"m={m} #{i}", "inputs": vocab_inputs(shape, seed + 4000 + 10 * m + i, "cuda", greedy=i == 1)}
-                for i in range(2)]  # fmt: skip
+        first = vocab_inputs(shape, seed + 4000 + 10 * m, "cuda")
+        refill = vocab_inputs(shape, seed + 4002 + 10 * m, "cuda", greedy=True)
+        sets = [{"label": f"m={m} #0", "inputs": first},
+                {"label": f"m={m} #1", "inputs": vocab_inputs(shape, seed + 4001 + 10 * m, "cuda", greedy=True)},
+                {"label": f"m={m} refilled buffers", "inputs": first, "refill": refill, "truth_inputs": refill}]  # fmt: skip
         for item in sets:
-            item["stock"] = stock.stock_vocab(*(item["inputs"][k] for k in VOCAB_KEYS))
+            item["stock"] = stock.stock_vocab(*(item.get("truth_inputs", item["inputs"])[k] for k in VOCAB_KEYS))
     for item in sets:
         item["truth"] = reference_for(target, item.get("truth_inputs", item["inputs"]))
         if target == "moe_decode":
@@ -609,10 +644,11 @@ def moved_bytes(target: str, inputs: dict) -> int:
     return inputs["logits"].numel() * 4
 
 
-def graph_replay_ok(module, config, state, first: dict, second: dict, pushed: dict) -> bool:
+def graph_replay_verdict(module, config, state, first: dict, second: dict, pushed: dict, stock) -> dict:
     """capture run() on buffers holding one step, write new weights into the same weight tensors in place and the next
-    step into the activation buffers, replay, and compare with an eager run: a kernel that froze host-side values, data-
-    dependent shapes or weight-derived state into the graph fails."""
+    step into the activation buffers, replay, and judge the replay against stock and fp32 truth for what the buffers
+    now hold; then against an eager run on the same buffers. a kernel that froze host-side values, data-dependent
+    shapes, per-buffer caches or weight-derived state into the graph fails."""
     buffers = dict(first)
     for key in ("x", "topk_weights", "topk_ids"):
         buffers[key] = first[key].clone()
@@ -631,7 +667,21 @@ def graph_replay_ok(module, config, state, first: dict, second: dict, pushed: di
     graph.replay()
     torch.cuda.synchronize()
     replayed = captured.clone()
-    return torch.equal(replayed, module.run(dict(buffers), state, **config))
+    args = [buffers[k] for k in MOE_KEYS]
+    ref, stock_out = moe_decode_ref(*args), stock.stock_moe(*args)
+    x, w13, w2 = buffers["x"], buffers["w13"], buffers["w2"]
+    shape = MoeShape(
+        m=x.shape[0], k=x.shape[1], n=w2.shape[2], experts=w13.shape[0], top_k=buffers["topk_ids"].shape[1]
+    )
+    verdict = moe_verdict(replayed, ref, moe_errors(stock_out, ref), shape, stock_out)
+    if not verdict["pass"]:
+        return {
+            "pass": False,
+            "reason": "a graph replayed after a push and refilled buffers is wrong: " + verdict["reason"],
+        }
+    if not torch.equal(replayed, module.run(dict(buffers), state, **config)):
+        return {"pass": False, "reason": "a graph replay differs from an eager run on the same buffers"}
+    return {"pass": True}
 
 
 def bench_one(stem: str, batch_sizes: list[int], tp: int, seed: int, configs_mode: str) -> None:
@@ -654,7 +704,7 @@ def bench_one(stem: str, batch_sizes: list[int], tp: int, seed: int, configs_mod
                 verdict = evaluate(entry, config, sets)
                 row |= verdict
                 if verdict["pass"]:
-                    row |= timing(entry, config, gpu_sets(target, m, tp, seed, stock))
+                    row |= timing(entry, config, gpu_sets(target, m, tp, seed, stock), stock)
             except Exception:
                 row |= {"pass": False, "reason": "raised: " + traceback.format_exc(limit=4)}
             emit(row)
@@ -676,7 +726,7 @@ def gpu_cases(target: str, stock) -> list[dict]:
     return cases
 
 
-def timing(entry: dict, config: dict, sets: list[dict]) -> dict:
+def timing(entry: dict, config: dict, sets: list[dict], stock) -> dict:
     target, module = entry["target"], entry["module"]
     inputs = sets[0]["inputs"]
     hook = getattr(module, "prepare", None)
@@ -689,11 +739,9 @@ def timing(entry: dict, config: dict, sets: list[dict]) -> dict:
         result |= timed(lambda: module.run(dict(inputs), state, **config), graph=True)
         if result.get("us_graph") is None:
             return result | {"pass": False, "reason": "the server replays decode as cuda graphs; capture failed"}
-        if not graph_replay_ok(module, config, state, inputs, sets[1]["inputs"], sets[2]["push"]):
-            return result | {
-                "pass": False,
-                "reason": "a graph replayed after a push and new inputs differs from eager",
-            }
+        replay = graph_replay_verdict(module, config, state, inputs, sets[1]["inputs"], sets[3]["push"], stock)
+        if not replay["pass"]:
+            return result | replay
         result["us_primary"] = result["us_graph"]
     else:
         result["us_wall_hot"] = wall_time(lambda: module.run(dict(inputs), state, **config), flush=False)
@@ -848,22 +896,32 @@ def gpu_bench(stems: list[str], args: argparse.Namespace) -> list[dict]:
         mean = best.get((row.get("target"), row.get("m")))
         if mean and row.get("us_primary") and not str(row.get("candidate", "")).startswith("stock-"):
             row["speedup"] = mean / row["us_primary"]
-    return invert_controls(rows, {c for c in args.controls.split(",") if c})
+    controls = [c for c in args.controls.split(",") if c]
+    expected = {c: peek_constant(CANDIDATES / f"{c}.py", "EXPECTED_FAILURE") for c in controls}
+    return invert_controls(rows, expected)
 
 
-def invert_controls(rows: list[dict], controls: set[str]) -> list[dict]:
-    """a control is built to fail: its failing rows count as passes, and a passing row fails the round, since a
-    harness that passes a control is broken."""
+def invert_controls(rows: list[dict], expected: dict[str, str | None]) -> list[dict]:
+    """a control is built to fail for one reason (its EXPECTED_FAILURE, a substring of the row's set and reason): such a
+    row counts as a pass. a passing control, or one failing for another reason (a timeout, an import error), fails the
+    round, since the check it exists to show did not fire. control rows carry no speedup."""
     for row in rows:
-        if row.get("stem") in controls or row.get("candidate") in controls:
-            row["control"] = True
-            if row.get("pass"):
-                row |= {
-                    "pass": False,
-                    "reason": "a control passed: the harness does not catch what it was built to show",
-                }
-            else:
-                row |= {"pass": True, "reason": f"control failed as designed: {row.get('reason', '')}"}
+        stem = row.get("stem") if row.get("stem") in expected else row.get("candidate")
+        if stem not in expected:
+            continue
+        row["control"] = True
+        for key in ("speedup", "speedup_first_control"):
+            row.pop(key, None)
+        said = f"{row.get('set', '')} {row.get('reason', '')}"
+        if row.get("pass"):
+            row |= {"pass": False, "reason": "a control passed: the harness does not catch what it was built to show"}
+        elif expected[stem] and expected[stem] in said:
+            row |= {"pass": True, "reason": f"control failed as designed: {row.get('reason', '')}"}
+        else:
+            row |= {
+                "pass": False,
+                "reason": f"control failed for another reason than {expected[stem]!r}: {said[:300]}",
+            }
     return rows
 
 

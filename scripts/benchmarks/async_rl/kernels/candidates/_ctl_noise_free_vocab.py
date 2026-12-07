@@ -4,6 +4,7 @@ import torch
 
 TARGET = "vocab_pass"
 NAME = "ctl-noise-free-vocab"
+EXPECTED_FAILURE = "ids"
 
 
 def run(inputs: dict, state) -> dict:

@@ -286,18 +286,23 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
 
   Each set runs twice: both runs must agree bit for bit and leave the inputs untouched. Every candidate config gets
   fresh sets. `prepare()` runs once per weights tensor and keeps its state through an in-place weight push, as the
-  server does.
+  server does. One set refills an earlier set's buffers in place with the next step, as the server reuses its input
+  buffers, so anything kept per buffer goes stale and fails.
 - **`check` also compiles your kernels for sm_90** (H200), with no GPU. It records every launch the interpreter ran
   (argument types, constexprs, num_warps, num_stages) and builds each with Triton's compiler for sm_90 in a process
   without the interpreter. A compile error, or shared memory above 227 KB, fails the config. The interpreter alone
   never type-checks: a loop-carried int that becomes a float runs there and fails to compile.
   - Keep kernels at module level and pass plain values (tensors, ints, floats, bools, `tl` dtypes).
+  - The compile sees the specializations the CPU fixtures launch. A constexpr computed from K, N, E, M or V is a
+    different specialization at the real sizes (V = 262,144 against 3,000 and 8,195), so keep constexprs independent
+    of the shapes, or list them in `CONFIGS`.
   - Compiling is not running: a kernel can build and still be wrong on the GPU, which is what the GPU round checks.
 - **The interpreter shows correctness only, never speed.** It orders raw bf16 values wrongly, so cast to fp32 before
   comparing (exact for bf16).
 - **What `bench` adds on the GPU:**
   - exact equality with stock for the vocab pass;
-  - for MoE, a graph captured before an in-place push and replayed after it must equal an eager run;
+  - for MoE, a graph captured before an in-place push and replayed after it, on refilled buffers, is judged against
+    stock and fp32 truth for what the buffers then hold, and must equal an eager run;
   - timing: graph replay for MoE; host wall clock, hot and flushed, for the vocab pass;
   - stock rows with default and tuned tiles, before and after the candidates;
   - each candidate in its own process, its rows streamed as they land, a failing row on a timeout or crash.
@@ -316,7 +321,11 @@ docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-
   - sampling with no noise;
   - a write into the inputs;
   - a kernel that runs in the interpreter but does not compile;
-  - an output cache that only a CUDA graph replay exposes (GPU only).
+  - an output cache kept per input buffer;
+  - a stale answer returned only while a CUDA graph is captured (GPU only).
+
+  Each control names its `EXPECTED_FAILURE`; one that fails for another reason (a timeout, an import error) fails
+  the round like one that passes. Control rows carry no speedup.
 
 ## Candidate contract
 

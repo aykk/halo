@@ -4,6 +4,7 @@ import torch
 
 TARGET = "moe_decode"
 NAME = "ctl-silu-moe"
+EXPECTED_FAILURE = "rel_l2"
 
 
 def run(inputs: dict, state) -> torch.Tensor:
