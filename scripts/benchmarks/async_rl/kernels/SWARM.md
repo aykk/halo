@@ -66,14 +66,15 @@ Directory: `halo-skip/scripts/benchmarks/async_rl/kernels/` (in the container: `
 
 ```bat
 docker start halo-cpu-test
-docker exec -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py selftest --device cpu
-docker exec -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py check --candidates <file_stem>
+docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py selftest --device cpu
+docker exec -e OMP_NUM_THREADS=2 -w /w/scripts/benchmarks/async_rl/kernels halo-cpu-test python harness.py check --candidates <file_stem>
 ```
 
 - `check` runs every config of a candidate at small shapes on CPU, through Triton's interpreter (`TRITON_INTERPRET=1`,
   set by the harness). It compares against `reference.py` and also reports determinism and writes into inputs.
-- The container has torch 2.11 (CPU) and Triton 3.9. `halo-skip` is mounted at `/w`. Several agents can run `check` at
-  once; each `docker exec` is its own process.
+- The container has torch 2.11 (CPU) and Triton 3.9. `halo-skip` is mounted at `/w`. It is capped at 6 CPUs and 8 GB so
+  Ted's machine stays usable. Several agents can run `check` at once; each `docker exec` is its own process. Keep
+  `OMP_NUM_THREADS=2` as in the commands above, and never raise the container's limits.
 - **Interpreter caveats:**
   - it is slow, and it can show correctness only, never speed;
   - it orders raw bf16 values wrongly, so cast to fp32 before comparing (exact for bf16 values);
