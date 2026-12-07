@@ -17,7 +17,9 @@ a fresh server per variant, in the order given (default stock, tiles, fa4, both,
           and the sampler's three passes in two launches (halo_vocab_patch.py)
 each variant first answers --parity seeded requests one at a time, a batch of one, so the forward is the same on every
 server: SERVER_AB_PARITY compares its tokens and log-probs with the first stock server's, which a variant that leaves
-the forward alone (stock, p-vocab) must match token for token. SERVER_AB_PATCH repeats the server log's
+the forward alone (stock, p-vocab) must match token for token, log-probs within 2e-5. a variant with the vocab patch
+runs with HALO_VOCAB_SHADOW=1, so its workers check the fused path against stock on live batches (halo_vocab_patch.py).
+SERVER_AB_GATE rows judge both and the patches' log lines; any failed gate fails the run. SERVER_AB_PATCH repeats the server log's
 HALO_START_PATCH lines. a variant named in --profile runs one more round with vllm's torch profiler on for
 --profile-seconds once decode is steady, and prints rank 0's kernels: SERVER_AB_PROFILE (the window, the gpu's busy
 share), SERVER_AB_GROUPS (time by kind: moe, attention, gemm, sampler, communication, norm and elementwise, other) and
@@ -33,6 +35,7 @@ usage: python3 server_ab.py [--variants stock,tiles,fa4,both,stock] [--rounds 2]
 import argparse
 import gzip
 import json
+import math
 import os
 import re
 import signal
@@ -57,6 +60,12 @@ PORT = 8000
 EXPERTS, RANK_N = 128, 352
 TILES_DIR = Path("/tmp/moe_tiles")
 PROFILE_DIR = Path("/tmp/vllm-profile")
+# variants whose batch-of-one replies must equal stock's token for token: the forward is stock's
+EXACT_PARITY = ("stock", "p-vocab")
+PARITY_GAP = 2e-5
+SHADOW_LINE = re.compile(
+    r"pid (\d+) vocab shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) max_logprob_gap (\S+)"
+)
 SCHEDULING = r"async_scheduling=\w+|[Aa]synchronous scheduling is \w+|cudagraph_mode=[\w.]+|max_num_seqs=\d+"
 # kernel name fragments -> the kind SERVER_AB_GROUPS counts them as, first match wins
 KINDS = (
@@ -149,6 +158,7 @@ def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) ->
         env["VLLM_TUNED_CONFIG_FOLDER"] = str(tiles.parent)
     if base in PLUGIN_VARIANTS:
         env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[base]
+        env["HALO_VOCAB_SHADOW"] = "1" if "vocab" in PLUGIN_VARIANTS[base] else "0"
         command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
     if extra == "async":
         command.append("--async-scheduling")
@@ -292,6 +302,44 @@ def profiled_round(variant: str, prompts: list[list[dict]], args: argparse.Names
     summarize_trace(variant, PROFILE_DIR / variant)
 
 
+def patch_gates(variant: str, log: Path) -> list[dict]:
+    """what the server log shows of the bundle: every chosen patch applied, the fused sampler path in use in a worker,
+    and its shadow checks against stock all equal."""
+    base = variant.partition("+")[0]
+    chosen = PLUGIN_VARIANTS.get(base, "").split(",") if base in PLUGIN_VARIANTS else []
+    lines = [
+        line for line in log.read_text(encoding="utf-8", errors="replace").splitlines() if "HALO_START_PATCH" in line
+    ]
+    shadows = [SHADOW_LINE.search(line) for line in lines]
+    shadows = [match for match in shadows if match]
+    for line in [line for line in lines if "vocab shadow" not in line] + [match.string for match in shadows[-4:]]:
+        print(f"SERVER_AB_PATCH {variant} {line.strip()[:400]}", flush=True)
+    gates = []
+    if "fa4" in chosen:
+        gates.append({"check": "fa4 applied", "pass": any("fa4 applied to" in line for line in lines)})
+    if "vocab" in chosen:
+        checks = sum(int(match.group(2)) for match in {m.group(1): m for m in shadows}.values())
+        differ = sum(int(match.group(3)) + int(match.group(4)) for match in shadows)
+        gap = max((float(match.group(5)) for match in shadows), default=float("inf"))
+        gates += [
+            {"check": "vocab patch applied in a worker",
+             "pass": any("halo_vocab_patch applied to vllm.v1.worker.gpu.sample.sampler" in line for line in lines)},
+            {"check": "fused path in use", "pass": any("vocab fused path in use" in line for line in lines)},
+            {"check": "shadow checks against stock", "pass": checks > 0 and differ == 0 and gap <= PARITY_GAP,
+             "checks_reported": checks, "ids_or_ranks_differ": differ, "max_logprob_gap": gap},
+        ]  # fmt: skip
+    for gate in gates:
+        print("SERVER_AB_GATE " + json.dumps({"variant": variant} | gate), flush=True)
+    return gates
+
+
+def parity_gate(row: dict) -> dict:
+    gate = {"check": "batch-of-one parity with stock", "pass": row["valid"] and row["all_identical"]
+            and row["max_logprob_gap"] <= PARITY_GAP}  # fmt: skip
+    print("SERVER_AB_GATE " + json.dumps({"variant": row["variant"]} | gate), flush=True)
+    return gate
+
+
 def parity_replies(prompts: list[list[dict]], args: argparse.Namespace) -> list[dict]:
     """each prompt alone, seeded, with the trainer's fields: the sampled token ids and their log-probs."""
     replies = []
@@ -311,6 +359,12 @@ def parity_replies(prompts: list[list[dict]], args: argparse.Namespace) -> list[
 
 def compare_parity(variant: str, replies: list[dict], reference: list[dict]) -> dict:
     same, tokens, gap = 0, 0, 0.0
+    valid = all(
+        reply["ids"]
+        and len(reply["logprobs"]) == len(reply["ids"])
+        and all(math.isfinite(x) for x in reply["logprobs"])
+        for reply in [*replies, *reference]
+    )
     for mine, theirs in zip(replies, reference, strict=True):
         prefix = 0
         while prefix < min(len(mine["ids"]), len(theirs["ids"])) and mine["ids"][prefix] == theirs["ids"][prefix]:
@@ -320,7 +374,8 @@ def compare_parity(variant: str, replies: list[dict], reference: list[dict]) -> 
         pairs = list(zip(mine["logprobs"][:prefix], theirs["logprobs"][:prefix], strict=True))
         gap = max([gap, *(abs(a - b) for a, b in pairs)])
     row = {"variant": variant, "identical_replies": f"{same}/{len(replies)}", "matching_prefix_tokens": tokens,
-           "reference_tokens": sum(len(reply["ids"]) for reply in reference), "max_logprob_gap": gap}  # fmt: skip
+           "reference_tokens": sum(len(reply["ids"]) for reply in reference), "max_logprob_gap": gap,
+           "valid": valid, "all_identical": same == len(replies)}  # fmt: skip
     print("SERVER_AB_PARITY " + json.dumps(row), flush=True)
     return row
 
@@ -355,7 +410,7 @@ def main() -> None:
     tiles = write_tiles()
     print(f"SERVER_AB_TILES {tiles}", flush=True)
     prompts = codeforces_prompts(args.prompts)
-    rows, reference = [], None
+    rows, reference, gates = [], None, []
     for index, variant in enumerate(variants):
         if status == "unfixed":
             patched = variant.partition("+")[0] in ("fa4", "both")
@@ -379,14 +434,14 @@ def main() -> None:
                     reference = replies
                 elif reference is not None:
                     rows.append(compare_parity(variant, replies, reference))
-            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
-                if "HALO_START_PATCH" in line:
-                    print(f"SERVER_AB_PATCH {variant} {line.strip()[:400]}", flush=True)
+                    if variant.partition("+")[0] in EXACT_PARITY:
+                        gates.append(parity_gate(rows[-1]))
             run_round(variant, "warm-up", prompts, args)
             for round_index in range(args.rounds):
                 rows.append(run_round(variant, f"measured-{round_index + 1}", prompts, args) | {"position": index})
             if variant in args.profile.split(","):
                 profiled_round(variant, prompts, args)
+            gates += patch_gates(variant, log)
         except Exception as error:
             print(f"SERVER_AB_FAILED {variant} during rounds: {error!r}"[:800], flush=True)
             rows.append({"variant": variant, "failed": repr(error)[:600]})
@@ -405,7 +460,9 @@ def main() -> None:
     summary = {variant: {"tokens_per_s": round(mean, 1), "over_stock": round(mean / stock, 4) if stock else None,
                          "rounds": by_variant[variant]} for variant, mean in means.items()}  # fmt: skip
     print("SERVER_AB_SUMMARY " + json.dumps(summary), flush=True)
-    raise SystemExit(0 if measured and not any("failed" in row for row in rows) else 1)
+    failed_gates = [gate["check"] for gate in gates if not gate["pass"]]
+    print(f"SERVER_AB_GATES {len(gates) - len(failed_gates)}/{len(gates)} passed; failed: {failed_gates}", flush=True)
+    raise SystemExit(0 if measured and not failed_gates and not any("failed" in row for row in rows) else 1)
 
 
 if __name__ == "__main__":

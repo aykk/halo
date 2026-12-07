@@ -24,6 +24,9 @@ def _image_sitecustomize() -> None:
             module = importlib.util.module_from_spec(spec)
             sys.modules["_image_sitecustomize"] = module
             spec.loader.exec_module(module)
+            # the image's patches read sitecustomize's own names (vllm_image_identity_patch.py:23 reads _PATCHES), and
+            # this module is the one sys.modules holds under that name
+            globals().update({name: value for name, value in vars(module).items() if not name.startswith("__")})
             return
 
 
