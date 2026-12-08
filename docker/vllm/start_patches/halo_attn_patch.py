@@ -23,17 +23,30 @@ def warmup(device: torch.device | None = None) -> None:
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         return
     dev = torch.device("cuda") if device is None else device
-    ws, cuda_ok, chosen, p9lm_ok = _get_workspace(dev), gda.warmup_cuda_ext(), halo_start_patches.chosen(), False
-    if "vocab_tp" in chosen:
+    chosen = halo_start_patches.chosen()
+    compile_p9lm = "vocab_tp" in chosen
+    # Stagger SM90a CUDA extension compile order across TP ranks so TP0 compiles decode_attn while TP1 compiles p9lm_head.
+    tp_rank = dev.index if (dev.type == "cuda" and dev.index is not None) else torch.cuda.current_device()
+    p9lm_ok = False
+    if compile_p9lm and (tp_rank % 2 == 1):
         import p9lm_head
         import p9v_tp_fused
 
         p9lm_ok = p9lm_head.warmup_cuda_ext()
+        ws, cuda_ok = _get_workspace(dev), gda.warmup_cuda_ext()
         p9v_tp_fused.warmup_tp_phase2(dev)
+    else:
+        ws, cuda_ok = _get_workspace(dev), gda.warmup_cuda_ext()
+        if compile_p9lm:
+            import p9lm_head
+            import p9v_tp_fused
+
+            p9lm_ok = p9lm_head.warmup_cuda_ext()
+            p9v_tp_fused.warmup_tp_phase2(dev)
     if "gemm" in chosen:
         import p9g_hopper
 
-        for m_w, k_w in ((1, 256), (1, 384), (32, 384), (32, 4096), (48, 384), (64, 384), (96, 384), (128, 384)):
+        for m_w, k_w in ((1, 256), (1, 384), (32, 384), (32, 4096), (48, 384), (64, 384)):
             p9g_hopper.run(
                 {"x": torch.zeros((m_w, k_w), dtype=torch.bfloat16, device=dev), "w": torch.zeros((64, k_w), dtype=torch.bfloat16, device=dev)},
                 **p9g_hopper.CONFIGS[0],

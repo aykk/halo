@@ -9,6 +9,7 @@ from trl.extras.profiling import profiling_context
 
 from halo.configs.grpo_environmental import AsyncRolloutConfig
 from halo.diagnostics.phase_timers import Phase
+from halo.env import early_prefetch_submit
 from halo.environments.environment_base import EnvironmentBase
 from halo.environments.episodes.messages import task_prompt
 from halo.environments.episodes.reasoning_effort import resolve_reasoning_effort, stable_reasoning_effort
@@ -271,6 +272,12 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
         collects = not self._is_tp_follower()
         prefetches = collects and self._prefetch_enabled and mode == "train"
 
+        submitted_early = False
+        if prefetches and early_prefetch_submit() and self._prefetch_inflight >= self.async_config.prefetch_depth:
+            before = self._prefetch_inflight
+            self._submit_for_prefetch(expanded_prompts, expanded_contexts)
+            submitted_early = self._prefetch_inflight > before
+
         with profiling_context(self, "rollout_acquire"), self._phase_timers.span(Phase.ROLLOUT, "host"):
             rollout_results = None
             if prefetches:
@@ -289,7 +296,7 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
 
         # Popped prefetch_depth steps later, that many steps stale (the IS ratio corrects it); a cold round
         # rolls out twice.
-        if prefetches:
+        if prefetches and not submitted_early:
             self._submit_for_prefetch(expanded_prompts, expanded_contexts)
 
         # Every TP/ETP group rank tokenizes the leader's rollouts (a follower passes ``None``), or the in-forward

@@ -19,6 +19,7 @@ from halo.distributed.expert_parallel.deepep.settings import (
 from halo.distributed.grad_reduce import GRAD_BUCKET_MB
 from halo.env import (
     default_packed_microbatch_tokens,
+    early_prefetch_submit,
     early_round_scoring,
     fs_probe_timeout,
     fsdp_prefetch_depth,
@@ -67,6 +68,7 @@ def rank_uniform_settings() -> dict[str, object]:
         "HALO_PACKED_MICROBATCH_TOKENS": default_packed_microbatch_tokens(),
         "HALO_UNCHECKPOINTED_BIN_TOKENS": uncheckpointed_bin_tokens(),
         "HALO_EARLY_ROUND_SCORING": early_round_scoring(),
+        "HALO_EARLY_PREFETCH_SUBMIT": early_prefetch_submit(),
         "HALO_PREFIX_TREE_PACKING": prefix_tree_packing(),
         "HALO_SKIP_ZERO_LOSS_NO_GRAD": skip_zero_loss_no_grad(),
         "HALO_FSDP_PREFETCH_DEPTH": fsdp_prefetch_depth(),
@@ -102,6 +104,7 @@ def agree_rank_uniform_env() -> None:
         "HALO_PACKED_MICROBATCH_TOKENS whether a rank packs an on-policy GRPO round into the bins its peers run, "
         "HALO_UNCHECKPOINTED_BIN_TOKENS whether a rank agrees its packed slots' sizes with its peers, "
         "HALO_EARLY_ROUND_SCORING whether a rank polls and scores through the wait for a prefetched round, "
+        "HALO_EARLY_PREFETCH_SUBMIT whether steady-state ranks submit the next prefetch round before awaiting the oldest, "
         "HALO_PREFIX_TREE_PACKING whether packed GRPO rounds deduplicate shared prefixes into DFS pre-order trees, "
         "HALO_SKIP_ZERO_LOSS_NO_GRAD whether a rank skips zero-loss rows in the packed no-grad plan, "
         "HALO_FSDP_PREFETCH_DEPTH how many decoder-layer FSDP2 units each rank prefetches ahead, "

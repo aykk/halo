@@ -23,7 +23,7 @@ from halo.checkpoint.atomic import atomic_torch_save
 from halo.checkpoint.format import PREFETCH_PENDING_PREFIX, prefetch_pending_filename
 from halo.checkpoint.parallel.reading import consensus_read
 from halo.diagnostics.phase_timers import Phase
-from halo.env import weight_sync_topology_override
+from halo.env import early_prefetch_submit, weight_sync_topology_override
 from halo.environments.rollout_config import resolve_reasoning_end_token_id
 from halo.environments.rollouts.episode_loop import RolloutResult
 from halo.environments.rollouts.ray_actors import RolloutManager, ray_init_kwargs
@@ -54,8 +54,8 @@ from halo.trainers.metrics.world_metrics import world_sums
 from halo.weight_sync.adapter_routes import AdapterRoutes
 from halo.weight_sync.adapter_servers import AdapterServers
 from halo.weight_sync.adapter_versions import AdapterVersions
-from halo.weight_sync.group_layout import SyncTopologySetting
 from halo.weight_sync.clients.base import WeightSyncClientBase
+from halo.weight_sync.group_layout import SyncTopologySetting
 from halo.weight_sync.pool import WeightSyncPool
 from halo.weight_sync.registry import resolve_weight_sync_client
 
@@ -165,9 +165,9 @@ class AsyncRolloutMixin:
         self._rollout_generation_started = False
 
     def _reset_prefetch_queues(self) -> None:
-        """Queues for the next worker. At most ``prefetch_depth`` rounds are submitted and unconsumed, so no put on
-        either waits while the worker lives."""
-        depth = self.async_config.prefetch_depth
+        """Queues for the next worker. At most ``prefetch_depth`` rounds are submitted and unconsumed (``+1`` during
+        early-submit acquire overlap), so no put on either waits while the worker lives."""
+        depth = self.async_config.prefetch_depth + (1 if early_prefetch_submit() else 0)
         self._prefetch_queue = queue.Queue(maxsize=depth)
         self._prefetch_input_queue = queue.Queue(maxsize=depth)
 
@@ -518,11 +518,12 @@ class AsyncRolloutMixin:
         and submits them too, deepening the pipeline. A round delivered as a failure is popped and the step collects
         its own."""
         depth = self.async_config.prefetch_depth
-        if self._prefetch_inflight < depth:
+        before = self._prefetch_inflight
+        if before < depth:
             self._prefetch_misses += 1
             return None
         results = self._try_get_prefetched_results()
-        if results is None and self._prefetch_inflight == depth:
+        if results is None and self._prefetch_inflight == before:
             results = self._wait_for_inflight_prefetch()
         return results
 

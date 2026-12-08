@@ -232,6 +232,13 @@ def early_round_scoring() -> bool:
     return env_flag("HALO_EARLY_ROUND_SCORING")
 
 
+def early_prefetch_submit() -> bool:
+    """Whether steady-state environmental GRPO steps submit the next prefetch round immediately before awaiting the
+    oldest in-flight round, keeping rollout servers saturated during straggler drain tails without adding staleness;
+    unset keeps submit-after-acquire as base."""
+    return env_flag("HALO_EARLY_PREFETCH_SUBMIT")
+
+
 @overload
 def env_str(name: str, default: str) -> str: ...
 @overload
