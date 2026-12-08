@@ -7,7 +7,7 @@
 # are. Section 7 also says which submission is judged.
 #
 # You submit by pushing your final code, with this file filled in, to your public fork before the cutoff,
-# Dec 10, 11:59 PM CET. Pull requests are not submissions, and nothing replies when you push. The judges
+# Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). Pull requests are not submissions, and nothing replies when you push. The judges
 # rerun and measure your submission after the cutoff.
 #
 # Nothing checks this file before then. Keep to the fields below and to the type of each value: a key this
@@ -31,18 +31,25 @@ track: "opt-gemma"
 partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Packed rounds for Gemma 4 in async GRPO, with rows that carry no loss left out of the loss bins"
+title: "Packed rounds and fused Hopper kernels for Gemma 4's async GRPO trainer"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
 description: >-
   Halo's on-policy GRPO trainers can pack a round's rows into bins of up to a token budget and run one backbone call
-  per bin (packed_microbatch_tokens), but refused Gemma 4, whose attention builds a dense mask. Gemma 4's mask keeps
+  per bin (packed_microbatch_tokens). They refused Gemma 4, whose attention builds a dense mask. Gemma 4's mask keeps
   every query of a flattened row inside its own document, so a family-spec flag admits it
-  (halo/models/moe/family_specs.py, halo/trainers/grpo/rounds/), held by a packed-row test. Rows with no loss token
-  leave the loss bins and stay in the scoring passes (halo/trainers/grpo/environmental/step_batch.py). The
-  environment actors start while the model loads (halo/environments/rollouts/ray_actors.py).
-  HALO_PACKED_MICROBATCH_TOKENS gives the budget to a config that sets none, so one command runs per row on the base
-  commit and packed on ours.
+  (halo/models/moe/family_specs.py, halo/trainers/grpo/rounds/), held by a packed-row test.
+  HALO_PACKED_MICROBATCH_TOKENS offers a budget to a config that declares none. The trainer takes it where every
+  packing refusal passes and otherwise stays per row, as the base runs, so the base commit runs per row and ours
+  packed under one command. Rows with no loss token leave the loss bins and stay in the scoring passes
+  (halo/trainers/grpo/environmental/step_batch.py). On Hopper the packed backbone runs its causal and sliding attention
+  on FlashAttention 3's varlen kernel, with document boundaries read off the mask. Its head-dim-512 global layers run
+  on a native CUDA kernel compiled at model load (halo/models/attention/sdpa_flex_sliding.py,
+  hopper_d512_attention.py). Gemma 4's
+  RMSNorms, QK/V-norm with RoPE, sandwich norms, router pre-norm and GeGLU run fused (halo/kernels/gemma4_norms.py,
+  halo/models/families/gemma4.py; HALO_GEMMA4_KERNELS=0 leaves them stock). The head's log-probs come straight from the
+  hidden states, never materializing the logits (halo/kernels/head_logprobs.py), and the MoE token gather is one
+  kernel (halo/kernels/moe_permute.py).
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -62,10 +69,10 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
-  gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  command: "HALO_PACKED_MICROBATCH_TOKENS=16384 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --nproc_per_node=4 scripts/training/grpo/environmental.py scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml --output_dir=/tmp/halo-rerun"
+  config: "scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml"
+  gpus: 8           # GPUs it needs, 1 to 8, on one node
+  hardware: "H200"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
   minutes: null     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
@@ -133,8 +140,9 @@ partner:
   # which partner platforms you used, and for what
   used: >-
     Modal: every Gemma base-against-head comparison from Dec 4 on, each in one container of 8 H200
-    (scripts/benchmarks/async_rl/hf_jobs/modal_aa.py), and the rollout-server screens on 2 H200
-    (hf_jobs/modal_spec_bench.py).
+    (scripts/benchmarks/async_rl/hf_jobs/modal_aa.py), the rollout-server screens on 2 H200
+    (hf_jobs/modal_spec_bench.py), and on Dec 7 the kernel rounds, trainer kernel benchmarks and rollout-server
+    comparisons of the H200 kernel work (competition/HILLCLIMB_LOG.md).
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -163,16 +171,25 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on: ["FlashAttention 3 (Dao-AILab/flash-attention, hopper): its varlen kernel runs the packed causal and sliding attention on Hopper", "Milakov and Gimelshein, Online normalizer calculation for softmax (arXiv:1805.02867): the single-pass softmax of the head log-prob kernel"]  # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: [{name: "Claude Code", model: "claude-fable-5-2"}]  # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-fable-5-2"}, {name: "Claude Code", model: "claude-opus-5-5"}, {name: "Empryo", model: "claude-opus-5-5"}, {name: "Empryo", model: "Claude Mythos 5.2"}, {name: "Empryo", model: "GPT 6.2 Astra"}, {name: "Gemini", model: "Gemini neon"}]  # coding agents used: - {name: "Claude Code", model: "..."}
+notes: >-
+  No reference row covers Gemma 4 async RL, so this is a benchmark of our own: the harness is
+  scripts/benchmarks/async_rl/, and the base commit's scripts/benchmarks/reference/rl_metrics.py scores both sides.
+  run.command is the trainer's launch line; competition/SUBMISSION.md gives the two rollout-server lines it expects on
+  GPUs 4 to 7. At the benchmark's token caps the model solves nothing, so the reward check compares failed episodes.
+limitations: >-
+  One model, one config and one node measured. Generation bounds the step on our side, so the gain moves with the
+  rollout servers' speed. Rounds that can carry images are refused under packing for Gemma 4. The packed attention
+  kernels run on Hopper only; elsewhere the model keeps Halo's existing attention. The head log-prob kernel runs on
+  Hopper for a bf16 head with one target a row and no bias, logit scale or LoRA; other heads keep the chunked path.
+  Its parity was measured on Gemma 4's softcapped head on an H200 only.
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
