@@ -13,7 +13,7 @@ import p10m_hopper
 import qkv_norm_rope_cache  # noqa: F401 - registers halo::gemma4_qkv_norm_rope_cache
 import torch
 
-MAX_DECODE_M, MAX_MOE_M = 64, p10m_hopper.TOKENS - 1
+MAX_DECODE_M, MAX_MOE_M = 64, 64
 P10D_CONFIG, P10D_OVERLAP_CONFIG, P10M_CONFIG = (
     p10d_hopper.CONFIGS[0], p10d_hopper.OVERLAP_CONFIG, p10m_hopper.CONFIGS[0],
 )  # fmt: skip
@@ -178,10 +178,11 @@ def _is_eligible_decoder_layer(layer) -> bool:
 
 
 def _warmup_decode_kernels(layer) -> None:
-    """Pre-compile decode M-buckets (1..127), prefill TMA kernels, & side stream before CUDA graph capture."""
+    """Pre-compile decode M-buckets (1..64), SM90a MoE CUDA ext, prefill TMA bands, & side stream before CG capture."""
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         return
     try:
+        m3_cuda = p10m_hopper.warmup_cuda_ext()
         re = layer.experts.routed_experts
         w13_m, w2_m = re.w13_weight, re.w2_weight
         w13_d, w2_d = layer.mlp.gate_up_proj.weight, layer.mlp.down_proj.weight
@@ -210,20 +211,20 @@ def _warmup_decode_kernels(layer) -> None:
                 xm = torch.zeros((m, h), dtype=torch.bfloat16, device=dev)
                 p10d_hopper.run({"x": xm, "w13": w13_d, "w2": w2_d}, None, **p10d_cfg)
                 gf.gemma4_decode_router_gemm_topk(xm, rw, rsc, topk=topk)
-            for m in (8, 16, 32, 64, 96, 128, 1025):
-                if m >= 128 and not p10m_hopper.can_use_prefill_tma(x32, w13_m, w2_m):
+            for m in (8, 16, 32, 64, 65, 1024, 1537):
+                if m > MAX_MOE_M and not p10m_hopper.can_use_prefill_tma(x32, w13_m, w2_m):
                     continue
                 xm = torch.zeros((m, h), dtype=torch.bfloat16, device=dev)
                 ti = torch.arange(topk, dtype=torch.int32, device=dev).unsqueeze(0).expand(m, topk).contiguous()
                 tw = torch.full((m, topk), 1.0 / topk, dtype=torch.float32, device=dev)
-                if m < 128:
+                if m <= MAX_MOE_M:
                     p10m_hopper.run({"x": xm, "w13": w13_m, "w2": w2_m, "topk_weights": tw, "topk_ids": ti}, None, **P10M_CONFIG)  # fmt: skip
                 else:
                     p10m_hopper.run_prefill_tma(xm, w13_m, w2_m, tw, ti)
             torch.cuda.synchronize(dev)
         if not use_real:
             C._TMA_CACHE.clear()
-        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..127+tma, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
+        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..64+tma, m3_cuda={m3_cuda}, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
     except Exception as exc:
         halo_start_patches.say(f"layer decode warmup skipped: {exc}")
 

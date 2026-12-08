@@ -14,7 +14,7 @@ NAME = "p10d-hopper-tma-3launch"
 PREFETCH_BLOCK = 128
 
 CONFIGS: list[dict] = [{"bn1": 64, "bk": 128, "s_up": 4, "pf": 3, "pdl": True}]
-OVERLAP_CONFIG: dict = {"bn1": 64, "bk": 128, "s_up": 2, "pf": 0, "pdl": True}
+OVERLAP_CONFIG: dict = {"bn1": 64, "bk": 128, "s_up": 1, "pf": 0, "pdl": False}
 # Per-M-band TMA schedules: (mp, st1, ba, bo, br, st3, maxnreg)
 _BANDS = ((16, 5, 64, 64, 128, 5, None), (32, 4, 256, 64, 128, 4, 64), (64, 4, 256, 64, 128, 4, None))
 
@@ -43,6 +43,26 @@ def _prefetch_l2(base_ptr, start, count, BLOCK: tl.constexpr):
         for e0 in range(0, count, 64 * BLOCK):
             offs = tl.minimum(e0 + tl.arange(0, BLOCK) * 64, count - 1)
             tl.inline_asm_elementwise("prefetch.global.L2 [$1];\n\tmov.u32 $0, 0;", "=r,l", [base_ptr + (start + offs)], dtype=tl.int32, is_pure=False, pack=1)  # fmt: skip
+
+
+@triton.jit
+def _p10d_fused_gate_up_act_tma_kernel(
+    x_desc, w13_desc, act_ptr, M, N, K, stride_am,
+    BETA: tl.constexpr, KAPPA: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr,
+    MP: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
+):  # fmt: skip
+    C.gdc_launch(PDL)
+    rg = tl.program_id(0) * BH
+    ru = rg + N
+    ag = tl.zeros([BH, MP], dtype=tl.float32)
+    au = tl.zeros([BH, MP], dtype=tl.float32)
+    for k0 in tl.range(0, K, BK, num_stages=STAGES):
+        xt = tl.trans(x_desc.load([0, k0]))
+        ag = tl.dot(w13_desc.load([rg, k0]), xt, ag)
+        au = tl.dot(w13_desc.load([ru, k0]), xt, au)
+    act = (_gelu_tanh_f32(C.to_bf16_f32(ag), BETA, KAPPA) * C.to_bf16_f32(au)).to(tl.bfloat16)
+    offs_r, offs_m = rg + tl.arange(0, BH), tl.arange(0, MP)
+    tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], tl.trans(act), mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
 
 
 @triton.jit
@@ -188,7 +208,6 @@ def run(
     use_gdc = bool(dep)
     mp, st1, ba, bo, br, st3, maxnreg = _BANDS[0 if m <= 16 else (1 if m <= 32 else 2)]
 
-    part = torch.empty((s, m, two_n), dtype=torch.float32, device=x.device)
     act = torch.empty((m, n), dtype=torch.bfloat16, device=x.device)
     if out is None:
         out = torch.empty((m, k), dtype=torch.bfloat16, device=x.device)
@@ -199,10 +218,26 @@ def run(
     extra = {"maxnreg": maxnreg} if maxnreg is not None else {}
 
     if _can_use_tma(x, w13, w2, bk):
-        total = w2.numel()
-        share = triton.cdiv(triton.cdiv(total, 64), slabs * s) * 64
         x_td = C.TensorDescriptor.from_tensor(x, block_shape=[mp, bk])
         w13_td = C.get_tma_desc(w13, (bn1, bk))
+        if s == 1 and pf == 0 and n % 8 == 0:
+            st_ov = 4
+            _p10d_fused_gate_up_act_tma_kernel[(triton.cdiv(n, bn1),)](
+                x_td, w13_td, act, m, n, k, act.stride(0),
+                BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BH=bn1, BK=bk, MP=mp, STAGES=st_ov, PDL=use_gdc,
+                num_warps=4, num_stages=st_ov,
+            )  # fmt: skip
+            a_td = C.TensorDescriptor.from_tensor(act, block_shape=[mp, br])
+            w2_td = C.get_tma_desc(w2, (bo, br))
+            _p10d_down_tma_kernel[(triton.cdiv(k, bo),)](
+                a_td, w2_td, out, m, n, k, out.stride(0),
+                BO=bo, BR=br, MP=mp, STAGES=st_ov, O_DIV=(k % bo) == 0, PDL=use_gdc,
+                num_warps=4, num_stages=st_ov, **dep,
+            )  # fmt: skip
+            return out
+        part = torch.empty((s, m, two_n), dtype=torch.float32, device=x.device)
+        total = w2.numel()
+        share = triton.cdiv(triton.cdiv(total, 64), slabs * s) * 64
         _p10d_gate_up_tma_kernel[(slabs, s)](
             x_td, w13_td, w2, part, m, two_n, k, s, kb, share, total,
             BN=bn1, BK=bk, MP=mp, STAGES=st1, N_DIV=(two_n % bn1) == 0,
@@ -221,6 +256,7 @@ def run(
             num_warps=4, num_stages=st3, **extra, **dep,
         )  # fmt: skip
     else:
+        part = torch.empty((s, m, two_n), dtype=torch.float32, device=x.device)
         token_tiles = triton.cdiv(m, mp)
         st1_fb, st3_fb = min(st1, 4), min(st3, 3)
         _p10d_gate_up_cp_fallback_kernel[(slabs, s, token_tiles)](

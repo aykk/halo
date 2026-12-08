@@ -2,17 +2,318 @@
 
 from __future__ import annotations
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+from pathlib import Path
 from typing import Optional
 
 import _common as C
 import torch
+import torch.utils.cpp_extension as cpp_ext
 import triton
 import triton.language as tl
 
 TARGET = "moe_decode"
-NAME = "p10m-hopper-tma-kl"
+NAME = "p10m-hopper-sm90a-tma"
 EXPERT_BINS, TOKENS, PAIRS = 128, 128, 1024
 CONFIGS: list[dict] = [{"bm": 16, "bk1": 128, "s1": 5, "kl_stages": 4, "bc_sum": 256, "warps_s": 4, "pdl": True}]
+_CUDA_EXT = None
+_CUDA_EXT_FAILED = False
+
+_M3_CUDA_SRC = r"""
+#include <cuda.h>
+#include <cuda_bf16.h>
+#include <cuda_runtime.h>
+#include <torch/extension.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <cstdint>
+#include <map>
+#include <tuple>
+
+__device__ __forceinline__ uint32_t smem_u32(const void* p) {
+    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
+}
+__device__ __forceinline__ uint64_t make_wgmma_desc_128b(uint32_t smem_addr) {
+    uint64_t d = (uint64_t)((smem_addr & 0x3FFFFu) >> 4);
+    d |= (uint64_t)(1u) << 16;
+    d |= (uint64_t)(64u) << 32;
+    d |= (uint64_t)(1u) << 62;
+    return d;
+}
+__device__ __forceinline__ void mbarrier_init(uint64_t* mbar, uint32_t count) {
+    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" :: "r"(smem_u32(mbar)), "r"(count));
+}
+__device__ __forceinline__ void mbarrier_expect_tx(uint64_t* mbar, uint32_t bytes) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" :: "r"(smem_u32(mbar)), "r"(bytes));
+}
+__device__ __forceinline__ void mbarrier_wait_parity(uint64_t* mbar, uint32_t parity) {
+    uint32_t a = smem_u32(mbar);
+    asm volatile(
+        "{\n\t.reg .pred P1;\n\tL_MW_%=:\n\tmbarrier.try_wait.parity.shared::cta.b64 P1, [%0], %1;\n\t@!P1 bra L_MW_%=;\n}\n"
+        :: "r"(a), "r"(parity) : "memory"
+    );
+}
+__device__ __forceinline__ void tma_load_2d_ef(void* dst, const CUtensorMap* tm, uint64_t* mb, int32_t c0, int32_t c1, uint64_t hint) {
+    asm volatile(
+        "cp.async.bulk.tensor.2d.shared::cluster.global.tile.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%3, %4}], [%2], %5;\n"
+        :: "r"(smem_u32(dst)), "l"(tm), "r"(smem_u32(mb)), "r"(c0), "r"(c1), "l"(hint) : "memory"
+    );
+}
+__device__ __forceinline__ void cp_async_ca_16(uint32_t dst, const void* src, int sz) {
+    asm volatile("cp.async.ca.shared.global.L2::128B [%0], [%1], 16, %2;\n" :: "r"(dst), "l"(src), "r"(sz));
+}
+__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
+template <int N> __device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;\n" :: "n"(N)); }
+__device__ __forceinline__ void wgmma_fence() { asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory"); }
+__device__ __forceinline__ void wgmma_commit() { asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory"); }
+template <int N> __device__ __forceinline__ void wgmma_wait() { asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory"); }
+__device__ __forceinline__ void pdl_launch() { asm volatile("griddepcontrol.launch_dependents;\n" ::: "memory"); }
+__device__ __forceinline__ void pdl_wait()   { asm volatile("griddepcontrol.wait;\n" ::: "memory"); }
+__device__ __forceinline__ float tanh_approx_f32(float x) { float y; asm volatile("tanh.approx.f32 %0, %1;" : "=f"(y) : "f"(x)); return y; }
+__device__ __forceinline__ float to_bf16_f32(float x) { return __bfloat162float(__float2bfloat16(x)); }
+__device__ __forceinline__ __nv_bfloat16 gelu_mul_bf16(float g_f, float u_f) {
+    float gv = to_bf16_f32(g_f), uv = to_bf16_f32(u_f);
+    float inner = 0.7978845608028654f * (gv + 0.044715f * gv * gv * gv);
+    return __float2bfloat16(to_bf16_f32(0.5f * gv * (1.0f + tanh_approx_f32(inner))) * uv);
+}
+__device__ __forceinline__ void wgmma_m64n16k16(float (&d)[8], uint64_t da, uint64_t db) {
+    asm volatile(
+        "wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7}, %8, %9, 1, 1, 1, 0, 0;\n"
+        : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3]),"+f"(d[4]),"+f"(d[5]),"+f"(d[6]),"+f"(d[7]) : "l"(da),"l"(db)
+    );
+}
+__device__ __forceinline__ void load_16x64_swiz128(
+    uint8_t* dst_base, const __nv_bfloat16* gptr, int stride_m, const int32_t* s_idx, int cnt, int k0, int K_lim, int tid
+) {
+    int rm = tid >> 3, cu = tid & 7, sc = cu ^ (rm & 7);
+    uint32_t dst = smem_u32(dst_base + (rm * 8 + sc) * 16);
+    int col = k0 + cu * 8;
+    if (rm < cnt && col < K_lim) cp_async_ca_16(dst, gptr + (int64_t)s_idx[rm] * stride_m + col, 16);
+    else cp_async_ca_16(dst, gptr, 0);
+}
+
+// 100% deterministic SM90a Dual-TMA + WGMMA MoE Gate/Up + GeLU-tanh*Up (BH=32, BK=128, 34 regs, 0 spills).
+template <int STAGES>
+__global__ __launch_bounds__(128, STAGES == 4 ? 2 : 3) void m3_gate_up_pdl_kernel(
+    const __nv_bfloat16* __restrict__ x_ptr, const __grid_constant__ CUtensorMap w13_tmap,
+    __nv_bfloat16* __restrict__ act_ptr,
+    const int32_t* __restrict__ ecount_ptr, const int32_t* __restrict__ epairs_ptr,
+    const int32_t* __restrict__ bexp_ptr, const int32_t* __restrict__ boff_ptr, const int32_t* __restrict__ meta_ptr,
+    int N, int K, int cap, int stride_xm, int stride_am
+) {
+    pdl_launch();
+    constexpr int BH = 32, BK_SUB = 64, BK = 128;
+    constexpr int W_BOX = BH * BK_SUB * 2, W_HALF_K = 2 * W_BOX, W_BYTES = 2 * W_HALF_K;
+    constexpr int X_SUB = 16 * BK_SUB * 2, X_BYTES = 2 * X_SUB;
+    extern __shared__ __align__(1024) uint8_t smem_raw[];
+    uint8_t* smem_w = smem_raw;
+    uint8_t* smem_x = smem_w + STAGES * W_BYTES;
+    uint64_t* mbar = reinterpret_cast<uint64_t*>(smem_x + STAGES * X_BYTES);
+    int32_t* s_pair = reinterpret_cast<int32_t*>(mbar + STAGES);
+    int32_t* s_tok = s_pair + 16;
+    const int b = (int)blockIdx.x, t = (int)blockIdx.y, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    uint64_t hint;
+    asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(hint));
+    pdl_wait();
+    if (b >= meta_ptr[0]) return;
+    if (tid == 0) {
+        #pragma unroll
+        for (int s = 0; s < STAGES; ++s) mbarrier_init(&mbar[s], 1);
+    }
+    __syncthreads();
+    const int e = bexp_ptr[b], b_off = boff_ptr[b];
+    const int b_cnt = min(16, ecount_ptr[e] - b_off);
+    const int rg = e * (2 * N) + t * BH, ru = rg + N;
+    if (tid < b_cnt) { int p = epairs_ptr[e * cap + b_off + tid]; s_pair[tid] = p; s_tok[tid] = p >> 3; }
+    __syncthreads();
+    const uint64_t da_base = make_wgmma_desc_128b(smem_u32(smem_w));
+    const uint64_t db_base = make_wgmma_desc_128b(smem_u32(smem_x));
+    const int nk_total = K >> 7;
+    uint32_t phase_mask = 0u;
+    int s_prod = 0, s_cons = 0;
+    auto inc_s = [](int& s) { s = (STAGES == 4) ? ((s + 1) & 3) : ((s + 1 == STAGES) ? 0 : s + 1); };
+    auto issue_w = [&](int s, int k_step) {
+        if (tid == 0) {
+            int k0 = k_step * BK;
+            uint8_t* dst = smem_w + s * W_BYTES;
+            mbarrier_expect_tx(&mbar[s], W_BYTES);
+            tma_load_2d_ef(dst, &w13_tmap, &mbar[s], k0, rg, hint);
+            tma_load_2d_ef(dst + W_BOX, &w13_tmap, &mbar[s], k0, ru, hint);
+            tma_load_2d_ef(dst + W_HALF_K, &w13_tmap, &mbar[s], k0 + BK_SUB, rg, hint);
+            tma_load_2d_ef(dst + W_HALF_K + W_BOX, &w13_tmap, &mbar[s], k0 + BK_SUB, ru, hint);
+        }
+    };
+    constexpr int PREFILL = STAGES - 1;
+    #pragma unroll
+    for (int k = 0; k < PREFILL; ++k) {
+        issue_w(s_prod, k);
+        load_16x64_swiz128(smem_x + s_prod * X_BYTES, x_ptr, stride_xm, s_tok, b_cnt, k * BK, K, tid);
+        load_16x64_swiz128(smem_x + s_prod * X_BYTES + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, k * BK + BK_SUB, K, tid);
+        cp_async_commit();
+        inc_s(s_prod);
+    }
+    float acc[8] = {0.f};
+    for (int ki = 0; ki < nk_total; ++ki) {
+        int s = s_cons;
+        mbarrier_wait_parity(&mbar[s], (phase_mask >> s) & 1u);
+        phase_mask ^= (1u << s);
+        inc_s(s_cons);
+        cp_async_wait<PREFILL - 1>();
+        __syncthreads();
+        wgmma_fence();
+        uint64_t a0 = da_base + (uint64_t)s * (W_BYTES >> 4);
+        uint64_t b0 = db_base + (uint64_t)s * (X_BYTES >> 4);
+        #pragma unroll
+        for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n16k16(acc, a0 + ksub * 2, b0 + ksub * 2);
+        #pragma unroll
+        for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n16k16(acc, a0 + (W_HALF_K >> 4) + ksub * 2, b0 + (X_SUB >> 4) + ksub * 2);
+        wgmma_commit();
+        wgmma_wait<1>();
+        int nk = ki + PREFILL;
+        if (nk < nk_total) {
+            issue_w(s_prod, nk);
+            load_16x64_swiz128(smem_x + s_prod * X_BYTES, x_ptr, stride_xm, s_tok, b_cnt, nk * BK, K, tid);
+            load_16x64_swiz128(smem_x + s_prod * X_BYTES + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, nk * BK + BK_SUB, K, tid);
+            inc_s(s_prod);
+        }
+        cp_async_commit();
+    }
+    cp_async_wait<0>();
+    wgmma_wait<0>();
+    __syncthreads();
+    float* s_gu = reinterpret_cast<float*>(smem_w);
+    int r0 = warp * 16 + (lane >> 2), r1 = r0 + 8, c0 = (lane & 3) * 2, half = r0 >> 5, rh0 = r0 & 31, rh1 = r1 & 31;
+    #pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        s_gu[(half * 16 + j * 8 + c0 + 0) * 32 + rh0] = acc[j * 4 + 0];
+        s_gu[(half * 16 + j * 8 + c0 + 1) * 32 + rh0] = acc[j * 4 + 1];
+        s_gu[(half * 16 + j * 8 + c0 + 0) * 32 + rh1] = acc[j * 4 + 2];
+        s_gu[(half * 16 + j * 8 + c0 + 1) * 32 + rh1] = acc[j * 4 + 3];
+    }
+    __syncthreads();
+    __nv_bfloat16* s_act = reinterpret_cast<__nv_bfloat16*>(s_gu + 2 * 16 * 32);
+    for (int idx = tid; idx < b_cnt * 32; idx += 128) s_act[idx] = gelu_mul_bf16(s_gu[idx], s_gu[16 * 32 + idx]);
+    __syncthreads();
+    if (tid < b_cnt * 4) {
+        int rm = tid >> 2, cu = tid & 3;
+        reinterpret_cast<uint4*>(act_ptr + (int64_t)s_pair[rm] * stride_am + t * BH)[cu] =
+            reinterpret_cast<const uint4*>(s_act + rm * 32)[cu];
+    }
+}
+
+static std::map<std::tuple<uintptr_t, int, int>, CUtensorMap> s_tma_cache;
+static CUtensorMap get_tma_w13(void* ptr, int rows, int cols) {
+    auto key = std::make_tuple(reinterpret_cast<uintptr_t>(ptr), rows, cols);
+    auto it = s_tma_cache.find(key);
+    if (it != s_tma_cache.end()) return it->second;
+    if (s_tma_cache.size() >= 1024) s_tma_cache.clear();
+    CUtensorMap tmap;
+    uint64_t gdim[2] = {(uint64_t)cols, (uint64_t)rows}, gstr[1] = {(uint64_t)cols * 2};
+    uint32_t bdim[2] = {64u, 32u}, estr[2] = {1u, 1u};
+    cuTensorMapEncodeTiled(
+        &tmap, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, ptr, gdim, gstr, bdim, estr,
+        CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
+        CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
+    );
+    s_tma_cache[key] = tmap;
+    return tmap;
+}
+
+void warmup_smem() {
+    cudaFuncSetAttribute((const void*)m3_gate_up_pdl_kernel<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65000);
+    cudaFuncSetAttribute((const void*)m3_gate_up_pdl_kernel<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 86000);
+}
+
+void launch_m3_gate_up(
+    torch::Tensor x, torch::Tensor w13, torch::Tensor act,
+    torch::Tensor ec, torch::Tensor ep, torch::Tensor be, torch::Tensor bo, torch::Tensor mb,
+    int max_b, int stages, bool use_pdl
+) {
+    auto s = at::cuda::getCurrentCUDAStream().stream();
+    int E = w13.size(0), N = w13.size(1) / 2, K = w13.size(2), cap = ep.size(1), sxm = x.stride(0), sam = act.stride(0);
+    CUtensorMap tm = get_tma_w13(w13.data_ptr(), E * 2 * N, K);
+    auto xp = (const __nv_bfloat16*)x.data_ptr();
+    auto ap = (__nv_bfloat16*)act.data_ptr();
+    auto ecp = ec.data_ptr<int32_t>(), epp = ep.data_ptr<int32_t>(), bep = be.data_ptr<int32_t>(), bop = bo.data_ptr<int32_t>(), mbp = mb.data_ptr<int32_t>();
+    size_t smem = (size_t)stages * (16384 + 4096) + (size_t)stages * 8 + 16 * 8 + 64;
+    void* a[] = {&xp, &tm, &ap, &ecp, &epp, &bep, &bop, &mbp, &N, &K, &cap, &sxm, &sam};
+    cudaLaunchConfig_t cfg = {};
+    cfg.gridDim = dim3(max_b, N / 32);
+    cfg.blockDim = dim3(128);
+    cfg.dynamicSmemBytes = smem;
+    cfg.stream = s;
+    cudaLaunchAttribute attr[1];
+    if (use_pdl) {
+        attr[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+        attr[0].val.programmaticStreamSerializationAllowed = 1;
+        cfg.attrs = attr;
+        cfg.numAttrs = 1;
+    }
+    if (stages == 3) cudaLaunchKernelExC(&cfg, (const void*)m3_gate_up_pdl_kernel<3>, a);
+    else             cudaLaunchKernelExC(&cfg, (const void*)m3_gate_up_pdl_kernel<4>, a);
+}
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.def("warmup_smem", &warmup_smem);
+    m.def("launch_m3_gate_up", &launch_m3_gate_up);
+}
+"""
+
+
+def get_cuda_ext(*, allow_compile: bool = True):
+    global _CUDA_EXT, _CUDA_EXT_FAILED
+    if _CUDA_EXT is not None:
+        return _CUDA_EXT
+    if _CUDA_EXT_FAILED or not allow_compile or torch.cuda.is_current_stream_capturing() or not C.is_sm90_plus():
+        return None
+    try:
+        build_dir = Path("/tmp/halo_p10m_v6_ext")
+        build_dir.mkdir(parents=True, exist_ok=True)
+        with open(build_dir / ".build.lock", "w") as lf:
+            if fcntl is not None:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                _CUDA_EXT = cpp_ext.load_inline(
+                    name="halo_p10m_v6_ext",
+                    cpp_sources="",
+                    cuda_sources=_M3_CUDA_SRC,
+                    build_directory=str(build_dir),
+                    extra_cuda_cflags=[
+                        "-O3",
+                        "--use_fast_math",
+                        "-std=c++20",
+                        "-gencode=arch=compute_90a,code=sm_90a",
+                    ],
+                    extra_ldflags=["-lcuda"],
+                    verbose=False,
+                )
+                _CUDA_EXT.warmup_smem()
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        return _CUDA_EXT
+    except Exception:
+        _CUDA_EXT_FAILED = True
+        return None
+
+
+def warmup_cuda_ext() -> bool:
+    return get_cuda_ext(allow_compile=True) is not None
+
+
+def _can_use_m3_cuda(x: torch.Tensor, w13: torch.Tensor, rows: int, top_k: int, bm: int, bpe: int) -> bool:
+    if C.INTERPRETED.value or bm != 16 or bpe <= 1 or top_k != 8 or rows < 24:
+        return False
+    if get_cuda_ext(allow_compile=True) is None:
+        return False
+    _, two_n, k = w13.shape
+    return (
+        w13.is_cuda and w13.dtype == torch.bfloat16 and w13.is_contiguous() and w13.data_ptr() % 16 == 0
+        and x.is_cuda and x.dtype == torch.bfloat16 and x.stride(1) == 1 and x.data_ptr() % 16 == 0 and x.stride(0) % 8 == 0
+        and k >= 512 and k % 128 == 0 and (two_n // 2) % 32 == 0
+    )  # fmt: skip
 
 
 def _can_use_w2_tma(w2: torch.Tensor, bo: int) -> bool:
@@ -325,7 +626,12 @@ def run_prefill_tma(
     m, k = x.shape
     e, n = w13.shape[0], w2.shape[2]
     top_k, pairs = ti.shape[1], m * ti.shape[1]
-    bm, stages, pdl = (64, 4, True) if m <= 1024 else (128, 3, False)
+    if m <= 768:
+        bm, bh, nw, stages, pdl = 64, 64, 4, 4, True
+    elif m <= 1536 and n >= 128:
+        bm, bh, nw, stages, pdl = 128, 128, 8, 3, False
+    else:
+        bm, bh, nw, stages, pdl = 128, 64, 4, 3, False
 
     sids, eids, npost = moe_align_block_size(ti, bm, e)
     max_m = sids.shape[0] // bm
@@ -334,16 +640,16 @@ def run_prefill_tma(
     dep = C.pdl_kwargs(x, enabled=pdl)
     use_gdc = bool(dep)
 
-    w13_td = C.get_tma_desc(w13.view(e * 2 * n, k), (64, 64))
-    _p10m_prefill_gate_up_tma_kernel[(max_m * triton.cdiv(n, 64),)](
+    w13_td = C.get_tma_desc(w13.view(e * 2 * n, k), (bh, 64))
+    _p10m_prefill_gate_up_tma_kernel[(max_m * triton.cdiv(n, bh),)](
         x, w13_td, act, sids, eids, npost, n, k, top_k, pairs, x.stride(0), act.stride(0),
-        BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BM=bm, BH=64, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc,
-        num_warps=4, num_stages=stages,
+        BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BM=bm, BH=bh, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc,
+        num_warps=nw, num_stages=stages,
     )  # fmt: skip
     w2_td = C.get_tma_desc(w2.view(e * k, n), (128, 64))
     _p10m_prefill_down_tma_kernel[(max_m * (k // 128),)](
         act, w2_td, yb.view(pairs, k), sids, eids, npost, tw.view(-1), n, k, pairs, act.stride(0), k,
-        BM=bm, BO=128, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc, num_warps=4, num_stages=stages, **dep,
+        BM=bm, BO=128, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc, num_warps=nw, num_stages=stages, **dep,
     )  # fmt: skip
     if out is None:
         out = x.new_empty((m, k))
@@ -397,12 +703,15 @@ def run(
         ids, routed, ecount, epairs, erw, bexp, boff, meta, pairs, cap,
         E=experts, EB=bins, PP=pp, BM=bm, BPE=bpe, PDL=use_gdc, num_warps=align_warps, **dep,
     )  # fmt: skip
-    _p10m_gate_up_kernel[(max_blocks, triton.cdiv(n, 32))](
-        x, w13, act, ecount, epairs, bexp, boff, meta, n, k, top_k, cap,
-        x.stride(0), w13.stride(0), w13.stride(1), act.stride(0),
-        BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BM=bm, BH=32, BK=bk1, BPE=bpe, STAGES=s1,
-        K_DIV=(k % bk1) == 0, N_DIV=(n % 32) == 0, PDL=use_gdc, num_warps=4, num_stages=s1, **dep,
-    )  # fmt: skip
+    if _can_use_m3_cuda(x, w13, rows, top_k, bm, bpe):
+        _CUDA_EXT.launch_m3_gate_up(x, w13, act, ecount, epairs, bexp, boff, meta, max_blocks, 4 if rows <= 48 else 3, use_gdc)  # fmt: skip
+    else:
+        _p10m_gate_up_kernel[(max_blocks, triton.cdiv(n, 32))](
+            x, w13, act, ecount, epairs, bexp, boff, meta, n, k, top_k, cap,
+            x.stride(0), w13.stride(0), w13.stride(1), act.stride(0),
+            BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BM=bm, BH=32, BK=bk1, BPE=bpe, STAGES=s1,
+            K_DIV=(k % bk1) == 0, N_DIV=(n % 32) == 0, PDL=use_gdc, num_warps=4, num_stages=s1, **dep,
+        )  # fmt: skip
 
     dn_swap = rows > 16
     bo = 64 if dn_swap else 128

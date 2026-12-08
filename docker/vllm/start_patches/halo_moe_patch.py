@@ -8,7 +8,7 @@ import p10m_hopper
 import torch
 
 CONFIG = p10m_hopper.CONFIGS[0]
-MAX_ROWS, MAX_PAIRS = p10m_hopper.TOKENS - 1, p10m_hopper.PAIRS
+MAX_ROWS, MAX_PAIRS = 64, p10m_hopper.PAIRS
 MOE_TOLERANCE = 2e-2
 STATE: dict = {"fused": 0, "stock": 0}
 _SHADOW = C.Shadow("moe", STATE, tol=MOE_TOLERANCE, first=300, every=10, report_every=100)
