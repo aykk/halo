@@ -1,5 +1,6 @@
 """Gemma 4 fused forward patches: RMSNorm, token-major QKV norm+RoPE (with Hopper global ``w_k``-absorb), GeGLU MLP,
-zero-barrier router top-k, and MoE decoder-layer sandwich norms. ``HALO_GEMMA4_KERNELS=0`` disables patching.
+zero-barrier router top-k, MoE sandwich norms, and fast Hopper packed-mask / RoPE entry. ``HALO_GEMMA4_KERNELS=0``
+disables patching.
 """
 
 from __future__ import annotations
@@ -15,23 +16,28 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.env import env_flag
 from halo.hardware import is_hopper_gpu
-from halo.kernels.fused_glu import GluCombine, fused_glu_enabled, is_gelu_tanh_activation
+from halo.kernels.fused_glu import fused_glu_enabled, is_gelu_tanh_activation
 from halo.kernels.gemma4_norms import (
     MAX_ROUTER_EXPERTS,
     MAX_SANDWICH_HIDDEN_SIZE,
     SUPPORTED_NORM_ROPE_HEAD_DIMS,
     SUPPORTED_ROUTER_TOPK,
+    _get_norms_cuda_ext,
+    extract_packed_cu_seqlens_cuda,
+    fused_gemma4_geglu,
     fused_gemma4_keqv_qkv_norm_rope,
     fused_gemma4_post_attn_dual_prenorm,
     fused_gemma4_post_attn_quad_prenorm,
     fused_gemma4_post_ffn_dual_norm_scale,
     fused_gemma4_qkv_norm_rope,
     fused_gemma4_rmsnorm,
+    fused_gemma4_rotary_emb,
     fused_gemma4_router_topk_scale,
 )
 from halo.kernels.head_logprobs import chunked_head_logprobs
 from halo.models.attention import sdpa_flex_sliding
 from halo.models.attention.hopper_d512_attention import HOPPER_D512_HEAD_DIM, HOPPER_D512_ROT_DIM
+from halo.models.attention.layout import resolve_head_dim
 from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING, _PackedCausalMask
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.config_access import model_type_matches, text_config
@@ -43,7 +49,6 @@ logger = logging.getLogger(__name__)
 
 _PATCHED_ATTR = "_halo_gemma4_kernels"
 _PRE_SCALED_ROUTER_INPUT = threading.local()
-_GELU_TANH_COMBINE = GluCombine.gelu_tanh()
 _mlp_gelu_tanh_cache: dict[type, bool] = {}
 _SDPA_ONLY_KWARGS = ("s_aux", "softcap", "position_bias")
 
@@ -84,20 +89,52 @@ class _MultiLinear(torch.autograd.Function):
         return (dx.view(ctx.sh) if dx is not None else None, *dws)
 
 
-def _multi_linear(x: torch.Tensor, *projs: torch.nn.Module) -> tuple[torch.Tensor, ...]:
-    ok = (
-        x.is_cuda
-        and not torch.is_autocast_enabled("cuda")
-        and all(
-            type(p) is torch.nn.Linear
-            and p.bias is None
-            and type(p.weight.data) is torch.Tensor
-            and p.weight.dtype == x.dtype
-            and not (p._forward_hooks or p._forward_pre_hooks or p._backward_hooks or p._backward_pre_hooks)
-            for p in projs
-        )
+def _is_plain_linear(p: torch.nn.Module, dtype: torch.dtype) -> bool:
+    return (
+        type(p) is torch.nn.Linear
+        and p.bias is None
+        and type(p.weight.data) is torch.Tensor
+        and p.weight.dtype == dtype
+        and not (p._forward_hooks or p._forward_pre_hooks or p._backward_hooks or p._backward_pre_hooks)
     )
+
+
+def _multi_linear(x: torch.Tensor, *projs: torch.nn.Module) -> tuple[torch.Tensor, ...]:
+    ok = x.is_cuda and not torch.is_autocast_enabled("cuda") and all(_is_plain_linear(p, x.dtype) for p in projs)
     return _MultiLinear.apply(x, *(p.weight for p in projs)) if ok else tuple(p(x) for p in projs)
+
+
+class _FusedGemma4DenseMLP(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, w_gate: torch.Tensor, w_up: torch.Tensor, w_down: torch.Tensor) -> torch.Tensor:
+        sh = x.shape
+        x2 = x.reshape(-1, sh[-1]).contiguous()
+        gate, up = torch.mm(x2, w_gate.t()), torch.mm(x2, w_up.t())
+        h = torch.empty_like(gate)
+        if gate.numel() > 0:
+            _get_norms_cuda_ext().geglu_sep_fwd_u4(gate, up, h)
+        out = torch.mm(h, w_down.t())
+        if any(ctx.needs_input_grad[:4]):
+            ctx.save_for_backward(x2, gate, up, h, w_gate, w_up, w_down)
+            ctx.sh = sh
+        return out.view(*sh[:-1], w_down.shape[0])
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        x2, gate, up, h, w_gate, w_up, w_down = ctx.saved_tensors
+        need_x, need_wg, need_wu, need_wd = ctx.needs_input_grad[:4]
+        do2 = grad_output.reshape(-1, w_down.shape[0]).contiguous()
+        dw_down = torch.mm(do2.t(), h) if need_wd else None
+        if not (need_x or need_wg or need_wu):
+            return None, None, None, dw_down
+        dh = torch.mm(do2, w_down)
+        dg, du = torch.empty_like(gate), torch.empty_like(up)
+        if gate.numel() > 0:
+            _get_norms_cuda_ext().geglu_sep_bwd_u4(gate, up, dh, dg, du)
+        dx = torch.addmm(torch.mm(dg, w_gate), du, w_up) if need_x else None
+        dw_gate = torch.mm(dg.t(), x2) if need_wg else None
+        dw_up = torch.mm(du.t(), x2) if need_wu else None
+        return dx.view(ctx.sh) if dx is not None else None, dw_gate, dw_up, dw_down
 
 
 def _can_run_fused_attention(self, x: torch.Tensor, cache) -> bool:
@@ -251,7 +288,40 @@ def _gemma4_rmsnorm_forward(self, x: torch.Tensor) -> torch.Tensor:
 
 
 def _gemma4_mlp_forward(self, x: torch.Tensor) -> torch.Tensor:
-    return self.down_proj(_GELU_TANH_COMBINE(*_multi_linear(x, self.gate_proj, self.up_proj)))
+    if (
+        _is_plain_linear(self.gate_proj, x.dtype)
+        and _is_plain_linear(self.up_proj, x.dtype)
+        and _is_plain_linear(self.down_proj, x.dtype)
+        and (x.numel() // x.shape[-1] * self.gate_proj.out_features) % 8 == 0
+        and _get_norms_cuda_ext() is not None
+    ):
+        return _FusedGemma4DenseMLP.apply(x, self.gate_proj.weight, self.up_proj.weight, self.down_proj.weight)
+    return self.down_proj(fused_gemma4_geglu(*_multi_linear(x, self.gate_proj, self.up_proj)))
+
+
+def _can_run_fused_rotary(self, x: torch.Tensor, position_ids, layer_type: str) -> bool:
+    if not (
+        _bf16_cuda(x) and isinstance(position_ids, torch.Tensor) and position_ids.is_cuda and position_ids.dim() == 2
+    ):
+        return False
+    rope = (getattr(self.config, "rope_parameters", None) or {}).get(layer_type, {})
+    return (
+        isinstance(rope, dict)
+        and rope.get("rope_type", "default") in ("default", "proportional")
+        and hasattr(self, f"{layer_type}_inv_freq")
+        and hasattr(self, f"{layer_type}_attention_scaling")
+    )
+
+
+def _gemma4_rotary_forward(self, x: torch.Tensor, position_ids: torch.Tensor, layer_type: str):
+    inv_freq = getattr(self, f"{layer_type}_inv_freq")
+    attn_scale = getattr(self, f"{layer_type}_attention_scaling")
+    out = fused_gemma4_rotary_emb(position_ids, inv_freq, float(attn_scale))
+    if out is not None:
+        return out
+    freqs = position_ids[..., None].float() * inv_freq.to(device=x.device, dtype=torch.float)
+    emb = torch.cat((freqs, freqs), dim=-1)
+    return (emb.cos() * attn_scale).to(dtype=x.dtype), (emb.sin() * attn_scale).to(dtype=x.dtype)
 
 
 def _gemma4_router_forward(self, hidden_states: torch.Tensor):
@@ -356,6 +426,89 @@ def _patch_forward(owner: type, expected_params: tuple[str, ...], fast_fn, predi
         logger.info(msg)
 
 
+def _patch_text_model_packed_masks() -> None:
+    owner = gemma4_modeling.Gemma4TextModel
+    stock = owner.forward
+    if getattr(stock, _PATCHED_ATTR, False):
+        return
+    expected = (
+        "self",
+        "input_ids",
+        "attention_mask",
+        "position_ids",
+        "cache",
+        "inputs_embeds",
+        "per_layer_inputs",
+        "use_cache",
+        "logits_to_keep",
+        "kwargs",
+    )
+    verify_upstream_parameters(stock, expected, "apply_gemma4_patches")
+
+    @functools.wraps(stock)
+    def forward(
+        self,
+        input_ids=None,
+        attention_mask=None,
+        position_ids=None,
+        cache=None,
+        inputs_embeds=None,
+        per_layer_inputs=None,
+        use_cache=None,
+        logits_to_keep=0,
+        **kwargs,
+    ):
+        if (
+            attention_mask is None
+            and cache is None
+            and kwargs.get("past_key_values") is None
+            and not (use_cache if use_cache is not None else getattr(self.config, "use_cache", False))
+            and self.config._attn_implementation == SDPA_FLEX_SLIDING
+            and not getattr(self.config, "num_kv_shared_layers", 0)
+            and resolve_head_dim(self.config) >= sdpa_flex_sliding._HOPPER_VARLEN_MIN_HEAD_DIM
+            and is_hopper_gpu()
+            and not torch.are_deterministic_algorithms_enabled()
+        ):
+            src = inputs_embeds if inputs_embeds is not None else input_ids
+            dtype = inputs_embeds.dtype if inputs_embeds is not None else self.embed_tokens.weight.dtype
+            half_ok = dtype in (torch.bfloat16, torch.float16) or (
+                torch.is_autocast_enabled("cuda")
+                and torch.get_autocast_dtype("cuda") in (torch.bfloat16, torch.float16)
+            )
+            if half_ok and isinstance(src, torch.Tensor) and src.is_cuda and src.dim() >= 2 and src.shape[1] > 0:
+                b, s = src.shape[0], src.shape[1]
+                if position_ids is None:
+                    extracted = (torch.arange(0, (b + 1) * s, s, device=src.device, dtype=torch.int32), s)
+                elif isinstance(position_ids, torch.Tensor) and position_ids.is_cuda and position_ids.shape == (b, s):
+                    extracted = extract_packed_cu_seqlens_cuda(position_ids, from_position_ids=True)
+                else:
+                    extracted = None
+                if extracted is not None:
+                    cu, max_len = extracted
+                    win = getattr(self.config, "sliding_window", None)
+                    attention_mask = {
+                        "full_attention": _PackedCausalMask(cu, max_len, b, s, None),
+                        "sliding_attention": _PackedCausalMask(cu, max_len, b, s, win),
+                    }
+        return stock(
+            self,
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            inputs_embeds=inputs_embeds,
+            per_layer_inputs=per_layer_inputs,
+            use_cache=use_cache,
+            logits_to_keep=logits_to_keep,
+            **kwargs,
+        )
+
+    setattr(forward, _PATCHED_ATTR, True)
+    patch_layer_forward(owner, forward)
+    if is_global_main_process():
+        logger.info("Patched Gemma4TextModel.forward packed mask fast path")
+
+
 def _warm_gemma4_kernels(model: torch.nn.Module) -> None:
     cfg = getattr(model, "config", None)
     if cfg is None or not model_type_matches(cfg, "gemma4") or not torch.cuda.is_available():
@@ -393,9 +546,12 @@ def _warm_gemma4_kernels(model: torch.nn.Module) -> None:
         for w in (bf(torch.ones, h_dim), None):
             fused_gemma4_rmsnorm(bf(torch.zeros, 8, h_dim), w, eps).sum().backward()
     if getattr(text, "intermediate_size", 0) > 0 and fused_glu_enabled():
-        _GELU_TANH_COMBINE(
+        fused_gemma4_geglu(
             bf(torch.zeros, 8, text.intermediate_size), bf(torch.zeros, 8, text.intermediate_size)
         ).sum().backward()
+    pos_w = torch.arange(8, device=dev, dtype=torch.long).unsqueeze(0)
+    extract_packed_cu_seqlens_cuda(pos_w, from_position_ids=True)
+    fused_gemma4_rotary_emb(pos_w, torch.ones(128, device=dev, dtype=torch.float32), 1.0)
     if (
         getattr(text, "enable_moe_block", False)
         and not getattr(text, "hidden_size_per_layer_input", 0)
@@ -476,7 +632,20 @@ def apply_gemma4_patches() -> None:
             lambda s, a, kw: _can_run_fused_decoder_layer(s, a[0] if a else kw["hidden_states"]),
             "Patched Gemma4TextDecoderLayer.forward",
         ),
+        (
+            gemma4_modeling.Gemma4TextRotaryEmbedding,
+            ("self", "x", "position_ids", "layer_type"),
+            _gemma4_rotary_forward,
+            lambda s, a, kw: _can_run_fused_rotary(
+                s,
+                a[0] if len(a) > 0 else kw.get("x"),
+                a[1] if len(a) > 1 else kw.get("position_ids"),
+                a[2] if len(a) > 2 else kw.get("layer_type"),
+            ),
+            "Patched Gemma4TextRotaryEmbedding.forward",
+        ),
     )
     for args in patches:
         _patch_forward(*args)
+    _patch_text_model_packed_masks()
     register_kernel_warmup(_warm_gemma4_kernels)

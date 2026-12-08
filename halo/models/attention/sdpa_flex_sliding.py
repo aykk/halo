@@ -23,6 +23,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 from halo.env import env_flag
 from halo.hardware import is_blackwell_gpu, is_hopper_gpu
 from halo.kernels.fp32_matmul import bmm_fp32, to_autocast_dtype
+from halo.kernels.gemma4_norms import extract_packed_cu_seqlens_cuda
 from halo.log import warn_once
 from halo.models.attention.gpt_oss_sinks import uses_gpt_oss_sinks
 from halo.models.attention.hopper_d512_attention import (
@@ -179,6 +180,10 @@ def _extract_packed_documents(
     packed_ids = inspect.getclosurevars(parts[1]).nonlocals.get("packed_sequence_mask")
     if not isinstance(packed_ids, torch.Tensor) or packed_ids.shape != (batch_size, seq_len):
         return None
+    if packed_ids.is_cuda:
+        fast = extract_packed_cu_seqlens_cuda(packed_ids, from_position_ids=False)
+        if fast is not None:
+            return fast
     if batch_size == 1:
         ids = packed_ids[0]
         splits = (ids[1:] != ids[:-1]).nonzero(as_tuple=True)[0] + 1

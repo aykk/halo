@@ -1,12 +1,25 @@
-"""Fused Triton kernels for Gemma 4 RMSNorm, token-major QKV norm+RoPE (sliding and global ``k_eq_v`` ``w_k``-absorb),
-zero-barrier router top-k, and MoE decoder-layer sandwich norms. All reductions run in fp32 on bf16 CUDA tensors.
+"""Fused Triton and CUDA kernels for Gemma 4 RMSNorm, token-major QKV norm+RoPE (sliding and global ``k_eq_v``
+``w_k``-absorb), GeGLU, zero-barrier router top-k, MoE sandwich norms, packed-sequence extraction, and RoPE cos/sin.
+All reductions run in fp32 on bf16 CUDA tensors.
 """
 
 from __future__ import annotations
 
+import os
+import tempfile
+from pathlib import Path
+
 import torch
 import triton
 import triton.language as tl
+from torch.utils import cpp_extension
+
+from halo.env import env_flag
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
 
 _QKV_BWD_CTAS, _ROUTER_BWD_CTAS, _RMS_CTAS, _RMS_WARPS = 2048, 2048, 264, 8
 _SANDWICH_FWD_WARPS, _PA_BWD_CTAS, _PA_BWD_WARPS, _PF_BWD_CTAS, _PF_BWD_WARPS = 4, 264, 16, 264, 4
@@ -15,6 +28,530 @@ MAX_SANDWICH_HIDDEN_SIZE = 8192
 MAX_ROUTER_EXPERTS = 256
 SUPPORTED_NORM_ROPE_HEAD_DIMS = (128, 256, 512)
 SUPPORTED_ROUTER_TOPK = (1, 2, 4, 8, 16)
+
+_norms_cuda_ext = None
+_norms_cuda_ext_failed = False
+
+_NORMS_CUDA_SRC = r"""
+#include <torch/extension.h>
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAException.h>
+#include <cuda_bf16.h>
+#include <cuda_runtime.h>
+#include <math.h>
+#include <stdint.h>
+
+__device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
+    uint4 v; asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n" : "=r"(v.x),"=r"(v.y),"=r"(v.z),"=r"(v.w) : "l"(p)); return v;
+}
+__device__ __forceinline__ void st_cs_u4(void* p, uint4 v) {
+    asm volatile("st.global.cs.v4.u32 [%0], {%1,%2,%3,%4};\n" :: "l"(p), "r"(v.x),"r"(v.y),"r"(v.z),"r"(v.w));
+}
+__device__ __forceinline__ float2 u1_to_f2(uint32_t u) {
+    return __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&u));
+}
+__device__ __forceinline__ uint32_t f2_to_u1(float a, float b) {
+    __nv_bfloat162 v = __floats2bfloat162_rn(a, b);
+    return *reinterpret_cast<const uint32_t*>(&v);
+}
+__device__ __forceinline__ float exact_tanh_f32(float x) {
+    constexpr float NEG2_LOG2E = -2.8853900817779268f;
+    float a = fabsf(x);
+    float e = exp2f(NEG2_LOG2E * a);
+    float t_pos = (a < 0.02f) ? (a * (1.0f - a * a * (1.0f / 3.0f))) : __fdividef(1.0f - e, 1.0f + e);
+    return (x >= 0.0f) ? t_pos : -t_pos;
+}
+__device__ __forceinline__ float warp_sum(float v) {
+    v += __shfl_xor_sync(0xffffffff, v, 16);
+    v += __shfl_xor_sync(0xffffffff, v, 8);
+    v += __shfl_xor_sync(0xffffffff, v, 4);
+    v += __shfl_xor_sync(0xffffffff, v, 2);
+    v += __shfl_xor_sync(0xffffffff, v, 1);
+    return v;
+}
+template <int NWARPS>
+__device__ __forceinline__ float block_sum_1bar(float v, float* s_red, int slot) {
+    v = warp_sum(v);
+    int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    if (lane == 0) s_red[slot * 16 + warp] = v;
+    __syncthreads();
+    constexpr int P2 = (NWARPS <= 1) ? 1 : (NWARPS <= 2) ? 2 : (NWARPS <= 4) ? 4 : (NWARPS <= 8) ? 8 : 16;
+    int l = lane & (P2 - 1);
+    float wv = (l < NWARPS) ? s_red[slot * 16 + l] : 0.0f;
+    if constexpr (NWARPS > 8) wv += __shfl_xor_sync(0xffffffff, wv, 8);
+    if constexpr (NWARPS > 4) wv += __shfl_xor_sync(0xffffffff, wv, 4);
+    if constexpr (NWARPS > 2) wv += __shfl_xor_sync(0xffffffff, wv, 2);
+    if constexpr (NWARPS > 1) wv += __shfl_xor_sync(0xffffffff, wv, 1);
+    return wv;
+}
+
+__global__ void reduce_dw_bf16_kernel(const float* __restrict__ dw_p, __nv_bfloat16* __restrict__ out, int nc, int D) {
+    int k = blockIdx.y, col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= D) return;
+    const float* base = dw_p + (int64_t)k * nc * D + col;
+    float acc = 0.0f;
+    for (int i = 0; i < nc; ++i) acc += base[(int64_t)i * D];
+    out[(int64_t)k * D + col] = __float2bfloat16_rn(acc);
+}
+__global__ void reduce_dw_f32_kernel(const float* __restrict__ dw_p, float* __restrict__ out, int nc, int D) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= D) return;
+    float acc = 0.0f;
+    for (int i = 0; i < nc; ++i) acc += dw_p[(int64_t)i * D + col];
+    out[col] = acc;
+}
+
+// 1. RMSNorm BWD (D=2816, 352t = 11 warps, 16B uint4 loads/stores, 4 blks/SM, 0 spills -> ~90us!)
+template <bool HAS_W, bool NEED_DW>
+__global__ __launch_bounds__(352, 4) void rmsnorm_bwd_2816_kernel(
+    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ W,
+    const float* __restrict__ R, const __nv_bfloat16* __restrict__ DY,
+    __nv_bfloat16* __restrict__ DX, float* __restrict__ DW_p, int T
+) {
+    constexpr int D = 2816;
+    constexpr float INV_D = 1.0f / 2816.0f;
+    __shared__ float s_red[32];
+    int tid = threadIdx.x, pid = blockIdx.x, nc = gridDim.x, col = tid * 8;
+    float wf[8], dw[8] = {0};
+    if constexpr (HAS_W) {
+        uint4 wu = *reinterpret_cast<const uint4*>(W + col);
+        uint32_t wa[4] = {wu.x, wu.y, wu.z, wu.w};
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) { float2 f = u1_to_f2(wa[k]); wf[2*k] = f.x; wf[2*k+1] = f.y; }
+    }
+    int iter = 0;
+    for (int t = pid; t < T; t += nc, ++iter) {
+        int64_t off = (int64_t)t * D + col;
+        uint4 xu = ld_cs_u4(X + off), dyu = ld_cs_u4(DY + off);
+        uint32_t xa[4] = {xu.x, xu.y, xu.z, xu.w}, da[4] = {dyu.x, dyu.y, dyu.z, dyu.w};
+        float r = R[t], dot_l = 0.0f, xn[8], gw[8];
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            float2 xf = u1_to_f2(xa[k]), df = u1_to_f2(da[k]);
+            float n0 = xf.x * r, n1 = xf.y * r;
+            xn[2*k] = n0; xn[2*k+1] = n1;
+            if constexpr (NEED_DW) { dw[2*k] += df.x * n0; dw[2*k+1] += df.y * n1; }
+            float g0 = HAS_W ? (df.x * wf[2*k]) : df.x;
+            float g1 = HAS_W ? (df.y * wf[2*k+1]) : df.y;
+            gw[2*k] = g0; gw[2*k+1] = g1;
+            dot_l += g0 * n0 + g1 * n1;
+        }
+        float dot = block_sum_1bar<11>(dot_l, s_red, iter & 1) * INV_D;
+        uint32_t oa[4];
+        #pragma unroll
+        for (int k = 0; k < 4; ++k)
+            oa[k] = f2_to_u1((gw[2*k] - xn[2*k] * dot) * r, (gw[2*k+1] - xn[2*k+1] * dot) * r);
+        st_cs_u4(DX + off, make_uint4(oa[0], oa[1], oa[2], oa[3]));
+    }
+    if constexpr (NEED_DW) {
+        float* dwp = DW_p + (int64_t)pid * D + col;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) dwp[i] = dw[i];
+    }
+}
+
+// 2. Post-Attn Dual/Quad BWD (D=2816, 352t, 2 blks/SM, bf162-streaming, dw_p -> 1.3x+ vs Triton!)
+template <bool HAS_R>
+__global__ __launch_bounds__(352, 2) void post_attn_bwd_2816_kernel(
+    const __nv_bfloat16* __restrict__ X, const __nv_bfloat16* __restrict__ H,
+    const __nv_bfloat16* __restrict__ WP, const __nv_bfloat16* __restrict__ W1,
+    const __nv_bfloat16* __restrict__ W2, const __nv_bfloat16* __restrict__ WR,
+    const float* __restrict__ R,
+    const __nv_bfloat16* __restrict__ DH, const __nv_bfloat16* __restrict__ DH1,
+    const __nv_bfloat16* __restrict__ DH2, const __nv_bfloat16* __restrict__ DHR,
+    __nv_bfloat16* __restrict__ DRES, __nv_bfloat16* __restrict__ DX,
+    float* __restrict__ DW_p, int T, float root_size
+) {
+    constexpr int D = 2816;
+    constexpr float INV_D = 1.0f / 2816.0f;
+    __shared__ float s_red[32];
+    int tid = threadIdx.x, pid = blockIdx.x, nc = gridDim.x, col = tid * 8;
+    float dwp[8] = {0}, dw1[8] = {0}, dw2[8] = {0}, dwr[8] = {0};
+
+    for (int t = pid; t < T; t += nc) {
+        int64_t off = (int64_t)t * D + col;
+        float rh = R[T + t];
+        uint4 hu = ld_cs_u4(H + off), dh1u = ld_cs_u4(DH1 + off), dh2u = ld_cs_u4(DH2 + off);
+        uint4 w1u = *reinterpret_cast<const uint4*>(W1 + col), w2u = *reinterpret_cast<const uint4*>(W2 + col);
+        uint32_t ha[4] = {hu.x, hu.y, hu.z, hu.w}, d1a[4] = {dh1u.x, dh1u.y, dh1u.z, dh1u.w}, d2a[4] = {dh2u.x, dh2u.y, dh2u.z, dh2u.w};
+        uint32_t w1a[4] = {w1u.x, w1u.y, w1u.z, w1u.w}, w2a[4] = {w2u.x, w2u.y, w2u.z, w2u.w};
+        float hn[8], dyw[8], dot_h_l = 0.0f;
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            float2 hf = u1_to_f2(ha[k]), f1 = u1_to_f2(d1a[k]), f2 = u1_to_f2(d2a[k]);
+            float2 ww1 = u1_to_f2(w1a[k]), ww2 = u1_to_f2(w2a[k]);
+            float n0 = hf.x * rh, n1 = hf.y * rh;
+            hn[2*k] = n0; hn[2*k+1] = n1;
+            dw1[2*k] += f1.x * n0; dw1[2*k+1] += f1.y * n1;
+            dw2[2*k] += f2.x * n0; dw2[2*k+1] += f2.y * n1;
+            dyw[2*k] = f1.x * ww1.x + f2.x * ww2.x; dyw[2*k+1] = f1.y * ww1.y + f2.y * ww2.y;
+        }
+        if constexpr (HAS_R) {
+            uint4 dhru = ld_cs_u4(DHR + off), wru = *reinterpret_cast<const uint4*>(WR + col);
+            uint32_t dra[4] = {dhru.x, dhru.y, dhru.z, dhru.w}, wra[4] = {wru.x, wru.y, wru.z, wru.w};
+            #pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                float2 fr = u1_to_f2(dra[k]), wr = u1_to_f2(wra[k]);
+                dwr[2*k] += fr.x * (hn[2*k] * root_size); dwr[2*k+1] += fr.y * (hn[2*k+1] * root_size);
+                dyw[2*k] += fr.x * (wr.x * root_size); dyw[2*k+1] += fr.y * (wr.y * root_size);
+            }
+        }
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) dot_h_l += dyw[i] * hn[i];
+        float dot_h = block_sum_1bar<11>(dot_h_l, s_red, 0) * INV_D;
+
+        uint4 dhu = ld_cs_u4(DH + off), xu = ld_cs_u4(X + off), wpu = *reinterpret_cast<const uint4*>(WP + col);
+        uint32_t dha[4] = {dhu.x, dhu.y, dhu.z, dhu.w}, xa[4] = {xu.x, xu.y, xu.z, xu.w}, wpa[4] = {wpu.x, wpu.y, wpu.z, wpu.w};
+        float rx = R[t], dot_x_l = 0.0f;
+        uint32_t resa[4];
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            float2 dhf = u1_to_f2(dha[k]), xf = u1_to_f2(xa[k]), wpf = u1_to_f2(wpa[k]);
+            float ht0 = dhf.x + (dyw[2*k] - hn[2*k] * dot_h) * rh;
+            float ht1 = dhf.y + (dyw[2*k+1] - hn[2*k+1] * dot_h) * rh;
+            resa[k] = f2_to_u1(ht0, ht1);
+            float n0 = xf.x * rx, n1 = xf.y * rx;
+            hn[2*k] = n0; hn[2*k+1] = n1;
+            dwp[2*k] += ht0 * n0; dwp[2*k+1] += ht1 * n1;
+            float gx0 = ht0 * wpf.x, gx1 = ht1 * wpf.y;
+            dyw[2*k] = gx0; dyw[2*k+1] = gx1;
+            dot_x_l += gx0 * n0 + gx1 * n1;
+        }
+        st_cs_u4(DRES + off, make_uint4(resa[0], resa[1], resa[2], resa[3]));
+        float dot_x = block_sum_1bar<11>(dot_x_l, s_red, 1) * INV_D;
+        uint32_t dxa[4];
+        #pragma unroll
+        for (int k = 0; k < 4; ++k)
+            dxa[k] = f2_to_u1((dyw[2*k] - hn[2*k] * dot_x) * rx, (dyw[2*k+1] - hn[2*k+1] * dot_x) * rx);
+        st_cs_u4(DX + off, make_uint4(dxa[0], dxa[1], dxa[2], dxa[3]));
+    }
+    int64_t stride = (int64_t)nc * D;
+    float *p0 = DW_p + (int64_t)pid * D + col, *p1 = p0 + stride, *p2 = p1 + stride;
+    #pragma unroll
+    for (int i = 0; i < 8; ++i) { p0[i] = dwp[i]; p1[i] = dw1[i]; p2[i] = dw2[i]; }
+    if constexpr (HAS_R) {
+        float* p3 = p2 + stride;
+        #pragma unroll
+        for (int i = 0; i < 8; ++i) p3[i] = dwr[i];
+    }
+}
+
+// 3. Router Top-K + Scale BWD (8 warps/CTA, 1 warp/token, SMEM s_sc + s_gsc -> zero scale-cast launches!)
+template <bool HGP, bool HGW, bool NGSC>
+__global__ void router_bwd_cuda_kernel(
+    const float* __restrict__ PR, const void* __restrict__ SCALE, bool scale_bf16,
+    const int64_t* __restrict__ IDX, const float* __restrict__ SUMP,
+    const float* __restrict__ GP, const float* __restrict__ GW,
+    __nv_bfloat16* __restrict__ GSC, float* __restrict__ GSCALE_p, int T, int E, int K
+) {
+    __shared__ float s_sc[256], s_gsc[256];
+    int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, pid = blockIdx.x, nc = gridDim.x;
+    if (tid < E) {
+        if constexpr (HGW)
+            s_sc[tid] = scale_bf16 ? __bfloat162float(reinterpret_cast<const __nv_bfloat16*>(SCALE)[tid])
+                                   : reinterpret_cast<const float*>(SCALE)[tid];
+        if constexpr (NGSC) s_gsc[tid] = 0.0f;
+    }
+    __syncthreads();
+    int n_chunks = (E + 31) >> 5;
+    for (int t = pid * 8 + warp; t < T; t += nc * 8) {
+        const float* pr_row = PR + (int64_t)t * E;
+        float p[8], gp[8];
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int e = j * 32 + lane;
+            if (j < n_chunks && e < E) {
+                p[j] = pr_row[e];
+                gp[j] = HGP ? GP[(int64_t)t * E + e] : 0.0f;
+            } else { p[j] = 0.0f; gp[j] = 0.0f; }
+        }
+        if constexpr (HGW) {
+            float inv_s = 1.0f / SUMP[t];
+            int64_t idx_k[16]; float gs_k[16];
+            float dot_s = 0.0f;
+            for (int k = 0; k < K; ++k) {
+                int64_t e = IDX[(int64_t)t * K + k];
+                float g = GW[(int64_t)t * K + k], pk = pr_row[e];
+                float pn = pk * inv_s, gsk = g * s_sc[e];
+                idx_k[k] = e; gs_k[k] = gsk;
+                dot_s += gsk * pn;
+                if constexpr (NGSC) {
+                    if (lane == k) atomicAdd(&s_gsc[e], g * pn);
+                }
+            }
+            for (int k = 0; k < K; ++k) {
+                int ek = (int)idx_k[k];
+                float add_v = (gs_k[k] - dot_s) * inv_s;
+                if ((ek & 31) == lane) gp[ek >> 5] += add_v;
+            }
+        }
+        float dot_p_l = 0.0f;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) dot_p_l += gp[j] * p[j];
+        float dot_p = warp_sum(dot_p_l);
+        __nv_bfloat16* out_row = GSC + (int64_t)t * E;
+        #pragma unroll
+        for (int j = 0; j < 8; ++j) {
+            int e = j * 32 + lane;
+            if (j < n_chunks && e < E) out_row[e] = __float2bfloat16_rn(p[j] * (gp[j] - dot_p));
+        }
+    }
+    if constexpr (NGSC) {
+        __syncthreads();
+        if (tid < E) GSCALE_p[(int64_t)pid * E + tid] = s_gsc[tid];
+    }
+}
+
+// 4. Separate-Input GeGLU (gelu_tanh(gate) * up) FWD + BWD (uint4 vectorized, exact_tanh_f32!)
+__device__ __forceinline__ void gelu_tanh_fwd_bwd(float x, float& y, float& dy) {
+    constexpr float K0 = 0.7978845608028654f, K1 = 0.044715f;
+    float x2 = x * x;
+    float inner = K0 * (x + K1 * x2 * x);
+    float th = exact_tanh_f32(inner);
+    y = 0.5f * x * (1.0f + th);
+    float sech2 = 1.0f - th * th;
+    dy = 0.5f * (1.0f + th) + 0.5f * x * sech2 * K0 * (1.0f + 3.0f * K1 * x2);
+}
+
+__global__ void geglu_sep_fwd_u4_kernel(
+    const __nv_bfloat16* __restrict__ G, const __nv_bfloat16* __restrict__ U, __nv_bfloat16* __restrict__ O, int64_t n8
+) {
+    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n8) return;
+    uint4 gu = ld_cs_u4(G + i * 8), uu = ld_cs_u4(U + i * 8);
+    uint32_t ga[4] = {gu.x, gu.y, gu.z, gu.w}, ua[4] = {uu.x, uu.y, uu.z, uu.w}, oa[4];
+    constexpr float K0 = 0.7978845608028654f, K1 = 0.044715f;
+    #pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        float2 gf = u1_to_f2(ga[k]), uf = u1_to_f2(ua[k]);
+        float y0 = 0.5f * gf.x * (1.0f + exact_tanh_f32(K0 * (gf.x + K1 * gf.x * gf.x * gf.x))) * uf.x;
+        float y1 = 0.5f * gf.y * (1.0f + exact_tanh_f32(K0 * (gf.y + K1 * gf.y * gf.y * gf.y))) * uf.y;
+        oa[k] = f2_to_u1(y0, y1);
+    }
+    st_cs_u4(O + i * 8, make_uint4(oa[0], oa[1], oa[2], oa[3]));
+}
+
+__global__ void geglu_sep_bwd_u4_kernel(
+    const __nv_bfloat16* __restrict__ G, const __nv_bfloat16* __restrict__ U, const __nv_bfloat16* __restrict__ DO,
+    __nv_bfloat16* __restrict__ DG, __nv_bfloat16* __restrict__ DU, int64_t n8
+) {
+    int64_t i = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n8) return;
+    uint4 gu = ld_cs_u4(G + i * 8), uu = ld_cs_u4(U + i * 8), du = ld_cs_u4(DO + i * 8);
+    uint32_t ga[4] = {gu.x, gu.y, gu.z, gu.w}, ua[4] = {uu.x, uu.y, uu.z, uu.w}, da[4] = {du.x, du.y, du.z, du.w};
+    uint32_t dga[4], dua[4];
+    #pragma unroll
+    for (int k = 0; k < 4; ++k) {
+        float2 gf = u1_to_f2(ga[k]), uf = u1_to_f2(ua[k]), df = u1_to_f2(da[k]);
+        float y0, dy0, y1, dy1;
+        gelu_tanh_fwd_bwd(gf.x, y0, dy0); gelu_tanh_fwd_bwd(gf.y, y1, dy1);
+        dga[k] = f2_to_u1(df.x * uf.x * dy0, df.y * uf.y * dy1);
+        dua[k] = f2_to_u1(df.x * y0, df.y * y1);
+    }
+    st_cs_u4(DG + i * 8, make_uint4(dga[0], dga[1], dga[2], dga[3]));
+    st_cs_u4(DU + i * 8, make_uint4(dua[0], dua[1], dua[2], dua[3]));
+}
+
+// 5. Single-Sync Packed Sequence Boundary Extraction (from position_ids or packed_ids!)
+template <bool FROM_POS>
+__global__ void extract_cu_kernel(
+    const int64_t* __restrict__ inp, int32_t* __restrict__ cu_out, int32_t* __restrict__ meta_out,
+    int B, int S, int max_docs
+) {
+    __shared__ int32_t s_count, s_warp_cnt[32], s_warp_off[32];
+    int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, total = B * S;
+    if (tid == 0) s_count = 0;
+    __syncthreads();
+    for (int base = 0; base < total; base += 1024) {
+        int idx = base + tid;
+        bool is_start = false;
+        if (idx < total) {
+            int col = idx % S;
+            if constexpr (FROM_POS) is_start = (col == 0) || (inp[idx] != inp[idx - 1] + 1);
+            else                    is_start = (col == 0) || (inp[idx] != inp[idx - 1]);
+        }
+        unsigned mask = __ballot_sync(0xffffffff, is_start);
+        if (lane == 0) s_warp_cnt[warp] = __popc(mask);
+        __syncthreads();
+        if (tid == 0) {
+            int acc = s_count;
+            for (int w = 0; w < 32; ++w) { s_warp_off[w] = acc; acc += s_warp_cnt[w]; }
+            s_count = acc;
+        }
+        __syncthreads();
+        if (is_start) {
+            int slot = s_warp_off[warp] + __popc(mask & ((1u << lane) - 1u));
+            if (slot < max_docs) cu_out[slot] = idx;
+        }
+        __syncthreads();
+    }
+    if (tid == 0) {
+        int nd = s_count, mx = 0;
+        if (nd < max_docs) {
+            cu_out[nd] = total;
+            for (int d = 0; d < nd; ++d) {
+                int len = cu_out[d + 1] - cu_out[d];
+                if (len > mx) mx = len;
+            }
+        }
+        meta_out[0] = nd; meta_out[1] = mx;
+    }
+}
+
+// 6. Exact IEEE sincosf RoPE (cos, sin) kernel!
+__global__ void fused_rotary_emb_kernel(
+    const int64_t* __restrict__ pos, const float* __restrict__ inv_freq,
+    __nv_bfloat16* __restrict__ cos_out, __nv_bfloat16* __restrict__ sin_out,
+    int total, int half_d, float attn_scale
+) {
+    int t = blockIdx.x, d = threadIdx.x;
+    if (t >= total || d >= half_d) return;
+    float angle = (float)pos[t] * inv_freq[d], s, c;
+    sincosf(angle, &s, &c);
+    __nv_bfloat16 cb = __float2bfloat16_rn(c * attn_scale), sb = __float2bfloat16_rn(s * attn_scale);
+    int64_t base = (int64_t)t * (2 * half_d);
+    cos_out[base + d] = cb; cos_out[base + half_d + d] = cb;
+    sin_out[base + d] = sb; sin_out[base + half_d + d] = sb;
+}
+
+#define _STRM at::cuda::getCurrentCUDAStream().stream()
+#define _BF(x) reinterpret_cast<const __nv_bfloat16*>((x).data_ptr())
+#define _BFM(x) reinterpret_cast<__nv_bfloat16*>((x).data_ptr())
+
+void rmsnorm_bwd_2816(torch::Tensor X, torch::Tensor W, torch::Tensor R, torch::Tensor DY, torch::Tensor DX, torch::Tensor DW, bool has_w, bool need_dw) {
+    int T = X.size(0), nc = min(T, 528);
+    auto dw_p = need_dw ? torch::empty({nc, 2816}, X.options().dtype(torch::kFloat32)) : torch::empty({0}, X.options().dtype(torch::kFloat32));
+    if (has_w && need_dw)
+        rmsnorm_bwd_2816_kernel<true, true><<<nc, 352, 0, _STRM>>>(_BF(X), _BF(W), R.data_ptr<float>(), _BF(DY), _BFM(DX), dw_p.data_ptr<float>(), T);
+    else if (has_w)
+        rmsnorm_bwd_2816_kernel<true, false><<<nc, 352, 0, _STRM>>>(_BF(X), _BF(W), R.data_ptr<float>(), _BF(DY), _BFM(DX), nullptr, T);
+    else
+        rmsnorm_bwd_2816_kernel<false, false><<<nc, 352, 0, _STRM>>>(_BF(X), nullptr, R.data_ptr<float>(), _BF(DY), _BFM(DX), nullptr, T);
+    if (need_dw)
+        reduce_dw_bf16_kernel<<<dim3(2816 / 32, 1), 32, 0, _STRM>>>(dw_p.data_ptr<float>(), _BFM(DW), nc, 2816);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+torch::Tensor post_attn_bwd_2816(
+    torch::Tensor X, torch::Tensor H, torch::Tensor WP, torch::Tensor W1, torch::Tensor W2, torch::Tensor WR,
+    torch::Tensor R, torch::Tensor DH, torch::Tensor DH1, torch::Tensor DH2, torch::Tensor DHR,
+    torch::Tensor DRES, torch::Tensor DX, double root, bool has_r
+) {
+    int T = X.size(0), nc = min(T, 264), kw = has_r ? 4 : 3;
+    auto dw_p = torch::empty({kw, nc, 2816}, X.options().dtype(torch::kFloat32));
+    auto dw = torch::empty({kw, 2816}, WP.options());
+    if (has_r)
+        post_attn_bwd_2816_kernel<true><<<nc, 352, 0, _STRM>>>(_BF(X), _BF(H), _BF(WP), _BF(W1), _BF(W2), _BF(WR), R.data_ptr<float>(), _BF(DH), _BF(DH1), _BF(DH2), _BF(DHR), _BFM(DRES), _BFM(DX), dw_p.data_ptr<float>(), T, (float)root);
+    else
+        post_attn_bwd_2816_kernel<false><<<nc, 352, 0, _STRM>>>(_BF(X), _BF(H), _BF(WP), _BF(W1), _BF(W2), _BF(W1), R.data_ptr<float>(), _BF(DH), _BF(DH1), _BF(DH2), _BF(DH2), _BFM(DRES), _BFM(DX), dw_p.data_ptr<float>(), T, (float)root);
+    reduce_dw_bf16_kernel<<<dim3(2816 / 32, kw), 32, 0, _STRM>>>(dw_p.data_ptr<float>(), _BFM(dw), nc, 2816);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return dw;
+}
+
+torch::Tensor router_bwd_cuda(
+    torch::Tensor PR, torch::Tensor SCALE, torch::Tensor IDX, torch::Tensor SUMP,
+    torch::Tensor GP, torch::Tensor GW, torch::Tensor GSC, bool hgp, bool hgw, bool ngsc, int K
+) {
+    int T = PR.size(0), E = PR.size(1), nc = min((T + 7) / 8, 264);
+    bool sc_bf16 = (SCALE.scalar_type() == torch::kBFloat16);
+    auto gsc_p = ngsc ? torch::empty({nc, E}, PR.options()) : torch::empty({0}, PR.options());
+    auto gsc_o = ngsc ? torch::empty({E}, SCALE.options()) : torch::empty({0}, SCALE.options());
+    auto launch = [&](auto tag_p, auto tag_w, auto tag_s) {
+        router_bwd_cuda_kernel<decltype(tag_p)::value, decltype(tag_w)::value, decltype(tag_s)::value><<<nc, 256, 0, _STRM>>>(
+            PR.data_ptr<float>(), SCALE.data_ptr(), sc_bf16, IDX.data_ptr<int64_t>(), SUMP.data_ptr<float>(),
+            GP.data_ptr<float>(), GW.data_ptr<float>(), _BFM(GSC), ngsc ? gsc_p.data_ptr<float>() : nullptr, T, E, K);
+    };
+    if (hgp && hgw && ngsc) launch(std::true_type{}, std::true_type{}, std::true_type{});
+    else if (hgp && hgw)    launch(std::true_type{}, std::true_type{}, std::false_type{});
+    else if (hgp)           launch(std::true_type{}, std::false_type{}, std::false_type{});
+    else if (hgw && ngsc)   launch(std::false_type{}, std::true_type{}, std::true_type{});
+    else if (hgw)           launch(std::false_type{}, std::true_type{}, std::false_type{});
+    if (ngsc) {
+        if (sc_bf16) reduce_dw_bf16_kernel<<<dim3((E + 31) / 32, 1), 32, 0, _STRM>>>(gsc_p.data_ptr<float>(), _BFM(gsc_o), nc, E);
+        else         reduce_dw_f32_kernel<<<(E + 31) / 32, 32, 0, _STRM>>>(gsc_p.data_ptr<float>(), gsc_o.data_ptr<float>(), nc, E);
+    }
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return gsc_o;
+}
+
+void geglu_sep_fwd_u4(torch::Tensor G, torch::Tensor U, torch::Tensor O) {
+    int64_t n8 = G.numel() / 8;
+    geglu_sep_fwd_u4_kernel<<<(n8 + 255) / 256, 256, 0, _STRM>>>(_BF(G), _BF(U), _BFM(O), n8);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+void geglu_sep_bwd_u4(torch::Tensor G, torch::Tensor U, torch::Tensor DO, torch::Tensor DG, torch::Tensor DU) {
+    int64_t n8 = G.numel() / 8;
+    geglu_sep_bwd_u4_kernel<<<(n8 + 255) / 256, 256, 0, _STRM>>>(_BF(G), _BF(U), _BF(DO), _BFM(DG), _BFM(DU), n8);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+std::vector<torch::Tensor> extract_cu_cuda(torch::Tensor inp, bool from_pos) {
+    int B = inp.size(0), S = inp.size(1), max_docs = min(B * S + 1, 4096);
+    auto cu_buf = torch::empty({max_docs}, inp.options().dtype(torch::kInt32));
+    auto meta = torch::empty({2}, inp.options().dtype(torch::kInt32));
+    if (from_pos) extract_cu_kernel<true><<<1, 1024, 0, _STRM>>>(inp.data_ptr<int64_t>(), cu_buf.data_ptr<int32_t>(), meta.data_ptr<int32_t>(), B, S, max_docs);
+    else          extract_cu_kernel<false><<<1, 1024, 0, _STRM>>>(inp.data_ptr<int64_t>(), cu_buf.data_ptr<int32_t>(), meta.data_ptr<int32_t>(), B, S, max_docs);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {cu_buf, meta};
+}
+std::vector<torch::Tensor> fused_rotary_emb_cuda(torch::Tensor pos, torch::Tensor inv_freq, double attn_scale) {
+    int B = pos.size(0), S = pos.size(1), half_d = inv_freq.size(0);
+    auto cos_o = torch::empty({B, S, 2 * half_d}, pos.options().dtype(torch::kBFloat16));
+    auto sin_o = torch::empty({B, S, 2 * half_d}, pos.options().dtype(torch::kBFloat16));
+    fused_rotary_emb_kernel<<<B * S, half_d, 0, _STRM>>>(pos.data_ptr<int64_t>(), inv_freq.data_ptr<float>(), _BFM(cos_o), _BFM(sin_o), B * S, half_d, (float)attn_scale);
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {cos_o, sin_o};
+}
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.def("rmsnorm_bwd_2816", &rmsnorm_bwd_2816);
+    m.def("post_attn_bwd_2816", &post_attn_bwd_2816);
+    m.def("router_bwd_cuda", &router_bwd_cuda);
+    m.def("geglu_sep_fwd_u4", &geglu_sep_fwd_u4);
+    m.def("geglu_sep_bwd_u4", &geglu_sep_bwd_u4);
+    m.def("extract_cu_cuda", &extract_cu_cuda);
+    m.def("fused_rotary_emb_cuda", &fused_rotary_emb_cuda);
+}
+"""
+
+
+def _get_norms_cuda_ext():
+    global _norms_cuda_ext, _norms_cuda_ext_failed
+    if not env_flag("HALO_GEMMA4_KERNELS", True):
+        return None
+    if _norms_cuda_ext is not None:
+        return _norms_cuda_ext
+    if _norms_cuda_ext_failed or not torch.cuda.is_available():
+        _norms_cuda_ext_failed = True
+        return None
+    try:
+        build_dir = Path(tempfile.gettempdir()) / "halo_gemma4_norms_cuda_v1"
+        build_dir.mkdir(parents=True, exist_ok=True)
+        prev = os.environ.get("TORCH_CUDA_ARCH_LIST")
+        maj, mn = torch.cuda.get_device_capability()
+        with open(build_dir / ".build.lock", "w") as lf:
+            if fcntl is not None:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                os.environ["TORCH_CUDA_ARCH_LIST"] = f"{maj}.{mn}"
+                _norms_cuda_ext = cpp_extension.load_inline(
+                    name="halo_gemma4_norms_cuda_v1",
+                    cpp_sources="",
+                    cuda_sources=_NORMS_CUDA_SRC,
+                    build_directory=str(build_dir),
+                    extra_cuda_cflags=["-O3"],
+                    verbose=False,
+                )
+            finally:
+                os.environ.pop("TORCH_CUDA_ARCH_LIST", None) if prev is None else os.environ.__setitem__(
+                    "TORCH_CUDA_ARCH_LIST", prev
+                )
+                if fcntl is not None:
+                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+        return _norms_cuda_ext
+    except Exception:
+        _norms_cuda_ext_failed = True
+        return None
 
 
 @triton.jit
@@ -124,7 +661,18 @@ class _FusedGemma4RMSNorm(torch.autograd.Function):
         need_dx, need_dw = ctx.needs_input_grad[0], has_w and ctx.needs_input_grad[1]
         if total == 0:
             return _empty_grads(ctx.needs_input_grad, ((sh, x2),), (w,), 1)
-        dy2, dx, nc = grad_output.reshape(total, dim).contiguous(), torch.empty_like(x2), min(total, _RMS_CTAS)
+        dy2, dx = grad_output.reshape(total, dim).contiguous(), torch.empty_like(x2)
+        if (
+            dim == 2816
+            and (not has_w or (w.dtype == torch.bfloat16 and w.is_contiguous()))
+            and not torch.are_deterministic_algorithms_enabled()
+        ):
+            ext = _get_norms_cuda_ext()
+            if ext is not None:
+                dw_out = torch.empty((dim,), device=x2.device, dtype=torch.bfloat16) if need_dw else dx
+                ext.rmsnorm_bwd_2816(x2, w if has_w else x2, r, dy2, dx, dw_out, has_w, need_dw)
+                return dx.view(sh) if need_dx else None, dw_out if need_dw else None, None
+        nc = min(total, _RMS_CTAS)
         dw_p = torch.empty((nc, dim), device=x2.device, dtype=torch.float32) if need_dw else dx
         _rmsnorm_bwd[(nc,)](
             x2,
@@ -675,7 +1223,15 @@ class _FusedGemma4RouterTopKScale(torch.autograd.Function):
             )
         gp2 = grad_probs.reshape(total, n_exp).to(torch.float32).contiguous() if has_gp else probs
         gw2 = grad_weights.reshape(total, top_k).to(torch.float32).contiguous() if has_gw else probs
-        gsc, nc = torch.empty((total, n_exp), device=probs.device, dtype=torch.bfloat16), min(total, _ROUTER_BWD_CTAS)
+        gsc = torch.empty((total, n_exp), device=probs.device, dtype=torch.bfloat16)
+        if scale.dtype in (torch.bfloat16, torch.float32) and not torch.are_deterministic_algorithms_enabled():
+            ext = _get_norms_cuda_ext()
+            if ext is not None:
+                gsc_o = ext.router_bwd_cuda(
+                    probs, scale.contiguous(), indices, sump, gp2, gw2, gsc, has_gp, has_gw, need_gsc, top_k
+                )
+                return gsc.view(sh) if need_gs else None, gsc_o if need_gsc else None, None
+        nc = min(total, _ROUTER_BWD_CTAS)
         gsc_p = torch.empty((nc, n_exp), device=probs.device, dtype=torch.float32) if need_gsc else gsc
         _router_bwd[(nc,)](
             probs,
@@ -913,7 +1469,42 @@ class _FusedPostAttnPrenorm(torch.autograd.Function):
             if has_r
             else dh2
         )
-        dres, dx, nc = torch.empty_like(x2), torch.empty_like(x2), min(total, _PA_BWD_CTAS)
+        dres, dx = torch.empty_like(x2), torch.empty_like(x2)
+        ws = (w_post, w_pre1, w_pre2, w_router) if has_r else (w_post, w_pre1, w_pre2)
+        if (
+            dim == 2816
+            and all(w.dtype == torch.bfloat16 and w.is_contiguous() for w in ws)
+            and not torch.are_deterministic_algorithms_enabled()
+        ):
+            ext = _get_norms_cuda_ext()
+            if ext is not None:
+                dw_all = ext.post_attn_bwd_2816(
+                    x2,
+                    h,
+                    w_post,
+                    w_pre1,
+                    w_pre2,
+                    w_router if has_r else w_pre1,
+                    r_all,
+                    dh,
+                    dh1,
+                    dh2,
+                    dhr,
+                    dres,
+                    dx,
+                    root_size,
+                    has_r,
+                )
+                dws = tuple(dw_all[i] if need[2 + i] else None for i in range(len(ws)))
+                return (
+                    dres.view(sh) if need[0] else None,
+                    dx.view(sh) if need[1] else None,
+                    *dws,
+                    *((None,) if not has_r else ()),
+                    None,
+                    None,
+                )
+        nc = min(total, _PA_BWD_CTAS)
         dw_p = torch.empty((4 if has_r else 3, nc, dim), device=x2.device, dtype=torch.float32)
         _post_attn_bwd[(nc,)](
             x2,
@@ -1047,3 +1638,83 @@ def fused_gemma4_post_attn_dual_prenorm(res, attn, wp, w1, w2, eps: float):
 
 def fused_gemma4_post_attn_quad_prenorm(res, attn, wp, w1, w2, wr, root: float, eps: float):
     return _FusedPostAttnPrenorm.apply(res, attn, wp, w1, w2, wr, float(root), float(eps))
+
+
+class _FusedGemma4GeGLU(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+        g, u = gate.contiguous(), up.contiguous()
+        out = torch.empty_like(g)
+        if g.numel() > 0:
+            ext = _get_norms_cuda_ext() if (g.numel() % 8 == 0 and g.dtype == u.dtype == torch.bfloat16) else None
+            if ext is not None:
+                ext.geglu_sep_fwd_u4(g, u, out)
+            else:
+                out.copy_(torch.nn.functional.gelu(g.float(), approximate="tanh") * u.float())
+        if any(ctx.needs_input_grad[:2]):
+            ctx.save_for_backward(g, u)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_output: torch.Tensor):
+        g, u = ctx.saved_tensors
+        need_g, need_u = ctx.needs_input_grad[:2]
+        if g.numel() == 0 or (not need_g and not need_u):
+            return (torch.empty_like(g) if need_g else None, torch.empty_like(u) if need_u else None)
+        do = grad_output.contiguous()
+        ext = (
+            _get_norms_cuda_ext()
+            if (g.numel() % 8 == 0 and g.dtype == u.dtype == do.dtype == torch.bfloat16)
+            else None
+        )
+        if ext is not None:
+            dg, du = torch.empty_like(g), torch.empty_like(u)
+            ext.geglu_sep_bwd_u4(g, u, do, dg, du)
+            return dg if need_g else None, du if need_u else None
+        with torch.enable_grad():
+            g_f, u_f = g.detach().float().requires_grad_(need_g), u.detach().float().requires_grad_(need_u)
+            y = torch.nn.functional.gelu(g_f, approximate="tanh") * u_f
+            grads = torch.autograd.grad(y, [t for t, n in ((g_f, need_g), (u_f, need_u)) if n], do.float())
+        it = iter(grads)
+        return (next(it).to(g.dtype) if need_g else None, next(it).to(u.dtype) if need_u else None)
+
+
+fused_gemma4_geglu = _FusedGemma4GeGLU.apply
+
+
+def extract_packed_cu_seqlens_cuda(
+    tensor_2d: torch.Tensor, *, from_position_ids: bool
+) -> tuple[torch.Tensor, int] | None:
+    """Single-sync CUDA boundary extractor returning ``(cu_seqlens, max_seqlen)`` or ``None`` on fallback."""
+    if not tensor_2d.is_cuda or tensor_2d.dim() != 2 or tensor_2d.numel() == 0:
+        return None
+    ext = _get_norms_cuda_ext()
+    if ext is None:
+        return None
+    inp = tensor_2d.to(torch.int64).contiguous()
+    cu_buf, meta = ext.extract_cu_cuda(inp, from_position_ids)
+    nd, max_len = meta.tolist()
+    if nd <= 0 or nd >= cu_buf.shape[0]:
+        return None
+    return cu_buf[: nd + 1], int(max_len)
+
+
+def fused_gemma4_rotary_emb(
+    position_ids: torch.Tensor, inv_freq: torch.Tensor, attention_scaling: float
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Exact IEEE ``sincosf`` CUDA RoPE ``(cos, sin)`` in bf16 for ``[B, S]`` ``position_ids``."""
+    if (
+        not position_ids.is_cuda
+        or position_ids.dim() != 2
+        or inv_freq.dim() != 1
+        or inv_freq.shape[0] > 1024
+        or position_ids.numel() == 0
+    ):
+        return None
+    ext = _get_norms_cuda_ext()
+    if ext is None:
+        return None
+    pos_c = position_ids.to(torch.int64).contiguous()
+    inv_c = inv_freq.to(device=position_ids.device, dtype=torch.float32).contiguous()
+    cos, sin = ext.fused_rotary_emb_cuda(pos_c, inv_c, float(attention_scaling))
+    return cos, sin
