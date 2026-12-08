@@ -25,6 +25,7 @@ from halo.env import (
     fsdp_prefetch_depth,
     nccl_timeout,
     prefix_tree_packing,
+    single_bin_fused_loss,
     skip_zero_loss_no_grad,
     store_timeout,
     uncheckpointed_bin_tokens,
@@ -70,6 +71,7 @@ def rank_uniform_settings() -> dict[str, object]:
         "HALO_EARLY_ROUND_SCORING": early_round_scoring(),
         "HALO_EARLY_PREFETCH_SUBMIT": early_prefetch_submit(),
         "HALO_PREFIX_TREE_PACKING": prefix_tree_packing(),
+        "HALO_SINGLE_BIN_FUSED_LOSS": single_bin_fused_loss(),
         "HALO_SKIP_ZERO_LOSS_NO_GRAD": skip_zero_loss_no_grad(),
         "HALO_FSDP_PREFETCH_DEPTH": fsdp_prefetch_depth(),
         "HALO_WEIGHT_SYNC_GATHER_AHEAD": weight_sync_gather_ahead(),
@@ -106,6 +108,7 @@ def agree_rank_uniform_env() -> None:
         "HALO_EARLY_ROUND_SCORING whether a rank polls and scores through the wait for a prefetched round, "
         "HALO_EARLY_PREFETCH_SUBMIT whether steady-state ranks submit the next prefetch round before awaiting the oldest, "
         "HALO_PREFIX_TREE_PACKING whether packed GRPO rounds deduplicate shared prefixes into DFS pre-order trees, "
+        "HALO_SINGLE_BIN_FUSED_LOSS whether 1-bin packed environmental GRPO rounds fuse no-grad scoring into the loss forward, "
         "HALO_SKIP_ZERO_LOSS_NO_GRAD whether a rank skips zero-loss rows in the packed no-grad plan, "
         "HALO_FSDP_PREFETCH_DEPTH how many decoder-layer FSDP2 units each rank prefetches ahead, "
         "HALO_WEIGHT_SYNC_GATHER_AHEAD / HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD / HALO_WEIGHT_SYNC_ZERO_COPY / "

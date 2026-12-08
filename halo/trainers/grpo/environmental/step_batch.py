@@ -13,7 +13,7 @@ from accelerate.utils import gather
 from trl.trainer.utils import pad
 
 from halo.diagnostics.phase_timers import Phase
-from halo.env import skip_zero_loss_no_grad
+from halo.env import single_bin_fused_loss, skip_zero_loss_no_grad
 from halo.environments.episodes.candidate_logprobs import NO_CANDIDATE_ID, NO_CANDIDATE_LOGP
 from halo.environments.episodes.episode_keys import EPISODE_INVALID_REASON_KEY, solve_verdict
 from halo.environments.rollouts.episode_loop import RolloutResult
@@ -120,6 +120,24 @@ class StepScores:
     fused: bool
 
 
+@dataclasses.dataclass
+class SingleBinFusedState:
+    """Round-wide inputs stashed when ``HALO_SINGLE_BIN_FUSED_LOSS=1`` skips the no-grad pass on a 1-bin packed
+    round; consumed once inside the single active slot's loss forward hook."""
+
+    bin_rows: tuple[int, ...]
+    rows_per_bin: int
+    round_rows: int
+    scoring_step: StepRows
+    batch_rows: TrajectoryRowMap
+    local_advantages: torch.Tensor
+    traj_advantages: torch.Tensor
+    loss_mask: torch.Tensor
+    rewards: torch.Tensor
+    forced_zero: torch.Tensor | None
+    unclamped_ref_logps: torch.Tensor | None
+
+
 class BatchBuildFence(DeferredRankFailure):
     """A failure is recorded, never raised on one rank (which would strand its peers); :meth:`reject` raises it on
     every rank, naming the first failing rank."""
@@ -208,6 +226,7 @@ class StepBatchMixin:
         rollout_routing = self._assemble_rollout_routing(rows, step, mode)
         num_generations = self.num_generations if mode == "train" else self.num_generations_eval
         # Config- and mode-gated, so every rank agrees whether to narrow before scoring and agrees the bin count.
+        self._single_bin_fused_state = None
         skip_zero_loss = (
             skip_zero_loss_no_grad()
             and self._packs_microbatches
@@ -216,7 +235,9 @@ class StepBatchMixin:
             and self._routing_injector is None
             and not self.async_config.isr_engine_reference
         )
-        if skip_zero_loss:
+        can_single_bin = self._can_single_bin_fuse(mode)
+        narrow_before_score = skip_zero_loss or can_single_bin
+        if narrow_before_score:
             episode_state, traj_advantages, local_advantages = self._step_advantages(
                 rewards, batch_rows, num_padding, num_generations, mode
             )
@@ -235,6 +256,24 @@ class StepBatchMixin:
                 step,
                 completion_mask=step.completion_mask * trained_rows.unsqueeze(1).to(step.completion_mask.dtype),
             )
+            if can_single_bin and plan.num_bins == 1:
+                return self._build_single_bin_fused_round(
+                    step=step,
+                    scoring_step=scoring_step,
+                    batch_rows=batch_rows,
+                    plan=plan,
+                    rewards=rewards,
+                    gathered_rewards=gathered_rewards,
+                    gathered_state=gathered_state,
+                    traj_advantages=traj_advantages,
+                    local_advantages=local_advantages,
+                    completion_mask=completion_mask,
+                    tool_mask=tool_mask,
+                    loss_mask=loss_mask,
+                    num_items_in_batch=num_items_in_batch,
+                    num_generations=num_generations,
+                    mode=mode,
+                )
             with torch.no_grad():
                 scores = self._score_step(
                     scoring_step, batch_rows, rollout_routing, engine_logps, mode, plan, trained_rows=trained_rows
@@ -278,7 +317,7 @@ class StepBatchMixin:
             num_generations,
             mode,
         )
-        if plan is not None and not skip_zero_loss:
+        if plan is not None and not narrow_before_score:
             # The scoring passes binned every row, as the IS metrics read them all; the loss bins only rows with a loss
             # token. Gated like the first plan, so every rank agrees this one too.
             plan = self._plan_round(
@@ -311,6 +350,92 @@ class StepBatchMixin:
         if rollout_routing is not None:
             result[ROUTING_ROWS_KEY] = torch.arange(len(rollout_routing), device=device)
         return result if plan is None else self._lay_out_packed_round(result, plan)
+
+    def _can_single_bin_fuse(self, mode: str) -> bool:
+        """Rank-uniform config/mode gate for ``HALO_SINGLE_BIN_FUSED_LOSS``."""
+        return (
+            single_bin_fused_loss()
+            and self._packs_microbatches
+            and mode == "train"
+            and self._runs_logprob_recompute
+            and not self._skips_logprob_pass
+            and self.num_iterations == 1
+            and not self._misaligned_accumulation
+            and self._score_centering is None
+            and self._routing_injector is None
+            and not self.async_config.isr_engine_reference
+            and not self._early_scoring
+        )
+
+    def _build_single_bin_fused_round(
+        self,
+        *,
+        step: StepRows,
+        scoring_step: StepRows,
+        batch_rows: TrajectoryRowMap,
+        plan: MicrobatchPlan,
+        rewards: torch.Tensor,
+        gathered_rewards: torch.Tensor,
+        gathered_state: torch.Tensor,
+        traj_advantages: torch.Tensor,
+        local_advantages: torch.Tensor,
+        completion_mask: torch.Tensor,
+        tool_mask: torch.Tensor,
+        loss_mask: torch.Tensor,
+        num_items_in_batch: torch.Tensor,
+        num_generations: int,
+        mode: str,
+    ) -> dict[str, torch.Tensor]:
+        """Skip the separate no-grad pass on a 1-bin packed round; stash round-wide inputs so the single active slot's
+        loss forward computes exact IS masks, token-mass balance, breaker, and metrics from its detached log-probs."""
+        with self._phase_timers.span(Phase.NO_GRAD):
+            pass
+        ratio = torch.ones_like(scoring_step.completion_mask, dtype=torch.float32)
+        forced_zero = None
+        if self._is_correction and self._forced_close_ids is not None:
+            ratio, forced_zero = self._zero_forced_closes(ratio, scoring_step)
+        order = torch.tensor(plan.order, dtype=torch.long, device=scoring_step.attention_mask.device)
+        with self._phase_timers.span(Phase.NO_GRAD_REF):
+            ref_logps = self._compute_ref_logps(
+                scoring_step.prompt_completion_ids,
+                scoring_step.attention_mask,
+                scoring_step.logits_to_keep,
+                order,
+                plan,
+            )
+        episodes = gathered_state >= 0
+        self._log_headline_rewards(gathered_rewards[episodes], gathered_state[episodes] == 1, num_generations, mode)
+        self._metrics[mode]["sampling/is_correction_active"].append(float(self._is_correction))
+        self._metrics[mode][IS_WEIGHTS_FROM_LOSS_FORWARD_KEY].append(1.0)
+        self._record_step_diagnostics(
+            batch_rows.rollout_results, num_generations, mode, None, local_advantages, loss_mask
+        )
+        self._single_bin_fused_state = SingleBinFusedState(
+            bin_rows=plan.bins[0],
+            rows_per_bin=plan.rows_per_bin,
+            round_rows=plan.round_rows,
+            scoring_step=scoring_step,
+            batch_rows=batch_rows,
+            local_advantages=local_advantages,
+            traj_advantages=traj_advantages,
+            loss_mask=loss_mask,
+            rewards=rewards,
+            forced_zero=forced_zero,
+            unclamped_ref_logps=ref_logps,
+        )
+        result = {
+            "prompt_ids": step.prompt_ids,
+            "prompt_mask": step.prompt_mask,
+            "completion_ids": step.completion_ids,
+            "completion_mask": completion_mask,
+            "tool_mask": tool_mask,
+            "advantages": local_advantages,
+            "old_per_token_logps": None,
+            REF_LOGPS_KEY: ref_logps,
+            IMPORTANCE_RATIO_KEY: ratio,
+            "num_items_in_batch": num_items_in_batch,
+        }
+        return self._lay_out_packed_round(result, plan)
 
     def _rows_for_step(
         self, rollout_results: list[RolloutResult], num_padding: int, device: torch.device

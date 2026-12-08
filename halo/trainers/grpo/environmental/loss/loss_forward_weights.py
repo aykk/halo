@@ -4,7 +4,7 @@ log-probs in place of the no-grad pass, with the metrics that pass fed."""
 import torch
 
 from halo.configs.grpo_environmental import ISRMaskConfig
-from halo.trainers.grpo.environmental.step_batch import StepRows, StepScores
+from halo.trainers.grpo.environmental.step_batch import SingleBinFusedState, StepRows, StepScores
 from halo.trainers.grpo.loss_forward_seam import (
     BALANCE_TOKEN_MASS_BLOCKER,
     LOSS_FORWARD_KNOB,
@@ -176,3 +176,98 @@ class LossForwardImportanceMixin(LossForwardSeamMixin):
             logged[key].append(value)
         if masses[0] is not None:
             record_world_token_mass(masses, logged, enabled=False, with_negative_only=True)
+
+    def _single_bin_written_keys(self) -> frozenset[str]:
+        """The keys the single-bin fused hook writes into the active slot's seam before TRL builds the loss."""
+        written = {"advantages"}
+        if self._is_correction:
+            written.add(IMPORTANCE_RATIO_KEY)
+        if self.beta != 0.0:
+            written.add(REF_LOGPS_KEY)
+        return frozenset(written)
+
+    def _weigh_single_bin_from_loss_forward(self, seam: LossForwardSeam, slot_logps: torch.Tensor) -> None:
+        """Complete a 1-bin packed round inside its single active loss forward from ``slot_logps`` (detached):
+        reconstruct round-row log-probs, run the exact 2-pass IS correction, OPSM, KL clamp, token-mass balance,
+        breaker, diagnostics, completion logs, world-metrics flush and zero-gradient tracker, then populate ``seam``."""
+        state: SingleBinFusedState | None = self._single_bin_fused_state
+        if state is None:
+            return
+        if slot_logps.size(0) != state.rows_per_bin:
+            raise RuntimeError(
+                f"Single-bin fused loss expected {state.rows_per_bin} slot rows, got {slot_logps.size(0)}."
+            )
+        device = slot_logps.device
+        recompute_logps = torch.zeros(state.round_rows, slot_logps.size(1), dtype=slot_logps.dtype, device=device)
+        bin_count = len(state.bin_rows)
+        bin_idx = torch.tensor(state.bin_rows, dtype=torch.long, device=device) if bin_count else None
+        if bin_idx is not None:
+            recompute_logps[bin_idx] = slot_logps[:bin_count]
+
+        ratio, logps_diff, corrected_mask, traj_row_ids = self._apply_is_correction(
+            recompute_logps, state.scoring_step, state.batch_rows, engine_logps=None, fused=False
+        )
+        if self._is_correction and state.forced_zero is not None:
+            ratio = ratio.masked_fill(state.forced_zero, 0.0)
+        scores = StepScores(
+            recompute_logps=recompute_logps,
+            old_logps=None,
+            captured_routing=None,
+            ratio=ratio,
+            logps_diff=logps_diff,
+            corrected_mask=corrected_mask,
+            traj_row_ids=traj_row_ids,
+            ref_logps=None,
+            kl_clamped=None,
+            forced_zero=state.forced_zero,
+            fused=True,
+        )
+        scores = self._apply_opsm_stage(scores, state.local_advantages)
+        ratio = scores.ratio
+
+        ref_logps = None
+        if state.unclamped_ref_logps is not None:
+            ref_logps, kl_clamped = clamp_ref_logps(state.unclamped_ref_logps, recompute_logps)
+            self._world_metrics.fraction(KL_CLAMP_FRAC_KEY, *kl_clamp_counts(kl_clamped, state.loss_mask))
+
+        local_advantages, traj_advantages = self._apply_token_mass_balance(
+            state.local_advantages,
+            state.traj_advantages,
+            state.loss_mask,
+            ratio,
+            state.scoring_step.negative_only,
+        )
+        rollout_results = state.batch_rows.rollout_results
+        if corrected_mask is not None:
+            eff_corrected = self._narrow_corrected_mask_and_record(ratio, corrected_mask, state.loss_mask, fused=False)
+            if self._update_breaker_tripped(ratio, eff_corrected, traj_row_ids, len(rollout_results), "train"):
+                local_advantages = torch.zeros_like(local_advantages)
+                traj_advantages = torch.zeros_like(traj_advantages)
+
+        self._world_metrics.covariance(
+            "logps/advantage_cov",
+            recompute_logps,
+            local_advantages.unsqueeze(1).expand_as(recompute_logps),
+            state.loss_mask,
+        )
+        num_episodes = len(rollout_results)
+        self._populate_completion_logs(
+            rollout_results, state.rewards[:num_episodes], traj_advantages[:num_episodes], "train"
+        )
+        self._world_metrics.flush(self._metrics["train"])
+        self._track_zero_gradient_round(local_advantages, ratio, state.loss_mask, rollout_results)
+
+        slot_adv = local_advantages.new_zeros((state.rows_per_bin, *local_advantages.shape[1:]))
+        if bin_idx is not None:
+            slot_adv[:bin_count] = local_advantages[bin_idx]
+        seam["advantages"] = slot_adv
+        if self._is_correction:
+            slot_ratio = ratio.new_ones((state.rows_per_bin, *ratio.shape[1:]))
+            if bin_idx is not None:
+                slot_ratio[:bin_count] = ratio[bin_idx]
+            seam[IMPORTANCE_RATIO_KEY] = slot_ratio
+        if ref_logps is not None:
+            slot_ref = ref_logps.new_zeros((state.rows_per_bin, *ref_logps.shape[1:]))
+            if bin_idx is not None:
+                slot_ref[:bin_count] = ref_logps[bin_idx]
+            seam[REF_LOGPS_KEY] = slot_ref

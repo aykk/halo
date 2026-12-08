@@ -170,6 +170,13 @@ def skip_zero_loss_no_grad() -> bool:
     return env_flag("HALO_SKIP_ZERO_LOSS_NO_GRAD")
 
 
+def single_bin_fused_loss() -> bool:
+    """Whether environmental GRPO fuses the no-grad scoring pass into the single loss forward on packed rounds that fit
+    in one bin (``plan.num_bins == 1``), computing exact round-wide IS masks, token-mass balance and the update breaker
+    from the forward's detached log-probs before TRL builds the loss; unset runs the separate no-grad pass as base."""
+    return env_flag("HALO_SINGLE_BIN_FUSED_LOSS")
+
+
 def prefix_tree_packing() -> bool:
     """Whether packed GRPO micro-batches deduplicate shared prefixes into DFS pre-order trees; unset keeps flat varlen
     packing as the base does."""

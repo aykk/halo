@@ -84,6 +84,7 @@ class LossForwardSeamMixin:
     _skips_logprob_pass = False
     _loss_forward_seam: LossForwardSeam | None = None
     _loss_forward_metrics: WorldMetrics | None = None
+    _single_bin_fused_state = None
 
     def _adopt_loss_forward_weights(self, blocker: str | None) -> None:
         """Raises where ``blocker`` names a consumer of the round's log-probs ahead of the loss; else takes the weight
@@ -98,11 +99,16 @@ class LossForwardSeamMixin:
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         """A fused train micro-batch's loss runs on a copy of ``inputs`` the scoring hook completes, and raises unless
         the hook fired once and TRL read what it wrote."""
-        if not (self._skips_logprob_pass and model.training and isinstance(inputs, dict)):
+        single_bin = self._single_bin_fused_state is not None
+        if not ((self._skips_logprob_pass or single_bin) and model.training and isinstance(inputs, dict)):
             return super().compute_loss(
                 model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch
             )
-        seam = LossForwardSeam(inputs, self._loss_forward_written_keys())
+        written = self._single_bin_written_keys() if single_bin else self._loss_forward_written_keys()
+        seam = LossForwardSeam(inputs, written)
+        if single_bin:
+            for key in written:
+                seam.pop(key, None)
         self._loss_forward_seam = seam
         try:
             loss = super().compute_loss(
@@ -110,6 +116,8 @@ class LossForwardSeamMixin:
             )
         finally:
             self._loss_forward_seam = None
+            if single_bin:
+                self._single_bin_fused_state = None
         seam.verify()
         return loss
 
@@ -131,7 +139,10 @@ class LossForwardSeamMixin:
         if seam is not None and torch.is_grad_enabled() and kwargs.get("compute_entropy"):
             seam.fired += 1
             if seam.fired == 1:
-                self._weigh_from_loss_forward(seam, scored[0].detach())
+                if self._single_bin_fused_state is not None:
+                    self._weigh_single_bin_from_loss_forward(seam, scored[0].detach())
+                else:
+                    self._weigh_from_loss_forward(seam, scored[0].detach())
         return scored
 
     def _loss_forward_written_keys(self) -> frozenset[str]:
