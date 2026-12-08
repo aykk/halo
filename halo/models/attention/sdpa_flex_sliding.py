@@ -127,8 +127,7 @@ class _PackedCausalMask:
     def to_dense_bool_mask(self) -> torch.Tensor:
         """Materialize the exact ``[B, 1, S, S]`` boolean mask only when a fallback path requires it."""
         device = self.cu_seqlens.device
-        total = self.batch_size * self.seq_len
-        doc_ids = torch.zeros(total, dtype=torch.int32, device=device)
+        doc_ids = torch.zeros(self.batch_size * self.seq_len, dtype=torch.int32, device=device)
         if self.cu_seqlens.numel() > 2:
             doc_ids.index_fill_(0, self.cu_seqlens[1:-1].long(), 1)
             doc_ids = doc_ids.cumsum(0)
@@ -162,13 +161,12 @@ def _is_sliding_window_causal(mask_function, local_size: int | None) -> bool:
 
 
 def _cu_seqlens_from_packed_ids(packed_ids: torch.Tensor, batch_size: int, seq_len: int) -> tuple[torch.Tensor, int]:
-    device = packed_ids.device
     if batch_size == 1:
         ids = packed_ids[0]
         splits = (ids[1:] != ids[:-1]).nonzero(as_tuple=True)[0] + 1
         cu_seqlens = torch.cat([ids.new_zeros(1), splits, ids.new_tensor([seq_len])]).to(torch.int32)
     else:
-        boundaries = torch.ones((batch_size, seq_len), dtype=torch.bool, device=device)
+        boundaries = torch.ones((batch_size, seq_len), dtype=torch.bool, device=packed_ids.device)
         boundaries[:, 1:] = packed_ids[:, 1:] != packed_ids[:, :-1]
         rows, cols = boundaries.nonzero(as_tuple=True)
         starts = (rows * seq_len + cols).to(torch.int32)
@@ -180,12 +178,10 @@ def _extract_packed_documents(
     mask_function, batch_size: int, seq_len: int, local_size: int | None, device: torch.device
 ) -> tuple[torch.Tensor, int] | None:
     """Extract ``(cu_seqlens, max_seqlen)`` iff ``mask_function`` is pure (packed or single-doc) causal/sliding."""
-    if local_size is None and mask_function is causal_mask_function:
-        cu_seqlens = torch.arange(0, (batch_size + 1) * seq_len, seq_len, device=device, dtype=torch.int32)
-        return cu_seqlens, seq_len
-    if _is_sliding_window_causal(mask_function, local_size):
-        cu_seqlens = torch.arange(0, (batch_size + 1) * seq_len, seq_len, device=device, dtype=torch.int32)
-        return cu_seqlens, seq_len
+    if (local_size is None and mask_function is causal_mask_function) or _is_sliding_window_causal(
+        mask_function, local_size
+    ):
+        return torch.arange(0, (batch_size + 1) * seq_len, seq_len, device=device, dtype=torch.int32), seq_len
     if getattr(mask_function, "__code__", None) is not _AND_MASKS_CODE:
         return None
     parts = inspect.getclosurevars(mask_function).nonlocals.get("mask_functions", ())
@@ -198,10 +194,9 @@ def _extract_packed_documents(
     ):
         return None
     inner_fn = inspect.getclosurevars(remapped).nonlocals.get("mask_function")
-    valid_inner = (
+    if not (
         inner_fn is causal_mask_function if local_size is None else _is_sliding_window_causal(inner_fn, local_size)
-    )
-    if not valid_inner:
+    ):
         return None
     packed_ids = inspect.getclosurevars(packed_fn).nonlocals.get("packed_sequence_mask")
     if not isinstance(packed_ids, torch.Tensor) or packed_ids.shape != (batch_size, seq_len):
@@ -225,9 +220,7 @@ def _flex_sliding_mask(
     **kwargs,
 ):
     """Build an O(N) ``_PackedCausalMask`` on Hopper CUDA for unpadded causal/sliding rows; else ``sdpa_mask``."""
-    config = kwargs.get("config")
-    dtype = kwargs.get("dtype")
-    dev = torch.device(device)
+    config, dtype, dev = kwargs.get("config"), kwargs.get("dtype"), torch.device(device)
     half_precision = dtype in (torch.bfloat16, torch.float16) or (
         dev.type == "cuda"
         and torch.is_autocast_enabled("cuda")
@@ -241,8 +234,7 @@ def _flex_sliding_mask(
         and not allow_is_bidirectional_skip
         and q_offset == 0
         and kv_offset == 0
-        and q_length == kv_length
-        and q_length > 0
+        and q_length == kv_length > 0
         and half_precision
         and config is not None
         and not getattr(config, "num_kv_shared_layers", 0)
@@ -251,14 +243,7 @@ def _flex_sliding_mask(
     ):
         extracted = _extract_packed_documents(mask_function, batch_size, q_length, local_size, dev)
         if extracted is not None:
-            cu_seqlens, max_seqlen = extracted
-            return _PackedCausalMask(
-                cu_seqlens=cu_seqlens,
-                max_seqlen=max_seqlen,
-                batch_size=batch_size,
-                seq_len=q_length,
-                local_size=local_size,
-            )
+            return _PackedCausalMask(*extracted, batch_size, q_length, local_size)
     return sdpa_mask(
         batch_size=batch_size,
         q_length=q_length,
@@ -538,21 +523,13 @@ def _fa3_varlen_causal_attention(
 ) -> torch.Tensor:
     """Hopper FA3 varlen causal/sliding attention over packed documents. Returns ``[B, S, H, D]``."""
     batch, heads, seq, dim = query.shape
-    kv_heads = key.shape[1]
-    query, key, value = to_autocast_dtype(query, key, value)
-    q3 = query.transpose(1, 2).reshape(batch * seq, heads, dim)
-    k3 = key.transpose(1, 2).reshape(batch * seq, kv_heads, dim)
-    v3 = value.transpose(1, 2).reshape(batch * seq, kv_heads, dim)
-    if not q3.is_contiguous():
-        q3 = q3.contiguous()
-    if not k3.is_contiguous():
-        k3 = k3.contiguous()
-    if not v3.is_contiguous():
-        v3 = v3.contiguous()
+    q3, k3, v3 = (
+        t.transpose(1, 2).reshape(batch * seq, t.shape[1], dim).contiguous()
+        for t in to_autocast_dtype(query, key, value)
+    )
     window = (sliding_window - 1, 0) if sliding_window is not None else (-1, -1)
-    fa3_fn = _get_fa3_varlen_fn()
     with torch.autocast(query.device.type, enabled=False):
-        out = fa3_fn(
+        out = _get_fa3_varlen_fn()(
             q3,
             k3,
             v3,
@@ -564,9 +541,7 @@ def _fa3_varlen_causal_attention(
             causal=True,
             window_size=window,
         )
-    if isinstance(out, tuple):
-        out = out[0]
-    return out.view(batch, seq, heads, dim)
+    return (out[0] if isinstance(out, tuple) else out).view(batch, seq, heads, dim)
 
 
 def _varlen_causal_attention(
@@ -669,6 +644,7 @@ def flex_sliding_attention(
     within the budget on matmul attention, masked causal calls on FlexAttention, wide-head ones past the budget on
     per-document attention, the rest on ``sdpa``."""
     scale = query.shape[-1] ** -0.5 if scaling is None else scaling
+    keqv_perm = bool(kwargs.pop("_gemma4_keqv_perm", False))
     if isinstance(attention_mask, _PackedCausalMask):
         packed = attention_mask
         packed_eligible = (
@@ -685,7 +661,8 @@ def flex_sliding_attention(
         if packed_eligible:
             q_cast, k_cast, v_cast = to_autocast_dtype(query, key, value)
             if (
-                q_cast.shape[-1] <= FLASH_MAX_HEAD_DIM
+                not keqv_perm
+                and q_cast.shape[-1] <= FLASH_MAX_HEAD_DIM
                 and q_cast.dtype in (torch.bfloat16, torch.float16)
                 and _get_fa3_varlen_fn() is not None
             ):
@@ -699,11 +676,17 @@ def flex_sliding_attention(
             if (
                 sliding_window is None
                 and packed.local_size is None
-                and supports_hopper_d512_attention(q_cast, k_cast, v_cast)
+                and supports_hopper_d512_attention(q_cast, k_cast, v_cast, keqv_perm=keqv_perm)
             ):
                 return (
                     hopper_d512_varlen_causal_attention(
-                        q_cast, k_cast, v_cast, packed.cu_seqlens, scale, lpt_cache=packed.lpt_cache
+                        q_cast,
+                        k_cast,
+                        v_cast,
+                        packed.cu_seqlens,
+                        scale,
+                        lpt_cache=packed.lpt_cache,
+                        keqv_perm=keqv_perm,
                     ),
                     None,
                 )
@@ -830,7 +813,10 @@ def warm_flex_sliding_kernels(
                 and call.v_head_dim == HOPPER_D512_HEAD_DIM
                 and dtype == torch.bfloat16
             ):
-                warm_hopper_d512_attention(call.heads, call.kv_heads, scaling=scale, device=device)
+                warm_hopper_d512_attention(call.heads, call.kv_heads, scaling=scale, device=device, keqv_perm=False)
+                cfg_text = getattr(model.config, "text_config", model.config)
+                if getattr(cfg_text, "attention_k_eq_v", False):
+                    warm_hopper_d512_attention(call.heads, call.kv_heads, scaling=scale, device=device, keqv_perm=True)
             elif (
                 call.head_dim <= FLASH_MAX_HEAD_DIM
                 and call.head_dim == call.v_head_dim

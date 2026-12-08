@@ -19,13 +19,7 @@ _SMALL_INDEX_ROWS = 16
 
 @triton.jit(do_not_specialize=["n_sorted"])
 def _gather_permute_fwd_kernel(
-    src_ptr,
-    idx_ptr,
-    out_ptr,
-    n_sorted,
-    HIDDEN: tl.constexpr,
-    BLOCK_H: tl.constexpr,
-    ROWS: tl.constexpr,
+    src_ptr, idx_ptr, out_ptr, n_sorted, HIDDEN: tl.constexpr, BLOCK_H: tl.constexpr, ROWS: tl.constexpr
 ):
     """Unmasked vectorized token gather for hidden widths divisible by ``BLOCK_H``."""
     row0 = tl.program_id(0).to(tl.int64) * ROWS
@@ -34,8 +28,8 @@ def _gather_permute_fwd_kernel(
         row = row0 + r
         if row < n_sorted:
             tok = tl.load(idx_ptr + row).to(tl.int64)
-            vals = tl.load(src_ptr + tok * HIDDEN + cols)
-            tl.store(out_ptr + row * HIDDEN + cols, vals)
+            vals = tl.load(src_ptr + tok * HIDDEN + cols, eviction_policy="evict_last")
+            tl.store(out_ptr + row * HIDDEN + cols, vals, eviction_policy="evict_first")
 
 
 # ``n_src`` (the dispatch's sorted-row count) changes every step; see ``fused_glu._glu_fwd_kernel``.
@@ -87,10 +81,14 @@ def _weighted_unpermute_bwd_kernel(
     for start in range(0, hidden, BLOCK_H):
         cols = start + tl.arange(0, BLOCK_H)
         mask = cols < hidden
-        grad = tl.load(grad_out_ptr + token * grad_out_stride + cols, mask=mask, other=0.0).to(tl.float32)
-        tl.store(grad_expert_ptr + row * hidden + cols, grad * weight, mask=mask)
+        grad = tl.load(
+            grad_out_ptr + token * grad_out_stride + cols, mask=mask, other=0.0, eviction_policy="evict_last"
+        ).to(tl.float32)
+        tl.store(grad_expert_ptr + row * hidden + cols, grad * weight, mask=mask, eviction_policy="evict_first")
         if weight_grad:
-            y = tl.load(expert_out_ptr + row * hidden + cols, mask=mask, other=0.0).to(tl.float32)
+            y = tl.load(expert_out_ptr + row * hidden + cols, mask=mask, other=0.0, eviction_policy="evict_first").to(
+                tl.float32
+            )
             dot += grad * y
     if weight_grad:
         tl.store(grad_weight_ptr + row, tl.sum(dot, axis=0))
@@ -165,11 +163,9 @@ class MoEGatherPermute(torch.autograd.Function):
         n_sorted = sorted_token_idx.shape[0]
         hidden = tokens.shape[-1]
         if tokens.is_cuda and n_sorted > 0 and hidden % _GATHER_BLOCK_H == 0:
-            src = tokens.contiguous()
-            idx = sorted_token_idx.contiguous()
+            src, idx = tokens.contiguous(), sorted_token_idx.contiguous()
             out = torch.empty((n_sorted, hidden), device=tokens.device, dtype=tokens.dtype)
-            grid = (triton.cdiv(n_sorted, _GATHER_ROWS), hidden // _GATHER_BLOCK_H)
-            _gather_permute_fwd_kernel[grid](
+            _gather_permute_fwd_kernel[(triton.cdiv(n_sorted, _GATHER_ROWS), hidden // _GATHER_BLOCK_H)](
                 src,
                 idx,
                 out,
