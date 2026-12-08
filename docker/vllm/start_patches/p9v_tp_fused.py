@@ -9,7 +9,7 @@ from __future__ import annotations
 import torch
 import triton
 import triton.language as tl
-from _common import LOG2E, gdc_wait, pdl_ready
+from _common import LOG2E, pdl_ready
 from triton_noise import gumbel_noise_from_prefix, murmur3_prefix
 
 _INV_30 = tl.constexpr(1.0 / 30.0)
@@ -40,9 +40,7 @@ def _proc(raw, g_offs, forced_id, has_f, temp, scale_t, SC: tl.constexpr, HF: tl
 
 
 @triton.jit
-def _reduce_row_to_summary(
-    partials_f32_ptr, partials_i32_ptr, summary_ptr, row, rows, chunks, PB: tl.constexpr, USE_CG: tl.constexpr
-):
+def _reduce_row_to_summary(partials_f32_ptr, partials_i32_ptr, summary_ptr, row, rows, chunks, PB: tl.constexpr):
     plane = rows * chunks
     first = row * chunks
     lanes = tl.arange(0, PB)
@@ -54,14 +52,9 @@ def _reduce_row_to_summary(
         c_idx = p0 + lanes
         live = c_idx < chunks
         at = first + c_idx
-        if USE_CG:
-            maxima = tl.load(partials_f32_ptr + at, mask=live, other=-float("inf"), cache_modifier=".cg")
-            sums = tl.load(partials_f32_ptr + plane + at, mask=live, other=0.0, cache_modifier=".cg")
-            scores = tl.load(partials_f32_ptr + 2 * plane + at, mask=live, other=-float("inf"), cache_modifier=".cg")
-        else:
-            maxima = tl.load(partials_f32_ptr + at, mask=live, other=-float("inf"))
-            sums = tl.load(partials_f32_ptr + plane + at, mask=live, other=0.0)
-            scores = tl.load(partials_f32_ptr + 2 * plane + at, mask=live, other=-float("inf"))
+        maxima = tl.load(partials_f32_ptr + at, mask=live, other=-float("inf"), cache_modifier=".cg")
+        sums = tl.load(partials_f32_ptr + plane + at, mask=live, other=0.0, cache_modifier=".cg")
+        scores = tl.load(partials_f32_ptr + 2 * plane + at, mask=live, other=-float("inf"), cache_modifier=".cg")
         new_max = tl.maximum(row_max, tl.max(maxima, axis=0))
         shift_r = tl.where(new_max == -float("inf"), 0.0, new_max)
         rescale_r = tl.where(row_max == -float("inf"), 0.0, tl.exp2((row_max - shift_r) * LOG2E))
@@ -74,12 +67,8 @@ def _reduce_row_to_summary(
         best_chunk = tl.where(better_c, picked_c, best_chunk)
         row_best = tl.where(better_c, val, row_best)
 
-    if USE_CG:
-        win_id = tl.load(partials_i32_ptr + first + best_chunk, cache_modifier=".cg")
-        win_held = tl.load(partials_f32_ptr + 3 * plane + first + best_chunk, cache_modifier=".cg")
-    else:
-        win_id = tl.load(partials_i32_ptr + first + best_chunk)
-        win_held = tl.load(partials_f32_ptr + 3 * plane + first + best_chunk)
+    win_id = tl.load(partials_i32_ptr + first + best_chunk, cache_modifier=".cg")
+    win_held = tl.load(partials_f32_ptr + 3 * plane + first + best_chunk, cache_modifier=".cg")
     s_base = summary_ptr + row * 8
     tl.store(s_base + 0, row_max)
     tl.store(s_base + 1, row_sum)
@@ -158,21 +147,11 @@ def _p9v_tp_sweep_kernel(
 
     if tl.atomic_add(done_ptr + row, 1, sem="acq_rel") == chunks - 1:
         tl.store(done_ptr + row, 0)
-        _reduce_row_to_summary(partials_f32_ptr, partials_i32_ptr, summary_ptr, row, rows, chunks, PB, True)
+        _reduce_row_to_summary(partials_f32_ptr, partials_i32_ptr, summary_ptr, row, rows, chunks, PB)
         tl.store(rank_f32_ptr + row, 0.0)
         if row == 0:
             for tail in range(rows, pad_m):
                 tl.store(rank_f32_ptr + tail, 0.0)
-
-
-@triton.jit
-def _p9v_tp_local_reduce_kernel(
-    partials_f32_ptr, partials_i32_ptr, summary_ptr, chunks, PB: tl.constexpr, PDL: tl.constexpr
-):
-    gdc_wait(PDL)
-    _reduce_row_to_summary(
-        partials_f32_ptr, partials_i32_ptr, summary_ptr, tl.program_id(0), tl.num_programs(0), chunks, PB, False
-    )
 
 
 @triton.jit
@@ -357,25 +336,24 @@ def get_tp_workspace(device: torch.device, max_chunks: int = 256) -> TPWorkspace
     return ws
 
 
-def _tp_layout(rows: int, v_valid: int, chunk: int) -> tuple:
-    chunks = triton.cdiv(v_valid, chunk)
-    pb = triton.next_power_of_2(min(chunks, 256))
-    pad_m, half = (rows + 3) & ~3, (rows + 1) // 2
-    return (rows, chunks), (rows,), chunks, pb, pad_m, rows + half, (rows, half), rows % 2 == 1
+def get_tp_layout(rows: int, v_valid: int, chunk: int) -> tuple:
+    key = (rows, v_valid, chunk)
+    if (lay := _TP_LAYOUTS.get(key)) is None:
+        chunks = triton.cdiv(v_valid, chunk)
+        pb = triton.next_power_of_2(min(chunks, 256))
+        pad_m, half = (rows + 3) & ~3, (rows + 1) // 2
+        lay = _TP_LAYOUTS[key] = ((rows, chunks), (rows,), chunks, pb, pad_m, rows + half, (rows, half), rows % 2 == 1)
+    return lay
 
 
 def run_tp_phase1(
     local_logits: torch.Tensor, idx_mapping: torch.Tensor, temperature: torch.Tensor, seed: torch.Tensor,
     pos: torch.Tensor, ws: TPWorkspace, *, vocab_start: int = 0, valid_vocab: int | None = None,
     forced_ids: torch.Tensor | None = None, soft_cap: float = 30.0, use_ptx_tanh: bool = True,
-    apply_temp: bool = True, chunk: int = 2048, block: int = 2048, warps: int = 4,
-    atomic_reduce: bool = True, pdl: bool = False,
+    apply_temp: bool = True, chunk: int = 2048, warps: int = 4, **_unused,
 ) -> tuple[torch.Tensor, tuple]:  # fmt: skip
-    del block, atomic_reduce, pdl  # unified single-launch atomic-tail sweep
     rows, v_valid = local_logits.shape[0], local_logits.shape[1] if valid_vocab is None else valid_vocab
-    key = (rows, v_valid, chunk)
-    if (lay := _TP_LAYOUTS.get(key)) is None:
-        lay = _TP_LAYOUTS[key] = _tp_layout(rows, v_valid, chunk)
+    lay = get_tp_layout(rows, v_valid, chunk)
     grid, _, _, pb, pad_m, _, _, _ = lay
     has_forced = forced_ids is not None
     _p9v_tp_sweep_kernel.run(
@@ -412,26 +390,16 @@ def run_tp_phase2(
 def run_bf16_single_gpu(
     logits: torch.Tensor, idx_mapping: torch.Tensor, temperature: torch.Tensor, seed: torch.Tensor,
     pos: torch.Tensor, ws: TPWorkspace, *, forced_ids: torch.Tensor | None = None, soft_cap: float = 30.0,
-    use_ptx_tanh: bool = True, apply_temp: bool = True, chunk: int = 2048, block: int = 2048,
-    warps: int = 4, warps2: int = 1, pdl: bool = True,
+    use_ptx_tanh: bool = True, apply_temp: bool = True, chunk: int = 2048, warps: int = 4, warps2: int = 1, **_unused,
 ) -> dict[str, torch.Tensor]:  # fmt: skip
-    if logits.stride(1) != 1:
-        logits = logits.contiguous()
-    if idx_mapping.stride(0) != 1 or temperature.stride(0) != 1 or seed.stride(0) != 1 or pos.stride(0) != 1:
-        idx_mapping, temperature, seed, pos = (t.contiguous() for t in (idx_mapping, temperature, seed, pos))
+    logits = logits.contiguous() if logits.stride(1) != 1 else logits
+    idx_mapping, temperature, seed, pos = (t if t.stride(0) == 1 else t.contiguous() for t in (idx_mapping, temperature, seed, pos))  # fmt: skip
     rows, vocab = logits.shape
     if (need := triton.cdiv(vocab, chunk)) > ws.max_chunks:
         ws = get_tp_workspace(logits.device, max_chunks=need)
-    summary, lay = run_tp_phase1(
-        logits, idx_mapping, temperature, seed, pos, ws, vocab_start=0, valid_vocab=vocab,
-        forced_ids=forced_ids, soft_cap=soft_cap, use_ptx_tanh=use_ptx_tanh, apply_temp=apply_temp,
-        chunk=chunk, block=block, warps=warps, pdl=pdl,
-    )  # fmt: skip
-    sampled, logprob, rank_f32 = run_tp_phase2(
-        logits, idx_mapping, temperature, summary, ws, lay, tp_size=1, vocab_start=0, valid_vocab=vocab,
-        forced_ids=forced_ids, soft_cap=soft_cap, use_ptx_tanh=use_ptx_tanh, apply_temp=apply_temp,
-        chunk=chunk, warps2=warps2,
-    )  # fmt: skip
+    kw = {"vocab_start": 0, "valid_vocab": vocab, "forced_ids": forced_ids, "soft_cap": soft_cap, "use_ptx_tanh": use_ptx_tanh, "apply_temp": apply_temp, "chunk": chunk}  # fmt: skip
+    summary, lay = run_tp_phase1(logits, idx_mapping, temperature, seed, pos, ws, warps=warps, **kw)
+    sampled, logprob, rank_f32 = run_tp_phase2(logits, idx_mapping, temperature, summary, ws, lay, tp_size=1, warps2=warps2, **kw)  # fmt: skip
     return {"sampled": sampled, "logprob": logprob, "rank": rank_f32[:rows].to(torch.int64)}
 
 
@@ -439,22 +407,17 @@ def warmup_tp_phase2(device: torch.device, *, valid_vocab: int = 131072, chunk: 
     """Eagerly JIT-compile `_p9v_tp_rank_kernel` before live serving to eliminate Round-1 cold stalls."""
     if device.type != "cuda" or torch.cuda.is_current_stream_capturing():
         return
-    ws = get_tp_workspace(device)
-    rows = 1
-    logits = torch.zeros((rows, 1024), dtype=torch.bfloat16, device=device)
-    idx_map = torch.zeros(rows, dtype=torch.int32, device=device)
-    temp = torch.ones(rows, dtype=torch.float32, device=device)
-    forced = torch.full((rows,), -1, dtype=torch.int32, device=device)
-    lay = _tp_layout(rows, 1024, chunk)
+    ws, lay = get_tp_workspace(device), get_tp_layout(1, 1024, chunk)
+    logits = torch.zeros((1, 1024), dtype=torch.bfloat16, device=device)
+    idx_map = torch.zeros(1, dtype=torch.int32, device=device)
+    temp, forced = torch.ones(1, dtype=torch.float32, device=device), torch.full((1,), -1, dtype=torch.int32, device=device)  # fmt: skip
     ws.partials_f32[:1].fill_(-1e9)
     ws.rank_f32[:4].zero_()
     for tp_size in (1, 2):
-        gs = torch.zeros((tp_size, rows, 8), dtype=torch.float32, device=device)
+        gs = torch.zeros((tp_size, 1, 8), dtype=torch.float32, device=device)
         gs[:, :, 1] = 1.0
         for hf in (False, True):
             run_tp_phase2(
-                logits, idx_map, temp, gs, ws, lay,
-                tp_size=tp_size, vocab_start=0, valid_vocab=min(valid_vocab, 1024),
-                forced_ids=(forced if hf else None), soft_cap=30.0, use_ptx_tanh=ws.pdl_ready,
-                chunk=chunk, warps2=2,
+                logits, idx_map, temp, gs, ws, lay, tp_size=tp_size, vocab_start=0, valid_vocab=min(valid_vocab, 1024),
+                forced_ids=(forced if hf else None), soft_cap=30.0, use_ptx_tanh=ws.pdl_ready, chunk=chunk, warps2=2,
             )  # fmt: skip

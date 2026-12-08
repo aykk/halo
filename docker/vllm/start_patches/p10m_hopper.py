@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 import _common as C
 import torch
 import triton
@@ -16,36 +14,23 @@ CONFIGS: list[dict] = [{"bm": 16, "bk1": 128, "s1": 5, "kl_stages": 4, "bc_sum":
 
 
 def _can_use_w2_tma(w2: torch.Tensor, bo: int) -> bool:
-    if C.INTERPRETED.value or not C.HAS_HOST_TD:
-        return False
-    if not (w2.is_cuda and w2.dtype == torch.bfloat16 and w2.dim() == 3 and w2.is_contiguous()):
-        return False
-    _, k, n = w2.shape
-    return C.is_sm90_plus(w2.device.index or 0) and w2.data_ptr() % 16 == 0 and n % 8 == 0 and k % bo == 0
+    return (
+        not C.INTERPRETED.value and C.HAS_HOST_TD and w2.is_cuda and w2.dtype == torch.bfloat16
+        and w2.dim() == 3 and w2.is_contiguous() and w2.data_ptr() % 16 == 0
+        and w2.shape[2] % 8 == 0 and w2.shape[1] % bo == 0 and C.is_sm90_plus(w2.device.index or 0)
+    )  # fmt: skip
 
 
 def can_use_prefill_tma(x: torch.Tensor, w13: torch.Tensor, w2: torch.Tensor) -> bool:
-    if C.INTERPRETED.value or not C.HAS_HOST_TD:
-        return False
-    if not (
-        x.is_cuda and x.dtype == w13.dtype == w2.dtype == torch.bfloat16
-        and x.dim() == 2 and w13.dim() == 3 and w2.dim() == 3
-        and w13.is_contiguous() and w2.is_contiguous()
-        and w13.data_ptr() % 16 == 0 and w2.data_ptr() % 16 == 0
+    if (
+        C.INTERPRETED.value or not C.HAS_HOST_TD or not x.is_cuda or x.dim() != 2 or w13.dim() != 3 or w2.dim() != 3
+        or not (x.dtype == w13.dtype == w2.dtype == torch.bfloat16) or not (w13.is_contiguous() and w2.is_contiguous())
+        or w13.data_ptr() % 16 != 0 or w2.data_ptr() % 16 != 0
     ):  # fmt: skip
         return False
     e, two_n, k = w13.shape
     n = w2.shape[2]
     return w2.shape == (e, k, n) and two_n == 2 * n and x.shape[1] == k and k % 128 == 0 and n % 8 == 0 and C.is_sm90_plus(x.device.index or 0)  # fmt: skip
-
-
-@triton.jit
-def _gelu_tanh_f32(gate, BETA: tl.constexpr, KAPPA: tl.constexpr):
-    inner = BETA * (gate + KAPPA * (gate * gate * gate))
-    if not C.INTERPRETED:
-        t = tl.inline_asm_elementwise("tanh.approx.f32 $0, $1;", "=f,f", [inner], dtype=tl.float32, is_pure=True, pack=1)  # fmt: skip
-        return C.to_bf16_f32(0.5 * gate * (1.0 + t))
-    return C.to_bf16_f32(tl.math.div_rn(gate, 1.0 + tl.exp(-2.0 * inner)))
 
 
 @triton.jit
@@ -103,7 +88,7 @@ def _p10m_align_kernel(
 def _p10m_gate_up_kernel(
     x_ptr, w13_ptr, act_ptr, ecount_ptr, epairs_ptr, bexp_ptr, boff_ptr, meta_ptr,
     N, K, top_k, cap, stride_xm, stride_we, stride_wn, stride_am,
-    BETA: tl.constexpr, KAPPA: tl.constexpr, BM: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr,
+    BM: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr,
     BPE: tl.constexpr, STAGES: tl.constexpr, K_DIV: tl.constexpr, N_DIV: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
@@ -140,7 +125,7 @@ def _p10m_gate_up_kernel(
         acc = C.mma(w, xt, acc)
 
     gate, up = tl.split(tl.permute(tl.reshape(acc, [2, BH, BM]), (1, 2, 0)))
-    act = (_gelu_tanh_f32(C.to_bf16_f32(gate), BETA, KAPPA) * C.to_bf16_f32(up)).to(tl.bfloat16)
+    act = (C.gelu_tanh_f32(C.to_bf16_f32(gate)) * C.to_bf16_f32(up)).to(tl.bfloat16)
     offs_c = t * BH + tl.arange(0, BH)
     act_ptrs = act_ptr + pair[None, :].to(tl.int64) * stride_am + offs_c[:, None]
     sm = live[None, :] if N_DIV else ((offs_c[:, None] < N) & live[None, :])
@@ -184,46 +169,6 @@ def _p10m_down_tma_kl_t1_kernel(
 
 
 @triton.jit
-def _p10m_down_cp_fallback_kernel(
-    act_ptr, w2_ptr, y_ptr, ecount_ptr, epairs_ptr, erw_ptr, bexp_ptr, boff_ptr, meta_ptr,
-    N, K, cap, stride_am, stride_we, stride_wk, stride_ym,
-    BM: tl.constexpr, BO: tl.constexpr, BK2: tl.constexpr, TILES: tl.constexpr,
-    BPE: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
-):  # fmt: skip
-    C.gdc_launch(PDL)
-    g, b = tl.program_id(0), tl.program_id(1)
-    C.gdc_wait(PDL)
-    if b >= tl.load(meta_ptr):
-        return
-    e = tl.load(bexp_ptr + b)
-    cnt = tl.load(ecount_ptr + e)
-    b_off = 0 if BPE == 1 else tl.load(boff_ptr + b)
-    offs_m = b_off + tl.arange(0, BM)
-    live = offs_m < cnt
-    e_base = e * cap
-    pair = tl.load(epairs_ptr + e_base + offs_m, mask=live, other=0, eviction_policy="evict_last")
-    routed = tl.load(erw_ptr + e_base + offs_m, mask=live, other=0.0, eviction_policy="evict_last")
-
-    offs_bo, offs_k = tl.arange(0, BO), tl.arange(0, BK2)
-    w_base = w2_ptr + e.to(tl.int64) * stride_we
-    a_rows = act_ptr + pair[None, :].to(tl.int64) * stride_am
-    y_cols = y_ptr + pair[None, :].to(tl.int64) * stride_ym
-    o_first = g * (TILES * BO)
-
-    for tile in range(0, TILES):
-        offs_o = o_first + tile * BO + offs_bo
-        o_ok = offs_o < K
-        w_rows = w_base + offs_o[:, None] * stride_wk
-        acc = tl.zeros([BO, BM], dtype=tl.float32)
-        for n0 in tl.range(0, N, BK2, num_stages=STAGES):
-            k_ok = offs_k < N - n0
-            w = tl.load(w_rows + n0 + offs_k[None, :], mask=o_ok[:, None] & k_ok[None, :], other=0.0, eviction_policy="evict_first")  # fmt: skip
-            at = tl.load(a_rows + (n0 + offs_k)[:, None], mask=k_ok[:, None] & live[None, :], other=0.0, eviction_policy="evict_last")  # fmt: skip
-            acc = C.mma(w, at, acc)
-        tl.store(y_cols + offs_o[:, None], (acc * routed[None, :]).to(tl.bfloat16), mask=o_ok[:, None] & live[None, :], eviction_policy="evict_last")  # fmt: skip
-
-
-@triton.jit
 def _p10m_slot_sum_kernel(
     y_ptr, out_ptr, top_k, K, stride_ym, stride_om,
     BLOCK: tl.constexpr, TOPK: tl.constexpr, K_DIV: tl.constexpr, TOPK_EXACT: tl.constexpr, PDL: tl.constexpr,
@@ -252,8 +197,7 @@ def _p10m_slot_sum_kernel(
 def _p10m_prefill_gate_up_tma_kernel(
     x_ptr, w13_desc, act_ptr, sorted_ids_ptr, expert_ids_ptr, num_post_ptr,
     N, K, top_k, num_valid_pairs, stride_xm, stride_am,
-    BETA: tl.constexpr, KAPPA: tl.constexpr, BM: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr,
-    GROUP_M: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
+    BM: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr, GROUP_M: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
     pid = tl.program_id(0)
@@ -277,7 +221,7 @@ def _p10m_prefill_gate_up_tma_kernel(
         x = tl.load(x_ptrs + k0, mask=live[:, None], other=0.0, eviction_policy="evict_last")
         ag = tl.dot(x, tl.trans(w13_desc.load([rg, k0])), ag)
         au = tl.dot(x, tl.trans(w13_desc.load([ru, k0])), au)
-    act = (_gelu_tanh_f32(C.to_bf16_f32(ag), BETA, KAPPA) * C.to_bf16_f32(au)).to(tl.bfloat16)
+    act = (C.gelu_tanh_f32(C.to_bf16_f32(ag)) * C.to_bf16_f32(au)).to(tl.bfloat16)
     offs_c = pid_n * BH + tl.arange(0, BH)
     tl.store(act_ptr + safe_pair[:, None].to(tl.int64) * stride_am + offs_c[None, :], act, mask=live[:, None] & (offs_c[None, :] < N))  # fmt: skip
 
@@ -316,22 +260,15 @@ def _p10m_prefill_down_tma_kernel(
 
 def run_prefill_tma(
     x: torch.Tensor, w13: torch.Tensor, w2: torch.Tensor, topk_weights: torch.Tensor, topk_ids: torch.Tensor,
-    out: Optional[torch.Tensor] = None,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:  # fmt: skip
     from vllm.model_executor.layers.fused_moe.moe_align_block_size import moe_align_block_size
 
-    if x.stride(1) != 1:
-        x = x.contiguous()
+    x = x.contiguous() if x.stride(1) != 1 else x
     tw, ti = topk_weights.contiguous(), topk_ids.contiguous()
-    m, k = x.shape
-    e, n = w13.shape[0], w2.shape[2]
-    top_k, pairs = ti.shape[1], m * ti.shape[1]
-    if m <= 768:
-        bm, bh, nw, stages, pdl = 64, 64, 4, 4, True
-    elif m <= 1536 and n >= 128:
-        bm, bh, nw, stages, pdl = 128, 128, 8, 3, False
-    else:
-        bm, bh, nw, stages, pdl = 128, 64, 4, 3, False
+    m, k, e, n, top_k = x.shape[0], x.shape[1], w13.shape[0], w2.shape[2], ti.shape[1]
+    pairs = m * top_k
+    bm, bh, nw, stages, pdl = (64, 64, 4, 4, True) if m <= 768 else ((128, 128, 8, 3, False) if (m <= 1536 and n >= 128) else (128, 64, 4, 3, False))  # fmt: skip
 
     sids, eids, npost = moe_align_block_size(ti, bm, e)
     max_m = sids.shape[0] // bm
@@ -343,16 +280,14 @@ def run_prefill_tma(
     w13_td = C.get_tma_desc(w13.view(e * 2 * n, k), (bh, 64))
     _p10m_prefill_gate_up_tma_kernel[(max_m * triton.cdiv(n, bh),)](
         x, w13_td, act, sids, eids, npost, n, k, top_k, pairs, x.stride(0), act.stride(0),
-        BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BM=bm, BH=bh, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc,
-        num_warps=nw, num_stages=stages,
+        BM=bm, BH=bh, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc, num_warps=nw, num_stages=stages,
     )  # fmt: skip
     w2_td = C.get_tma_desc(w2.view(e * k, n), (128, 64))
     _p10m_prefill_down_tma_kernel[(max_m * (k // 128),)](
         act, w2_td, yb.view(pairs, k), sids, eids, npost, tw.view(-1), n, k, pairs, act.stride(0), k,
         BM=bm, BO=128, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc, num_warps=nw, num_stages=stages, **dep,
     )  # fmt: skip
-    if out is None:
-        out = x.new_empty((m, k))
+    out = x.new_empty((m, k)) if out is None else out
     if top_k in (2, 3, 4, 8) and out.is_contiguous() and hasattr(torch.ops._moe_C, "moe_sum"):
         torch.ops._moe_C.moe_sum(yb, out)
     else:
@@ -362,25 +297,19 @@ def run_prefill_tma(
 
 def run(
     inputs: dict, state=None, bm: int = 16, bk1: int = 128, s1: int = 5, kl_stages: int = 4,
-    bc_sum: int = 256, warps_s: int = 4, pdl: bool = True, out: Optional[torch.Tensor] = None,
+    bc_sum: int = 256, warps_s: int = 4, pdl: bool = True, out: torch.Tensor | None = None,
 ) -> torch.Tensor:  # fmt: skip
-    x = inputs["x"]
-    if x.stride(1) != 1:
-        x = x.contiguous()
-    w13, w2 = inputs["w13"], inputs["w2"]
-    ids = inputs["topk_ids"].contiguous().view(-1)
-    routed = inputs["topk_weights"].contiguous().view(-1)
-    rows, k = x.shape
-    experts, n = w13.shape[0], w2.shape[2]
-    top_k = inputs["topk_ids"].shape[1]
-    pairs = rows * top_k
+    del state
+    x, w13, w2 = inputs["x"], inputs["w13"], inputs["w2"]
+    x = x.contiguous() if x.stride(1) != 1 else x
+    ids, routed = inputs["topk_ids"].contiguous().view(-1), inputs["topk_weights"].contiguous().view(-1)
+    rows, k, experts, n, top_k = x.shape[0], x.shape[1], w13.shape[0], w2.shape[2], inputs["topk_ids"].shape[1]
+    pairs, device = rows * top_k, x.device
     assert rows <= TOKENS and pairs <= PAIRS and w13.stride(2) == 1 and w2.stride(2) == 1
-    device = x.device
 
-    pp = 64 if pairs <= 64 else (128 if pairs <= 128 else (256 if pairs <= 256 else (512 if pairs <= 512 else 1024)))
+    pp = max(64, triton.next_power_of_2(pairs))
     bins = max(EXPERT_BINS, triton.next_power_of_2(experts))
-    bpe = triton.next_power_of_2(triton.cdiv(rows, bm))
-    cap = triton.cdiv(rows, bm) * bm
+    bpe, cap = triton.next_power_of_2(triton.cdiv(rows, bm)), triton.cdiv(rows, bm) * bm
     max_blocks = min(pairs, experts) if bpe == 1 else min(pairs, triton.cdiv(pairs, bm) + min(experts, pairs))
     dep = C.pdl_kwargs(x, enabled=bool(pdl))
     use_gdc = bool(dep)
@@ -393,47 +322,33 @@ def run(
     meta = torch.empty(1, dtype=torch.int32, device=device)
     act = torch.empty((pairs, n), dtype=torch.bfloat16, device=device)
     y_buf = torch.empty((pairs, k), dtype=torch.bfloat16, device=device)
-    if out is None:
-        out = x.new_empty((rows, k))
-    else:
-        assert out.shape == (rows, k) and out.dtype == torch.bfloat16 and out.stride(1) == 1
+    out = x.new_empty((rows, k)) if out is None else out
+    assert out.shape == (rows, k) and out.dtype == torch.bfloat16 and out.stride(1) == 1
 
-    align_warps = 4 if pp >= 1024 else (2 if pp >= 512 else 1)
     _p10m_align_kernel[(experts + 1,)](
         ids, routed, ecount, epairs, erw, bexp, boff, meta, pairs, cap,
-        E=experts, EB=bins, PP=pp, BM=bm, BPE=bpe, PDL=use_gdc, num_warps=align_warps, **dep,
+        E=experts, EB=bins, PP=pp, BM=bm, BPE=bpe, PDL=use_gdc, num_warps=4 if pp >= 1024 else (2 if pp >= 512 else 1), **dep,
     )  # fmt: skip
     _p10m_gate_up_kernel[(max_blocks, triton.cdiv(n, 32))](
         x, w13, act, ecount, epairs, bexp, boff, meta, n, k, top_k, cap,
         x.stride(0), w13.stride(0), w13.stride(1), act.stride(0),
-        BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BM=bm, BH=32, BK=bk1, BPE=bpe, STAGES=s1,
-        K_DIV=(k % bk1) == 0, N_DIV=(n % 32) == 0, PDL=use_gdc, num_warps=4, num_stages=s1, **dep,
+        BM=bm, BH=32, BK=bk1, BPE=bpe, STAGES=s1, K_DIV=(k % bk1) == 0, N_DIV=(n % 32) == 0,
+        PDL=use_gdc, num_warps=4, num_stages=s1, **dep,
     )  # fmt: skip
 
     dn_swap = rows > 16
-    bo = (
-        64
-        if (dn_swap and _can_use_w2_tma(w2, 64))
-        else (128 if _can_use_w2_tma(w2, 128) else (64 if _can_use_w2_tma(w2, 64) else 0))
-    )
+    bo = 64 if (dn_swap and _can_use_w2_tma(w2, 64)) else (128 if _can_use_w2_tma(w2, 128) else (64 if _can_use_w2_tma(w2, 64) else 0))  # fmt: skip
     if bo:
-        bk2, tpb = 64, k // bo
-        w2_td = C.get_tma_desc(w2.view(experts * k, n), (bo, bk2))
-        grid_dn = (max_blocks, tpb) if dn_swap else (tpb, max_blocks)
-        _p10m_down_tma_kl_t1_kernel[grid_dn](
+        tpb, w2_td = k // bo, C.get_tma_desc(w2.view(experts * k, n), (bo, 64))
+        _p10m_down_tma_kl_t1_kernel[(max_blocks, tpb) if dn_swap else (tpb, max_blocks)](
             act, w2_td, y_buf, ecount, epairs, erw, bexp, boff, meta, n, k, cap, act.stride(0), y_buf.stride(0),
-            BM=bm, BO=bo, BK2=bk2, BPE=bpe, STAGES=kl_stages, GRID_SWAP=dn_swap,
+            BM=bm, BO=bo, BK2=64, BPE=bpe, STAGES=kl_stages, GRID_SWAP=dn_swap,
             PDL=use_gdc, num_warps=4, num_stages=kl_stages, **dep,
         )  # fmt: skip
     else:
-        bo_fb = 64
-        tiles2, s2_fb = (4, 4) if rows <= 8 else (11, 3)
-        _p10m_down_cp_fallback_kernel[(triton.cdiv(k, bo_fb * tiles2), max_blocks)](
-            act, w2, y_buf, ecount, epairs, erw, bexp, boff, meta, n, k, cap,
-            act.stride(0), w2.stride(0), w2.stride(1), y_buf.stride(0),
-            BM=bm, BO=bo_fb, BK2=128, TILES=tiles2, BPE=bpe, STAGES=s2_fb,
-            PDL=use_gdc, num_warps=4, num_stages=s2_fb, **dep,
-        )  # fmt: skip
+        for e in ids.unique().tolist():
+            idx = (ids == e).nonzero(as_tuple=True)[0]
+            y_buf[idx] = (act[idx].float() @ w2[e].float().T * routed[idx, None]).to(torch.bfloat16)
 
     topk_p2 = triton.next_power_of_2(top_k)
     _p10m_slot_sum_kernel[(rows, triton.cdiv(k, bc_sum))](

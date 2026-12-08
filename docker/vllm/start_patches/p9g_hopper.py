@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 import triton
 import triton.language as tl
-from _common import HAS_HOST_TD, INTERPRETED, TensorDescriptor, get_tma_desc, rne_bf16, tma_2d_aligned
+from _common import TensorDescriptor, can_use_tma_2d, get_tma_desc, rne_bf16
 
 TARGET = "dense_decode"
 NAME = "p9g-hopper-tma-s1"
@@ -51,11 +51,7 @@ def _plan(m: int, n: int, k: int) -> tuple[int, int, int, int, bool]:
     return (32, 128, 64, 8, False) if (m >= 57 and n <= 4096) else (64, 128, 64, 7, True)
 
 
-def can_use_tma(x: torch.Tensor, w: torch.Tensor, bk: int) -> bool:
-    return (
-        not INTERPRETED.value and HAS_HOST_TD and tma_2d_aligned(x, bk) and tma_2d_aligned(w, bk)
-        and x.shape[1] == w.shape[1] and 1 <= x.shape[0] <= 64
-    )  # fmt: skip
+can_use_tma = can_use_tma_2d
 
 
 def run(
@@ -64,19 +60,13 @@ def run(
 ) -> torch.Tensor:  # fmt: skip
     del state
     x, w = inputs["x"], inputs["w"]
-    if x.stride(1) != 1:
-        x = x.contiguous()
-    m, k = x.shape
-    n = w.shape[0]
+    x = x.contiguous() if x.stride(1) != 1 else x
+    m, k, n = x.shape[0], x.shape[1], w.shape[0]
     bn, bk, mp, stages, swap = _plan(m, n, k)
     if not can_use_tma(x, w, bk):
         res = F.linear(x, w)
-        if out is not None:
-            out.copy_(res)
-            return out
-        return res
-    if out is None:
-        out = torch.empty((m, n), dtype=torch.bfloat16, device=x.device)
+        return out.copy_(res) if out is not None else res
+    out = torch.empty((m, n), dtype=torch.bfloat16, device=x.device) if out is None else out
     maxnreg = maxnreg_m16 if m <= 16 else maxnreg_m32 if m <= 32 else maxnreg_m64
     extra = {"maxnreg": maxnreg} if maxnreg is not None else {}
     _p9g_hopper_tma_kernel[(triton.cdiv(n, bn),)](

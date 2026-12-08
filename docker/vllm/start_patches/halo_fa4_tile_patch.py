@@ -17,20 +17,12 @@ def apply(module) -> None:
     @functools.wraps(stock_fwd)
     def patched_flash_attn_fwd(q, k, v, *args, **kwargs):
         if (
-            is_sm90
-            and not args
-            and q is not None
-            and v is not None
-            and len(q.shape) >= 2
-            and q.shape[-1] == 256
-            and v.shape[-1] == 256
-            and kwargs.get("max_seqlen_q") == 1
-            and kwargs.get("cu_seqlens_q") is not None
-            and kwargs.get("tile_mn") is None
-            and kwargs.get("num_threads", 384) == 384
-            and not kwargs.get("fp8_kv_dequant", False)
+            is_sm90 and not args and q is not None and v is not None and len(q.shape) >= 2
+            and q.shape[-1] == 256 and v.shape[-1] == 256 and kwargs.get("max_seqlen_q") == 1
+            and kwargs.get("cu_seqlens_q") is not None and kwargs.get("tile_mn") is None
+            and kwargs.get("num_threads", 384) == 384 and not kwargs.get("fp8_kv_dequant", False)
             and kwargs.get("block_sparse_tensors") is None
-        ):
+        ):  # fmt: skip
             kwargs["tile_mn"], kwargs["num_threads"], kwargs["intra_wg_overlap"] = (64, 64), 256, False
             STATE["overrides"] += 1
             if STATE["overrides"] == 1:

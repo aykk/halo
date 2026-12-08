@@ -1,54 +1,15 @@
-"""Wave-8 Hopper SM90a Native CUDA Decode Attention & Fused QKV-Norm-RoPE-Cache for Gemma 4 26B-A4B TP=2.
-
-Exact bf16 Q/KV + fp32 softmax/accumulation, deterministic, CUDA-graph safe, zero-seq & NaN safe,
-supporting live vLLM NHD (`stride=(bs*H_kv*2D, 2D, H_kv*2D, 1)`), HND, arbitrary strided 4D KV-cache
-`[num_blocks, H_kv, block_size, 2*D]` (`stride(3) == 1`), and `block_size in (16, 32, 64, 128)`:
-  1. Sliding D=256 (25L, H_q=8, H_kv=4, window=1024, ALL M=1..64, 0 spills):
-     - Unified Hopper 2D TMA (`UINT64 box={128,16}`, 1 TMA/16KB page, `L2::evict_first`)
-       Warp-Specialized `sliding_d256_tma_ws_kernel` (4 consumer warps + 1 TMA producer, 92-93 regs,
-       STAGES=2..4) handling BOTH live vLLM NHD and HND across `bs in (16, 32, 64, 128)` (4.3 TB/s @ M=64).
-  2. Global D=512 K==V w_k-Absorb (5L, H_q=8, H_kv=1, partial_rotary_factor=0.25, 0 spills):
-     - Primary Hopper 2D TMA (`BFLOAT16 box={64,16} SWIZZLE_128B L2_128B L2::evict_first`)
-       Warp-Specialized `global_d512_tma2d_ws_keqv_kernel` (4 MMA + 1 2D-TMA producer, STAGES=3, 126 regs)
-       + 1-wave adaptive PDL `combine_cuda_d512_fast_kernel` (`M<=16: dim3(M,8)x128t`, `M>16: dim3(M,2)x256t`).
-     - Exact SM90 `cp.async.cg` `global_d512_wb_keqv_kernel` fallback for full K+V or strided KV.
-  3. Fused `qkv_norm_rope_cache_cuda_kernel` (D=256 & D=512 K==V, decode + 2.5x prefill, zero Triton JIT).
+"""Hopper SM90a native CUDA decode attention (sliding D=256 NHD/HND 2D-TMA WS, global D=512 K==V 2D-TMA WS +
+cp.async fallback + adaptive PDL combine) and fused QKV-Norm-RoPE-KV-cache for Gemma 4 26B-A4B TP=2.
 """
 
 from __future__ import annotations
 
-try:
-    import fcntl
-except ImportError:
-    fcntl = None
-import os
-from pathlib import Path
-from typing import Optional
-
 import torch
-import torch.utils.cpp_extension as cpp_ext
-from _common import env_flag, is_sm90_plus
+from _common import CUDA_SM90_HDR, load_sm90_cuda_ext
 
-_CUDA_EXT = None
-_CUDA_EXT_FAILED = False
 LAST_SLIDING_BACKEND = ""
 
 _CUDA_SRC = r"""
-#include <torch/extension.h>
-#include <cuda.h>
-#include <cuda_bf16.h>
-#include <cuda_runtime.h>
-#include <c10/cuda/CUDAStream.h>
-#include <stdint.h>
-#include <math.h>
-#include <type_traits>
-#include <unordered_map>
-
-static constexpr float LOG2E_F = 1.4426950408889634f;
-
-__device__ __forceinline__ float fast_exp2f(float x) { float r; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r; }
-__device__ __forceinline__ float fast_log2f(float x) { float r; asm("lg2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r; }
-__device__ __forceinline__ float ld_cg_f32(const float* p) { float v; asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(p)); return v; }
 __device__ __forceinline__ float4 ld_cg_f4(const float* p) {
     float4 v; asm volatile("ld.global.cg.v4.f32 {%0,%1,%2,%3}, [%4];" : "=f"(v.x),"=f"(v.y),"=f"(v.z),"=f"(v.w) : "l"(p)); return v;
 }
@@ -57,31 +18,10 @@ __device__ __forceinline__ void cp_async_cg_16(uint32_t dst, const void* src, in
 }
 __device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::); }
 template <int N> __device__ __forceinline__ void cp_async_wait() { asm volatile("cp.async.wait_group %0;\n" :: "n"(N)); }
-__device__ __forceinline__ uint32_t smem_u32(const void* p) { return static_cast<uint32_t>(__cvta_generic_to_shared(p)); }
-template <int ID, int CNT> __device__ __forceinline__ void bar_sync() { asm volatile("bar.sync %0, %1;\n" :: "n"(ID), "n"(CNT) : "memory"); }
-__device__ __forceinline__ void fence_proxy_async() { asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory"); }
 __device__ __forceinline__ void pdl_launch_dep() { asm volatile("griddepcontrol.launch_dependents;\n" ::: "memory"); }
 __device__ __forceinline__ void pdl_wait() { asm volatile("griddepcontrol.wait;\n" ::: "memory"); }
-__device__ __forceinline__ void mb_init(uint64_t* mb, int cnt) {
-    asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(cnt) : "memory");
-}
-__device__ __forceinline__ void mb_expect_tx(uint64_t* mb, int bytes) {
-    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(bytes) : "memory");
-}
-__device__ __forceinline__ void mb_arrive(uint64_t* mb) {
-    asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];\n" :: "r"(smem_u32(mb)) : "memory");
-}
-__device__ __forceinline__ void mb_wait(uint64_t* mb, int phase) {
-    uint32_t addr = smem_u32(mb);
-    asm volatile("{\n.reg .pred P1;\nLW_%=:\nmbarrier.try_wait.parity.shared::cta.b64 P1, [%0], %1;\n@!P1 bra LW_%=;\n}\n"
-                 :: "r"(addr), "r"(phase) : "memory");
-}
 __device__ __forceinline__ uint64_t make_evict_first_policy() {
     uint64_t p; asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p)); return p;
-}
-__device__ __forceinline__ void tma_load_2d_hint(void* dst, const CUtensorMap* tmap, int c0, int c1, uint64_t* mb, uint64_t hint) {
-    asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%2, %3}], [%4], %5;\n"
-                 :: "r"(smem_u32(dst)), "l"(tmap), "r"(c0), "r"(c1), "r"(smem_u32(mb)), "l"(hint) : "memory");
 }
 __device__ __forceinline__ void ldmatrix_x2(uint32_t& r0, uint32_t& r1, uint32_t a) {
     asm volatile("ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];\n" : "=r"(r0), "=r"(r1) : "r"(a));
@@ -203,10 +143,7 @@ __device__ __forceinline__ void sliding_split_combine_tail(
     reinterpret_cast<uint4*>(o_dst)[0] = pack_bf16x8(acc);
 }
 
-// ============================================================================
-// 1A. Primary Wave-8 Sliding D=256: Unified Hardware 2D-TMA (UINT64 box={128,16},
-//     1 TMA / 16KB page, L2::evict_first) handling BOTH live vLLM NHD & HND & bs=16..128!
-// ============================================================================
+// 1. Sliding D=256: Unified 2D-TMA (UINT64 box={128,16}, L2::evict_first) for NHD & HND, bs=16..128
 template <int STAGES, bool IS_SPLIT, int MIN_BLKS>
 __global__ void __launch_bounds__(160, MIN_BLKS)
 sliding_d256_tma_ws_kernel(
@@ -350,9 +287,7 @@ sliding_d256_tma_ws_kernel(
     }
 }
 
-// ============================================================================
-// 2. Global D=512 Shared Helpers + 2D-TMA WS Primary + cp.async Fallback + Adaptive Combine
-// ============================================================================
+// 2. Global D=512: 2D-TMA WS K==V Primary + cp.async Fallback + Adaptive PDL Combine
 __device__ __forceinline__ void global_wb_schedule(
     const int32_t* __restrict__ seq_lens_ptr, int32_t* __restrict__ req_nsplits_ptr,
     int* s_sched, int* s_wsum, int M, int max_splits, int target_work, int tid, int warp, int lane, int wid
@@ -736,9 +671,7 @@ combine_cuda_d512_fast_kernel(
     }
 }
 
-// ============================================================================
-// 3. Native SM90a Fused QKV-Norm-RoPE-KV-Cache (D=256 & D=512, Decode + 2.5x Prefill)
-// ============================================================================
+// 3. Fused QKV-Norm-RoPE-KV-Cache (D=256 & D=512)
 template <int HEAD_DIM, int WPB>
 __global__ void __launch_bounds__(WPB * 32)
 qkv_norm_rope_cache_cuda_kernel(
@@ -867,44 +800,17 @@ qkv_norm_rope_cache_cuda_kernel(
     }
 }
 
-// ============================================================================
-// Unified Host CUtensorMap Cache, Launchers & Eager SMEM Warmup
-// ============================================================================
-struct KVTmapKey {
-    uintptr_t ptr; uint64_t rows, cols, sb; int mode;
-    bool operator==(const KVTmapKey& o) const { return ptr == o.ptr && rows == o.rows && cols == o.cols && sb == o.sb && mode == o.mode; }
-};
-struct KVTmapHash {
-    size_t operator()(const KVTmapKey& k) const {
-        return std::hash<uintptr_t>{}(k.ptr) ^ (k.rows << 1) ^ (k.cols << 13) ^ (k.sb << 25) ^ (k.mode << 5);
-    }
-};
-static std::unordered_map<KVTmapKey, CUtensorMap, KVTmapHash> g_kv_tmap_cache;
-
+// Host Launchers & Eager SMEM Warmup
 // mode=0: sliding D=256 UINT64 box={128,16} SWIZZLE_NONE; mode=1: global D=512 BF16 box={64,16} SWIZZLE_128B L2_128B
 static inline const CUtensorMap& get_kv_tmap(const void* ptr, uint64_t rows, uint64_t cols, uint64_t sb, int mode) {
-    KVTmapKey key{reinterpret_cast<uintptr_t>(ptr), rows, cols, sb, mode};
-    auto it = g_kv_tmap_cache.find(key);
-    if (it != g_kv_tmap_cache.end()) return it->second;
-    if (g_kv_tmap_cache.size() >= 256) g_kv_tmap_cache.clear();
-    CUtensorMap tm{};
-    cuuint64_t gdim[2] = {cols, rows}, gstr[1] = {sb};
-    cuuint32_t bdim[2] = {mode == 0 ? 128u : 64u, 16u}, estr[2] = {1, 1};
-    CUresult r = cuTensorMapEncodeTiled(
-        &tm, mode == 0 ? CU_TENSOR_MAP_DATA_TYPE_UINT64 : CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, const_cast<void*>(ptr),
-        gdim, gstr, bdim, estr, CU_TENSOR_MAP_INTERLEAVE_NONE,
+    return get_cached_tmap_2d(
+        ptr, rows, cols, sb, 16u, mode == 0 ? 128u : 64u,
+        mode == 0 ? CU_TENSOR_MAP_DATA_TYPE_UINT64 : CU_TENSOR_MAP_DATA_TYPE_BFLOAT16,
         mode == 0 ? CU_TENSOR_MAP_SWIZZLE_NONE : CU_TENSOR_MAP_SWIZZLE_128B,
-        mode == 0 ? CU_TENSOR_MAP_L2_PROMOTION_NONE : CU_TENSOR_MAP_L2_PROMOTION_L2_128B,
-        CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
+        mode == 0 ? CU_TENSOR_MAP_L2_PROMOTION_NONE : CU_TENSOR_MAP_L2_PROMOTION_L2_128B, mode
     );
-    TORCH_CHECK(r == CUDA_SUCCESS, "cuTensorMapEncodeTiled(kv) failed: ", (int)r, " mode=", mode);
-    return g_kv_tmap_cache.emplace(key, tm).first->second;
 }
-
 static inline int bs_to_shift(int bs) { return (bs == 16) ? 4 : ((bs == 32) ? 5 : ((bs == 64) ? 6 : 7)); }
-template <typename K> void set_max_smem(K fn, size_t smem) {
-    if (smem > 44 * 1024) cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
-}
 
 void launch_sliding_tma(
     torch::Tensor q, torch::Tensor kv, torch::Tensor bt, torch::Tensor sl, torch::Tensor out,
@@ -921,11 +827,10 @@ void launch_sliding_tma(
     size_t sm = (size_t)stages * 16384;
     #define RUN_SL_TMA(ST_, SP_, MB_) \
         sliding_d256_tma_ws_kernel<ST_, SP_, MB_><<<dim3(M, H_kv, SP_ ? ns : 1), 160, sm, st>>>( \
-            tm, reinterpret_cast<const __nv_bfloat16*>(q.data_ptr()), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(), \
-            reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), SP_ ? op.data_ptr<float>() : nullptr, \
-            SP_ ? lp.data_ptr<float>() : nullptr, SP_ ? done_cnt.data_ptr<int32_t>() : nullptr, \
-            q.stride(0), q.stride(1), out.stride(0), out.stride(1), bt.stride(0), H_kv, bsm4, btm, \
-            head_c0, blk_rs, head_rs, win, SP_ ? ns : 1, scale * LOG2E_F)
+            tm, _BF(q), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(), _BFM(out), \
+            SP_ ? op.data_ptr<float>() : nullptr, SP_ ? lp.data_ptr<float>() : nullptr, \
+            SP_ ? done_cnt.data_ptr<int32_t>() : nullptr, q.stride(0), q.stride(1), out.stride(0), out.stride(1), \
+            bt.stride(0), H_kv, bsm4, btm, head_c0, blk_rs, head_rs, win, SP_ ? ns : 1, scale * LOG2E_F)
     if (stages == 4 && ns <= 1)      RUN_SL_TMA(4, false, 3);
     else if (stages == 2) { if (ns > 1) RUN_SL_TMA(2, true, 4); else RUN_SL_TMA(2, false, 4); }
     else                  { if (ns > 1) RUN_SL_TMA(3, true, 4); else RUN_SL_TMA(3, false, 4); }
@@ -942,21 +847,18 @@ void launch_global_d512_cuda(
     if (k_eq_v && use_tma) {
         const CUtensorMap& tm = get_kv_tmap(kv.data_ptr(), (uint64_t)nb * bs, 1024, 2048, 1);
         global_d512_tma2d_ws_keqv_kernel<3, 3><<<dim3(target_work), 160, (size_t)3 * 20480 + 2048, st>>>(
-            tm, reinterpret_cast<const __nv_bfloat16*>(q.data_ptr()), reinterpret_cast<const __nv_bfloat16*>(wk.data_ptr()),
-            bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(), reinterpret_cast<__nv_bfloat16*>(out.data_ptr()),
+            tm, _BF(q), _BF(wk), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(), _BFM(out),
             op.data_ptr<float>(), lp.data_ptr<float>(), req_ns.data_ptr<int32_t>(),
             q.stride(0), q.stride(1), out.stride(0), out.stride(1), bt.stride(0), M, bs, bsm4, btm, max_splits, target_work, scale * LOG2E_F);
     } else if (k_eq_v) {
         global_d512_wb_keqv_kernel<3, true, 3><<<dim3(target_work), 128, (size_t)3 * 20480 + 2048, st>>>(
-            reinterpret_cast<const __nv_bfloat16*>(q.data_ptr()), reinterpret_cast<const __nv_bfloat16*>(wk.data_ptr()),
-            reinterpret_cast<const __nv_bfloat16*>(kv.data_ptr()), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(),
-            reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), op.data_ptr<float>(), lp.data_ptr<float>(), req_ns.data_ptr<int32_t>(),
+            _BF(q), _BF(wk), _BF(kv), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(),
+            _BFM(out), op.data_ptr<float>(), lp.data_ptr<float>(), req_ns.data_ptr<int32_t>(),
             q.stride(0), q.stride(1), out.stride(0), out.stride(1), kv.stride(0), kv.stride(2), bt.stride(0), M, bsm4, btm, max_splits, target_work, scale * LOG2E_F);
     } else {
         global_d512_wb_keqv_kernel<2, false, 3><<<dim3(target_work), 128, (size_t)2 * 32768 + 2048, st>>>(
-            reinterpret_cast<const __nv_bfloat16*>(q.data_ptr()), nullptr,
-            reinterpret_cast<const __nv_bfloat16*>(kv.data_ptr()), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(),
-            reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), op.data_ptr<float>(), lp.data_ptr<float>(), req_ns.data_ptr<int32_t>(),
+            _BF(q), nullptr, _BF(kv), bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(),
+            _BFM(out), op.data_ptr<float>(), lp.data_ptr<float>(), req_ns.data_ptr<int32_t>(),
             q.stride(0), q.stride(1), out.stride(0), out.stride(1), kv.stride(0), kv.stride(2), bt.stride(0), M, bsm4, btm, max_splits, target_work, scale * LOG2E_F);
     }
     cudaLaunchAttribute attr{};
@@ -965,11 +867,11 @@ void launch_global_d512_cuda(
     if (M <= 16) {
         cfg.gridDim = dim3(M, 8); cfg.blockDim = dim3(128);
         cudaLaunchKernelEx(&cfg, combine_cuda_d512_fast_kernel<true>, op.data_ptr<float>(), lp.data_ptr<float>(),
-                           req_ns.data_ptr<int32_t>(), reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), out.stride(0), out.stride(1), max_splits);
+                           req_ns.data_ptr<int32_t>(), _BFM(out), out.stride(0), out.stride(1), max_splits);
     } else {
         cfg.gridDim = dim3(M, 2); cfg.blockDim = dim3(256);
         cudaLaunchKernelEx(&cfg, combine_cuda_d512_fast_kernel<false>, op.data_ptr<float>(), lp.data_ptr<float>(),
-                           req_ns.data_ptr<int32_t>(), reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), out.stride(0), out.stride(1), max_splits);
+                           req_ns.data_ptr<int32_t>(), _BFM(out), out.stride(0), out.stride(1), max_splits);
     }
 }
 
@@ -979,20 +881,15 @@ void launch_qkv_norm_rope_cache(
     int num_slots, int64_t s_kv_b, int64_t s_kv_h, int64_t s_kv_t, int64_t s_km, int64_t s_vm,
     int nq, int nkv, int hd, int bs, float eps, bool k_eq_v, bool w_cache, bool w_tens, bool rne_pre
 ) {
-    int M = qkv.size(0), ht = nq + (k_eq_v ? nkv : 2 * nkv);
-    uint32_t fl = (pos.scalar_type() == torch::kInt64 ? 1u : 0u)
-                | (slot.scalar_type() == torch::kInt64 ? 2u : 0u)
+    int M = qkv.size(0), ht = nq + (k_eq_v ? nkv : 2 * nkv), bsh = bs_to_shift(bs);
+    uint32_t fl = (pos.scalar_type() == torch::kInt64 ? 1u : 0u) | (slot.scalar_type() == torch::kInt64 ? 2u : 0u)
                 | (k_eq_v ? 4u : 0u) | (w_cache ? 8u : 0u) | (w_tens ? 16u : 0u) | (rne_pre ? 32u : 0u);
-    int bsh = bs_to_shift(bs);
     auto st = at::cuda::getCurrentCUDAStream().stream();
     #define RUN_QKV(HD_, W_) \
         qkv_norm_rope_cache_cuda_kernel<HD_, W_><<<dim3(M, (ht + W_ - 1) / W_), W_ * 32, 0, st>>>( \
-            reinterpret_cast<const __nv_bfloat16*>(qkv.data_ptr()), reinterpret_cast<const __nv_bfloat16*>(qw.data_ptr()), \
-            reinterpret_cast<const __nv_bfloat16*>(kw.data_ptr()), pos.data_ptr(), \
-            reinterpret_cast<const __nv_bfloat16*>(cs.data_ptr()), reinterpret_cast<__nv_bfloat16*>(q_out.data_ptr()), \
-            reinterpret_cast<__nv_bfloat16*>(kv_cache.data_ptr()), slot.data_ptr(), \
-            reinterpret_cast<__nv_bfloat16*>(k_out.data_ptr()), reinterpret_cast<__nv_bfloat16*>(v_out.data_ptr()), \
-            num_slots, qkv.stride(0), cs.stride(0), q_out.stride(0), s_kv_b, s_kv_h, s_kv_t, s_km, s_vm, eps, nq, nkv, bsh, bs - 1, fl)
+            _BF(qkv), _BF(qw), _BF(kw), pos.data_ptr(), _BF(cs), _BFM(q_out), _BFM(kv_cache), slot.data_ptr(), \
+            _BFM(k_out), _BFM(v_out), num_slots, qkv.stride(0), cs.stride(0), q_out.stride(0), \
+            s_kv_b, s_kv_h, s_kv_t, s_km, s_vm, eps, nq, nkv, bsh, bs - 1, fl)
     if (hd == 256) RUN_QKV(256, 16); else RUN_QKV(512, 3);
     #undef RUN_QKV
 }
@@ -1016,49 +913,15 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 
 
 def get_cuda_ext(*, allow_compile: bool = True):
-    """Load (or compile once with multi-worker file lock) the SM90a CUDA attention + QKV extension."""
-    global _CUDA_EXT, _CUDA_EXT_FAILED
-    if _CUDA_EXT is not None:
-        return _CUDA_EXT
-    if _CUDA_EXT_FAILED or not allow_compile or torch.cuda.is_current_stream_capturing():
-        return None
-    if env_flag("HALO_ATTN_DISABLE_CUDA_EXT") or not is_sm90_plus():
-        _CUDA_EXT_FAILED = True
-        return None
-    try:
-        build_dir = Path(os.environ.get("HALO_ATTN_CUDA_BUILD_DIR", "/tmp/halo_gemma4_attn_v8_ext"))
-        build_dir.mkdir(parents=True, exist_ok=True)
-        with open(build_dir / ".build.lock", "w") as lf:
-            if fcntl is not None:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            prev_arch = os.environ.get("TORCH_CUDA_ARCH_LIST")
-            os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
-            try:
-                _CUDA_EXT = cpp_ext.load_inline(
-                    name="halo_gemma4_attn_v8_ext",
-                    cpp_sources="",
-                    cuda_sources=_CUDA_SRC,
-                    build_directory=str(build_dir),
-                    extra_cuda_cflags=["-O3", "--expt-relaxed-constexpr"],
-                    extra_ldflags=["-lcuda"],
-                    verbose=False,
-                )
-                _CUDA_EXT.warmup_smem()
-            finally:
-                if prev_arch is None:
-                    os.environ.pop("TORCH_CUDA_ARCH_LIST", None)
-                else:
-                    os.environ["TORCH_CUDA_ARCH_LIST"] = prev_arch
-                if fcntl is not None:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-        return _CUDA_EXT
-    except Exception:
-        _CUDA_EXT_FAILED = True
-        return None
+    return load_sm90_cuda_ext(
+        "halo_gemma4_attn_v8_ext", CUDA_SM90_HDR + _CUDA_SRC,
+        disable_env="HALO_ATTN_DISABLE_CUDA_EXT", build_dir_env="HALO_ATTN_CUDA_BUILD_DIR",
+        default_build_dir="/tmp/halo_gemma4_attn_v8_ext",
+        extra_cuda_cflags=("-O3", "--expt-relaxed-constexpr"), allow_compile=allow_compile,
+    )  # fmt: skip
 
 
 def warmup_cuda_ext() -> bool:
-    """Eagerly compile/load the CUDA extension and configure SMEM attributes before CUDA graph capture."""
     return get_cuda_ext(allow_compile=True) is not None
 
 
@@ -1085,7 +948,6 @@ def _paged_attn_fallback(
     q: torch.Tensor, kv_cache: torch.Tensor, block_table: torch.Tensor, seq_lens: torch.Tensor,
     out: torch.Tensor, *, scale: float = 1.0, window_size: int = 0,
 ) -> None:  # fmt: skip
-    """Compact exact PyTorch fallback used only when the SM90a CUDA extension is unavailable."""
     m, h_q, d = q.shape
     _, h_kv, bs, _ = kv_cache.shape
     q_per_kv = h_q // h_kv
@@ -1096,8 +958,7 @@ def _paged_attn_fallback(
         ws = max(0, sl - window_size) if window_size > 0 else 0
         fb, lb = ws // bs, (sl + bs - 1) // bs
         g = kv_cache[block_table[b, fb:lb]].float().transpose(0, 1).reshape(h_kv, -1, 2 * d)
-        ls, le = ws - fb * bs, sl - fb * bs
-        k, v, qf = g[:, ls:le, :d], g[:, ls:le, d:], q[b].float()
+        k, v, qf = g[:, ws - fb * bs : sl - fb * bs, :d], g[:, ws - fb * bs : sl - fb * bs, d:], q[b].float()
         for kh in range(h_kv):
             qh = qf[kh * q_per_kv : (kh + 1) * q_per_kv]
             out[b, kh * q_per_kv : (kh + 1) * q_per_kv] = torch.matmul(
@@ -1109,48 +970,28 @@ def _paged_attn_fallback(
 _SLIDING_TMA_SCHEDULE = ((4, 8, 2), (8, 4, 3), (16, 4, 2), (26, 2, 2), (33, 1, 4), (40, 2, 2), (54, 1, 3))
 
 
-def _pick_tma_sliding_cfg(m: int) -> tuple[int, int]:
-    """Return (num_splits, stages) for Hopper 2D-TMA WS sliding_d256 across M=1..64."""
-    for hi, ns, st in _SLIDING_TMA_SCHEDULE:
-        if m <= hi:
-            return ns, st
-    return 1, 2
-
-
 def _can_use_sliding_tma(kv_cache: torch.Tensor) -> bool:
     nb, h_kv, bs, d2 = kv_cache.shape
     s0, s1, s2, s3 = kv_cache.stride()
     if not (bs in (16, 32, 64, 128) and d2 == 512 and s3 == 1 and kv_cache.data_ptr() % 16 == 0):
         return False
     is_nhd = (
-        s0 == bs * s2
-        and s2 >= 512
-        and (s2 * 2) % 16 == 0
-        and (s1 * 2) % 16 == 0
-        and s1 >= 512
-        and (h_kv - 1) * s1 + 512 <= s2
-        and nb * bs <= 0x7FFFFFFF
-    )
-    is_hnd = s2 == 512 and s1 == bs * 512 and s0 == h_kv * s1 and nb * h_kv * bs <= 0x7FFFFFFF
-    return is_nhd or is_hnd
+        s0 == bs * s2 and s2 >= 512 and s1 >= 512 and (s2 * 2) % 16 == 0 and (s1 * 2) % 16 == 0
+        and (h_kv - 1) * s1 + 512 <= s2 and nb * bs <= 0x7FFFFFFF
+    )  # fmt: skip
+    return is_nhd or (s2 == 512 and s1 == bs * 512 and s0 == h_kv * s1 and nb * h_kv * bs <= 0x7FFFFFFF)
 
 
 def launch_sliding_d256(
     q: torch.Tensor, kv_cache: torch.Tensor, block_table: torch.Tensor, seq_lens: torch.Tensor,
     out: torch.Tensor, ws: DecodeAttnWorkspace, *, scale: float = 1.0, window_size: int = 1024, backend: str = "auto",
 ) -> str:  # fmt: skip
-    """Launch SM90a CUDA Sliding D=256 decode attention (unified NHD/HND 2D-TMA WS primary, bat2 fallback)."""
+    """Launch SM90a CUDA Sliding D=256 decode attention (unified NHD/HND 2D-TMA WS primary)."""
     global LAST_SLIDING_BACKEND
     m, h_q, d = q.shape
     ext = get_cuda_ext(allow_compile=True) if backend != "ref" else None
-    if (
-        ext is not None
-        and h_q == kv_cache.shape[1] * 2
-        and d == 256
-        and m <= ws.max_m
-        and _can_use_sliding_tma(kv_cache)
-    ):
-        num_splits, stages = _pick_tma_sliding_cfg(m)
+    if ext is not None and h_q == kv_cache.shape[1] * 2 and d == 256 and m <= ws.max_m and _can_use_sliding_tma(kv_cache):  # fmt: skip
+        num_splits, stages = next(((ns, st) for hi, ns, st in _SLIDING_TMA_SCHEDULE if m <= hi), (1, 2))
         op, lp = ws.views(m, h_q, num_splits, d) if num_splits > 1 else (ws.out_partial, ws.lse_partial)
         ext.launch_sliding_tma(
             q, kv_cache, block_table, seq_lens, out, op, lp, ws.done_cnt,
@@ -1163,42 +1004,23 @@ def launch_sliding_d256(
     return LAST_SLIDING_BACKEND
 
 
-launch_sliding_d256_v3 = launch_sliding_d256
-
-
-def launch_wb_global_d512_keqv(q, k_norm_weight, kv_cache, block_table, seq_lens, out, ws, *, scale: float = 1.0):
-    launch_wb_global_d512(q, kv_cache, block_table, seq_lens, out, ws, scale=scale, k_norm_weight=k_norm_weight)
-
-
 def _can_use_global_tma(kv_cache: torch.Tensor) -> bool:
     bs = kv_cache.size(2)
-    return (
-        kv_cache.stride(0) == bs * 1024
-        and kv_cache.stride(2) == 1024
-        and kv_cache.stride(3) == 1
-        and kv_cache.data_ptr() % 16 == 0
-        and kv_cache.size(0) * bs <= 0x7FFFFFFF
-    )
+    return kv_cache.stride(0) == bs * 1024 and kv_cache.stride(2) == 1024 and kv_cache.stride(3) == 1 and kv_cache.data_ptr() % 16 == 0 and kv_cache.size(0) * bs <= 0x7FFFFFFF  # fmt: skip
 
 
 def launch_wb_global_d512(
     q: torch.Tensor, kv_cache: torch.Tensor, block_table: torch.Tensor, seq_lens: torch.Tensor,
-    out: torch.Tensor, ws: DecodeAttnWorkspace, *, scale: float = 1.0, k_norm_weight: Optional[torch.Tensor] = None,
+    out: torch.Tensor, ws: DecodeAttnWorkspace, *, scale: float = 1.0, k_norm_weight: torch.Tensor | None = None,
     backend: str = "auto",
 ) -> None:  # fmt: skip
     """Launch SM90a CUDA Global D=512 decode attention (2D-TMA WS primary for K==V M=1..64, cp.async fallback)."""
     m, h_q, d = q.shape
     ext = get_cuda_ext(allow_compile=True) if backend != "ref" else None
     if (
-        ext is not None
-        and h_q == 8
-        and kv_cache.shape[1] == 1
-        and d == 512
-        and m <= ws.max_m
-        and m <= 64
-        and kv_cache.shape[2] in (16, 32, 64, 128)
-        and kv_cache.stride(3) == 1
-    ):
+        ext is not None and h_q == 8 and kv_cache.shape[1] == 1 and d == 512 and m <= min(ws.max_m, 64)
+        and kv_cache.shape[2] in (16, 32, 64, 128) and kv_cache.stride(3) == 1
+    ):  # fmt: skip
         k_eq_v = k_norm_weight is not None
         use_tma = k_eq_v and backend != "cpasync" and _can_use_global_tma(kv_cache)
         max_splits, target_work = (32 if m <= 3 else 16), (132 if m <= 8 else 264)

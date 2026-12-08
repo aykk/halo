@@ -127,60 +127,46 @@ def apply(module) -> None:
         use_p9lm = lm_w is not None and qm_name in ("UnquantizedLinearMethod", "UnquantizedEmbeddingMethod") and p9lm_head.can_use_p9lm(h, lm_w, 64)  # fmt: skip
         need_logits = logprobs_dims is not None
         use_p9lm_ws = (
-            use_p9lm
-            and use_ptx_tanh
+            use_p9lm and use_ptx_tanh
             and p9lm_head.can_use_p9lm_ws(h, lm_w, valid_vocab, 1024, ws, write_logits=need_logits)
             and p9lm_head.get_cuda_ext(allow_compile=not torch.cuda.is_current_stream_capturing()) is not None
-        )
+        )  # fmt: skip
         chunk = 1024 if use_p9lm_ws else 2048
-        common_kw = {"forced_ids": forced_ids, "soft_cap": soft_cap, "use_ptx_tanh": use_ptx_tanh, "chunk": chunk}
+        if not use_p9lm_ws and (need := (valid_vocab + chunk - 1) // chunk) > ws.max_chunks:
+            ws = p9v_tp_fused.get_tp_workspace(h.device, max_chunks=need)
+        tp_kw = {
+            "vocab_start": 0 if tp_size == 1 else vocab_start, "valid_vocab": valid_vocab,
+            "forced_ids": forced_ids, "soft_cap": soft_cap, "use_ptx_tanh": use_ptx_tanh, "chunk": chunk,
+        }  # fmt: skip
 
-        if not use_p9lm:
-            local_logits = lp._apply_head(lm_head, h, None)
+        if use_p9lm and (tp_size > 1 or use_p9lm_ws):
+            logits_out = ws.get_logits_buf(rows, lm_w.shape[0]) if need_logits else None
+            local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(
+                h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
+                out=logits_out, warps=4, write_logits=need_logits, **tp_kw,
+            )  # fmt: skip
+        else:
+            local_logits = p9lm_head.run_lm_head(h, lm_w) if use_p9lm else lp._apply_head(lm_head, h, None)
             if local_logits.dtype != torch.bfloat16 or local_logits.stride(1) != 1:
                 STATE["stock"] += 1
                 return stock_sample(self, hidden_states, input_batch, grammar_output)
+            local_summary, lay = p9v_tp_fused.run_tp_phase1(local_logits, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, **tp_kw)  # fmt: skip
+
         if tp_size == 1:
-            if use_p9lm_ws:
-                logits_out = ws.get_logits_buf(rows, lm_w.shape[0]) if need_logits else None
-                local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(
-                    h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                    out=logits_out, vocab_start=0, valid_vocab=valid_vocab, write_logits=need_logits, **common_kw,
-                )  # fmt: skip
-                if not need_logits:
-                    sampled, logprob, rank = local_summary[:, 3].to(torch.int64), None, None
-                else:
-                    sampled, logprob, rank_f32 = p9v_tp_fused.run_tp_phase2(
-                        local_logits, idx_map, ss.temperature.gpu, local_summary, ws, lay,
-                        tp_size=1, vocab_start=0, valid_vocab=valid_vocab, warps2=2, **common_kw,
-                    )  # fmt: skip
-                    rank = rank_f32[:rows].to(torch.int64)
-            else:
-                if use_p9lm:
-                    local_logits = p9lm_head.run_lm_head(h, lm_w)
-                logits_v = local_logits[:, :valid_vocab] if valid_vocab < local_logits.shape[1] else local_logits
-                out = p9v_tp_fused.run_bf16_single_gpu(logits_v, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, warps2=2, pdl=True, **common_kw)  # fmt: skip
-                sampled, logprob, rank = out["sampled"], out["logprob"], out["rank"]
+            gathered = local_summary
         else:
-            tp_kw = {"vocab_start": vocab_start, "valid_vocab": valid_vocab, **common_kw}
-            if use_p9lm:
-                logits_out = ws.get_logits_buf(rows, lm_w.shape[0]) if need_logits else None
-                local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(
-                    h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                    out=logits_out, warps=4, pre_gumbel=True, write_logits=need_logits, **tp_kw,
-                )  # fmt: skip
-            else:
-                local_summary, lay = p9v_tp_fused.run_tp_phase1(local_logits, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, **tp_kw)  # fmt: skip
             tp_group = get_tp_group()
             comm = tp_group.device_communicator
             gathered = comm.custom_all_gather(local_summary) if hasattr(comm, "custom_all_gather") else None
             if gathered is None:
                 gathered = tp_group.all_gather(local_summary, dim=0)
-            if not need_logits:
-                sampled, logprob, rank = _pick_sampled_from_gathered(gathered, tp_size, rows), None, None
-            else:
-                sampled, logprob, local_rank_f32 = p9v_tp_fused.run_tp_phase2(local_logits, idx_map, ss.temperature.gpu, gathered, ws, lay, tp_size=tp_size, warps2=2, **tp_kw)  # fmt: skip
-                rank = tensor_model_parallel_all_reduce(local_rank_f32)[:rows].to(torch.int64)
+
+        if not need_logits:
+            sampled = local_summary[:, 3].to(torch.int64) if tp_size == 1 else _pick_sampled_from_gathered(gathered, tp_size, rows)  # fmt: skip
+            logprob = rank = None
+        else:
+            sampled, logprob, local_rank_f32 = p9v_tp_fused.run_tp_phase2(local_logits, idx_map, ss.temperature.gpu, gathered, ws, lay, tp_size=tp_size, warps2=2, **tp_kw)  # fmt: skip
+            rank = (local_rank_f32 if tp_size == 1 else tensor_model_parallel_all_reduce(local_rank_f32))[:rows].to(torch.int64)  # fmt: skip
 
         STATE["fused"] += 1
         if STATE["fused"] == 1:
