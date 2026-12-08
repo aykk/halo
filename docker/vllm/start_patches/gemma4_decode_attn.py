@@ -1,14 +1,15 @@
-"""Wave-4 Hopper SM90 Native CUDA Decode Attention for Gemma 4 26B-A4B TP=2.
+"""Wave-5 Hopper SM90 Native CUDA Decode Attention for Gemma 4 26B-A4B TP=2.
 
 Exact bf16 Q/KV + fp32 softmax/accumulation, deterministic, CUDA-graph safe, zero-seq & NaN safe,
 supporting arbitrary 4D KV-cache strides [num_blocks, H_kv, block_size, 2*D] (stride(3) == 1) and
 block_size in (16, 32, 64, 128):
   1. Unified SM90 CUDA Sliding D=256 (25L, H_q=8, H_kv=4, window=1024, ALL M=1..64, zero Triton JIT):
-     split-KV with deterministic in-kernel `ld.global.cg` combine (M<=20, 34..50) and 1-launch sp=1 (M=21..33, 51..64).
+     0-spill 64-reg bat2 splits (M<=16) and 80-reg 24-warp/SM pipelined pbat2 / bat4 schedules
+     (M=17..20 sp=3 pbat2, M=21..33 sp=1 NW=24 pbat2, M=34..49 sp=2 NW=8 pbat2, M=50..64 sp=1 NW=12 bat4).
   2. SM90 CUDA Global D=512 K==V w_k-Absorb (5L, H_q=8, H_kv=1, partial_rotary_factor=0.25):
-     `mma.sync.m16n8k16` + 3-stage `cp.async.cg` + XOR-swizzled SMEM + `ldmatrix` + inline 2-warp WB
-     scheduler + Hopper PDL 4-warp combine. Exploits Gemma 4 NeoX RoPE (rot=[0:64],[256:320];
-     unrot=[64:256],[320:512] where K == V * wk -> -37.5% HBM), plus full K+V (`K_EQ_V=false`).
+     `mma.sync.m16n8k16` + 3-stage `cp.async.cg` + XOR-swizzled SMEM + `ldmatrix` + vectorized `float2`
+     QK reduction + branchless SFU `ex2.approx.ftz.f32` + inline 2-warp WB scheduler + Hopper PDL combine.
+     Exploits Gemma 4 NeoX RoPE (rot=[0:64],[256:320]; unrot=[64:256],[320:512] -> -37.5% HBM), plus full K+V.
 """
 
 from __future__ import annotations
@@ -38,6 +39,12 @@ _CUDA_SRC = r"""
 
 static constexpr float LOG2E_F = 1.4426950408889634f;
 
+__device__ __forceinline__ float fast_exp2f(float x) {
+    float r; asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r;
+}
+__device__ __forceinline__ float fast_log2f(float x) {
+    float r; asm("lg2.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(x)); return r;
+}
 __device__ __forceinline__ uint4 ld_cs_v4(const void* p) {
     uint4 v; asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x),"=r"(v.y),"=r"(v.z),"=r"(v.w) : "l"(p)); return v;
 }
@@ -106,6 +113,70 @@ __device__ __forceinline__ void acc_v2(
         o1[2*i+1] = fmaf(p1b, f1.y, fmaf(p1a, f0.y, o1[2*i+1] * a1));
     }
 }
+__device__ __forceinline__ void step_v1(
+    uint4 k0, uint4 v0, uint4 q0_u, uint4 q1_u, float scale_log2,
+    float& m0, float& l0, float& m1, float& l1, float (&acc0)[8], float (&acc1)[8]
+) {
+    float d0, d1; dot_bf16x8(k0, q0_u, q1_u, d0, d1);
+    #pragma unroll
+    for (int mask = 16; mask >= 1; mask >>= 1) {
+        d0 += __shfl_xor_sync(0xffffffffu, d0, mask); d1 += __shfl_xor_sync(0xffffffffu, d1, mask);
+    }
+    d0 *= scale_log2; d1 *= scale_log2;
+    float m0n = fmaxf(m0, d0), a0 = (l0 == 0.f) ? 0.f : exp2f(m0 - m0n), p0 = exp2f(d0 - m0n);
+    l0 = l0 * a0 + p0; m0 = m0n;
+    float m1n = fmaxf(m1, d1), a1 = (l1 == 0.f) ? 0.f : exp2f(m1 - m1n), p1 = exp2f(d1 - m1n);
+    l1 = l1 * a1 + p1; m1 = m1n;
+    acc_v1(v0, a0, p0, a1, p1, acc0, acc1);
+}
+__device__ __forceinline__ void step_v2(
+    uint4 k0, uint4 v0, uint4 k1, uint4 v1, uint4 q0_u, uint4 q1_u, float scale_log2,
+    float& m0, float& l0, float& m1, float& l1, float (&acc0)[8], float (&acc1)[8]
+) {
+    float d0a, d1a, d0b, d1b;
+    dot_bf16x8(k0, q0_u, q1_u, d0a, d1a); dot_bf16x8(k1, q0_u, q1_u, d0b, d1b);
+    #pragma unroll
+    for (int mask = 16; mask >= 1; mask >>= 1) {
+        d0a += __shfl_xor_sync(0xffffffffu, d0a, mask); d1a += __shfl_xor_sync(0xffffffffu, d1a, mask);
+        d0b += __shfl_xor_sync(0xffffffffu, d0b, mask); d1b += __shfl_xor_sync(0xffffffffu, d1b, mask);
+    }
+    d0a *= scale_log2; d1a *= scale_log2; d0b *= scale_log2; d1b *= scale_log2;
+    float m0n = fmaxf(m0, fmaxf(d0a, d0b)), a0 = (l0 == 0.f) ? 0.f : exp2f(m0 - m0n);
+    float p0a = exp2f(d0a - m0n), p0b = exp2f(d0b - m0n);
+    l0 = l0 * a0 + p0a + p0b; m0 = m0n;
+    float m1n = fmaxf(m1, fmaxf(d1a, d1b)), a1 = (l1 == 0.f) ? 0.f : exp2f(m1 - m1n);
+    float p1a = exp2f(d1a - m1n), p1b = exp2f(d1b - m1n);
+    l1 = l1 * a1 + p1a + p1b; m1 = m1n;
+    acc_v2(v0, v1, a0, p0a, p0b, a1, p1a, p1b, acc0, acc1);
+}
+__device__ __forceinline__ void step_v4(
+    uint4 k0, uint4 v0, uint4 k1, uint4 v1, uint4 k2, uint4 v2, uint4 k3, uint4 v3,
+    uint4 q0_u, uint4 q1_u, float scale_log2,
+    float& m0, float& l0, float& m1, float& l1, float (&acc0)[8], float (&acc1)[8]
+) {
+    float d0a, d1a, d0b, d1b, d0c, d1c, d0d, d1d;
+    dot_bf16x8(k0, q0_u, q1_u, d0a, d1a); dot_bf16x8(k1, q0_u, q1_u, d0b, d1b);
+    dot_bf16x8(k2, q0_u, q1_u, d0c, d1c); dot_bf16x8(k3, q0_u, q1_u, d0d, d1d);
+    #pragma unroll
+    for (int mask = 16; mask >= 1; mask >>= 1) {
+        d0a += __shfl_xor_sync(0xffffffffu, d0a, mask); d1a += __shfl_xor_sync(0xffffffffu, d1a, mask);
+        d0b += __shfl_xor_sync(0xffffffffu, d0b, mask); d1b += __shfl_xor_sync(0xffffffffu, d1b, mask);
+        d0c += __shfl_xor_sync(0xffffffffu, d0c, mask); d1c += __shfl_xor_sync(0xffffffffu, d1c, mask);
+        d0d += __shfl_xor_sync(0xffffffffu, d0d, mask); d1d += __shfl_xor_sync(0xffffffffu, d1d, mask);
+    }
+    d0a *= scale_log2; d1a *= scale_log2; d0b *= scale_log2; d1b *= scale_log2;
+    d0c *= scale_log2; d1c *= scale_log2; d0d *= scale_log2; d1d *= scale_log2;
+    float m0n = fmaxf(m0, fmaxf(fmaxf(d0a, d0b), fmaxf(d0c, d0d)));
+    float a0 = (l0 == 0.f) ? 0.f : exp2f(m0 - m0n);
+    float p0a = exp2f(d0a - m0n), p0b = exp2f(d0b - m0n), p0c = exp2f(d0c - m0n), p0d = exp2f(d0d - m0n);
+    l0 = l0 * a0 + p0a + p0b + p0c + p0d; m0 = m0n;
+    float m1n = fmaxf(m1, fmaxf(fmaxf(d1a, d1b), fmaxf(d1c, d1d)));
+    float a1 = (l1 == 0.f) ? 0.f : exp2f(m1 - m1n);
+    float p1a = exp2f(d1a - m1n), p1b = exp2f(d1b - m1n), p1c = exp2f(d1c - m1n), p1d = exp2f(d1d - m1n);
+    l1 = l1 * a1 + p1a + p1b + p1c + p1d; m1 = m1n;
+    acc_v2(v0, v1, a0, p0a, p0b, a1, p1a, p1b, acc0, acc1);
+    acc_v2(v2, v3, 1.f, p0c, p0d, 1.f, p1c, p1d, acc0, acc1);
+}
 template <int R> __device__ __forceinline__ void cp_async_tile(
     uint32_t dst_u32, const __nv_bfloat16* gbase, int64_t stride_t, int r0, int r_step, int col, int row_stride_u4, int tok_base, int seq_len
 ) {
@@ -118,9 +189,12 @@ template <int R> __device__ __forceinline__ void cp_async_tile(
 }
 
 // ============================================================================
-// 1. Unified Sliding D=256 Batched-2-Token Kernel (0 spills, 64 regs, M=1..64)
+// 1. Unified Sliding D=256 Kernel (0 spills across all 5 instantiations, M=1..64)
+//    MODE 0: 64-reg bat2 (NW=16, 32 split for M<=16)
+//    MODE 1: 80-reg 24-warp/SM bat4 (NW=12 sp=1 for M=50..64)
+//    MODE 2: 80-reg 24-warp/SM software-pipelined pbat2 (NW=24 sp=1 M=21..33; NW=8 sp=2/3 M=17..20, 34..49)
 // ============================================================================
-template <int NUM_WARPS, bool IS_SPLIT, int MIN_BLKS>
+template <int NUM_WARPS, bool IS_SPLIT, int MIN_BLKS, int MODE>
 __global__ void __launch_bounds__(NUM_WARPS * 32, MIN_BLKS)
 sliding_d256_bat2_kernel(
     const __nv_bfloat16* __restrict__ q_ptr, const __nv_bfloat16* __restrict__ kv_ptr,
@@ -165,52 +239,70 @@ sliding_d256_bat2_kernel(
         const int t_init = tok_start + warp;
         float acc0[8] = {}, acc1[8] = {}, m0 = -INFINITY, m1 = -INFINITY, l0 = 0.f, l1 = 0.f;
 
-        const bool const_off = (((2 * NUM_WARPS) & bs_mask) == 0);
-        const __nv_bfloat16* kv_h_base = kv_ptr + (int64_t)kv_h * stride_kv_h + lane * 8;
-        const __nv_bfloat16* base_a = kv_h_base + (const_off ? (int64_t)(t_init & bs_mask) * stride_kv_t : 0);
-        const __nv_bfloat16* base_b = kv_h_base + (const_off ? (int64_t)((t_init + NUM_WARPS) & bs_mask) * stride_kv_t : 0);
-
         int t = t_init;
-        while (t + NUM_WARPS < tok_end) {
-            int64_t phys_a = (int64_t)__ldg(&bt_row[t >> bs_shift]);
-            int64_t phys_b = (int64_t)__ldg(&bt_row[(t + NUM_WARPS) >> bs_shift]);
-            const __nv_bfloat16* pa = base_a + phys_a * stride_kv_b + (const_off ? 0 : (int64_t)(t & bs_mask) * stride_kv_t);
-            const __nv_bfloat16* pb = base_b + phys_b * stride_kv_b + (const_off ? 0 : (int64_t)((t + NUM_WARPS) & bs_mask) * stride_kv_t);
-            uint4 k0 = ld_cs_v4(pa), v0 = ld_cs_v4(pa + 256), k1 = ld_cs_v4(pb), v1 = ld_cs_v4(pb + 256);
-            t += 2 * NUM_WARPS;
-
-            float d0a, d1a, d0b, d1b;
-            dot_bf16x8(k0, q0_u, q1_u, d0a, d1a);
-            dot_bf16x8(k1, q0_u, q1_u, d0b, d1b);
-            #pragma unroll
-            for (int mask = 16; mask >= 1; mask >>= 1) {
-                d0a += __shfl_xor_sync(0xffffffffu, d0a, mask); d1a += __shfl_xor_sync(0xffffffffu, d1a, mask);
-                d0b += __shfl_xor_sync(0xffffffffu, d0b, mask); d1b += __shfl_xor_sync(0xffffffffu, d1b, mask);
+        if constexpr (MODE == 0 || MODE == 1) {
+            // Single-base pointer (zero extra base-reg pressure in 64r bat2 & 80r NW=12 bat4)
+            const bool const_off = ((NUM_WARPS & bs_mask) == 0);
+            const __nv_bfloat16* kv_h_base = kv_ptr + (int64_t)kv_h * stride_kv_h + lane * 8
+                + (const_off ? (int64_t)(t_init & bs_mask) * stride_kv_t : 0);
+            auto tok_ptr = [&](int tt) -> const __nv_bfloat16* {
+                const __nv_bfloat16* p = kv_h_base + (int64_t)__ldg(&bt_row[tt >> bs_shift]) * stride_kv_b;
+                if (!const_off) p += (int64_t)(tt & bs_mask) * stride_kv_t;
+                return p;
+            };
+            if constexpr (MODE == 1) {
+                while (t + 3 * NUM_WARPS < tok_end) {
+                    const __nv_bfloat16 *p0 = tok_ptr(t), *p1 = tok_ptr(t + NUM_WARPS);
+                    const __nv_bfloat16 *p2 = tok_ptr(t + 2 * NUM_WARPS), *p3 = tok_ptr(t + 3 * NUM_WARPS);
+                    uint4 k0 = ld_cs_v4(p0), v0 = ld_cs_v4(p0 + 256), k1 = ld_cs_v4(p1), v1 = ld_cs_v4(p1 + 256);
+                    uint4 k2 = ld_cs_v4(p2), v2 = ld_cs_v4(p2 + 256), k3 = ld_cs_v4(p3), v3 = ld_cs_v4(p3 + 256);
+                    t += 4 * NUM_WARPS;
+                    step_v4(k0, v0, k1, v1, k2, v2, k3, v3, q0_u, q1_u, scale_log2, m0, l0, m1, l1, acc0, acc1);
+                }
             }
-            d0a *= scale_log2; d1a *= scale_log2; d0b *= scale_log2; d1b *= scale_log2;
-            float m0n = fmaxf(m0, fmaxf(d0a, d0b)), a0 = (l0 == 0.f) ? 0.f : exp2f(m0 - m0n);
-            float p0a = exp2f(d0a - m0n), p0b = exp2f(d0b - m0n);
-            l0 = l0 * a0 + p0a + p0b; m0 = m0n;
-            float m1n = fmaxf(m1, fmaxf(d1a, d1b)), a1 = (l1 == 0.f) ? 0.f : exp2f(m1 - m1n);
-            float p1a = exp2f(d1a - m1n), p1b = exp2f(d1b - m1n);
-            l1 = l1 * a1 + p1a + p1b; m1 = m1n;
-            acc_v2(v0, v1, a0, p0a, p0b, a1, p1a, p1b, acc0, acc1);
-        }
-        if (t < tok_end) {
-            const __nv_bfloat16* pa = base_a + (int64_t)__ldg(&bt_row[t >> bs_shift]) * stride_kv_b
-                                    + (const_off ? 0 : (int64_t)(t & bs_mask) * stride_kv_t);
-            uint4 k0 = ld_cs_v4(pa), v0 = ld_cs_v4(pa + 256);
-            float d0, d1; dot_bf16x8(k0, q0_u, q1_u, d0, d1);
-            #pragma unroll
-            for (int mask = 16; mask >= 1; mask >>= 1) {
-                d0 += __shfl_xor_sync(0xffffffffu, d0, mask); d1 += __shfl_xor_sync(0xffffffffu, d1, mask);
+            while (t + NUM_WARPS < tok_end) {
+                const __nv_bfloat16 *pa = tok_ptr(t), *pb = tok_ptr(t + NUM_WARPS);
+                uint4 k0 = ld_cs_v4(pa), v0 = ld_cs_v4(pa + 256), k1 = ld_cs_v4(pb), v1 = ld_cs_v4(pb + 256);
+                t += 2 * NUM_WARPS;
+                step_v2(k0, v0, k1, v1, q0_u, q1_u, scale_log2, m0, l0, m1, l1, acc0, acc1);
             }
-            d0 *= scale_log2; d1 *= scale_log2;
-            float m0n = fmaxf(m0, d0), a0 = (l0 == 0.f) ? 0.f : exp2f(m0 - m0n), p0 = exp2f(d0 - m0n);
-            l0 = l0 * a0 + p0; m0 = m0n;
-            float m1n = fmaxf(m1, d1), a1 = (l1 == 0.f) ? 0.f : exp2f(m1 - m1n), p1 = exp2f(d1 - m1n);
-            l1 = l1 * a1 + p1; m1 = m1n;
-            acc_v1(v0, a0, p0, a1, p1, acc0, acc1);
+            if (t < tok_end) {
+                const __nv_bfloat16* pa = tok_ptr(t);
+                step_v1(ld_cs_v4(pa), ld_cs_v4(pa + 256), q0_u, q1_u, scale_log2, m0, l0, m1, l1, acc0, acc1);
+            }
+        } else {
+            // MODE 2: Software-pipelined bat2 (pbat2) with pair_const hoisting (NW=8 split & NW=24 sp=1)
+            const bool pair_const = (((2 * NUM_WARPS) & bs_mask) == 0);
+            const __nv_bfloat16* kv_h_base = kv_ptr + (int64_t)kv_h * stride_kv_h + lane * 8;
+            const __nv_bfloat16* base_a = kv_h_base + (pair_const ? (int64_t)(t_init & bs_mask) * stride_kv_t : 0);
+            const __nv_bfloat16* base_b = kv_h_base + (pair_const ? (int64_t)((t_init + NUM_WARPS) & bs_mask) * stride_kv_t : 0);
+            auto ptr_a = [&](int tt) -> const __nv_bfloat16* {
+                const __nv_bfloat16* p = base_a + (int64_t)__ldg(&bt_row[tt >> bs_shift]) * stride_kv_b;
+                if (!pair_const) p += (int64_t)(tt & bs_mask) * stride_kv_t;
+                return p;
+            };
+            auto ptr_b = [&](int tt) -> const __nv_bfloat16* {
+                const __nv_bfloat16* p = base_b + (int64_t)__ldg(&bt_row[tt >> bs_shift]) * stride_kv_b;
+                if (!pair_const) p += (int64_t)(tt & bs_mask) * stride_kv_t;
+                return p;
+            };
+            if (t + NUM_WARPS < tok_end) {
+                const __nv_bfloat16 *pa = ptr_a(t), *pb = ptr_b(t + NUM_WARPS);
+                uint4 k0 = ld_cs_v4(pa), v0 = ld_cs_v4(pa + 256), k1 = ld_cs_v4(pb), v1 = ld_cs_v4(pb + 256);
+                t += 2 * NUM_WARPS;
+                while (t + NUM_WARPS < tok_end) {
+                    const __nv_bfloat16 *npa = ptr_a(t), *npb = ptr_b(t + NUM_WARPS);
+                    uint4 nk0 = ld_cs_v4(npa), nv0 = ld_cs_v4(npa + 256), nk1 = ld_cs_v4(npb), nv1 = ld_cs_v4(npb + 256);
+                    t += 2 * NUM_WARPS;
+                    step_v2(k0, v0, k1, v1, q0_u, q1_u, scale_log2, m0, l0, m1, l1, acc0, acc1);
+                    k0 = nk0; v0 = nv0; k1 = nk1; v1 = nv1;
+                }
+                step_v2(k0, v0, k1, v1, q0_u, q1_u, scale_log2, m0, l0, m1, l1, acc0, acc1);
+            }
+            if (t < tok_end) {
+                const __nv_bfloat16* pa = ptr_a(t);
+                step_v1(ld_cs_v4(pa), ld_cs_v4(pa + 256), q0_u, q1_u, scale_log2, m0, l0, m1, l1, acc0, acc1);
+            }
         }
 
         extern __shared__ float s_acc_flat[];
@@ -237,11 +329,12 @@ sliding_d256_bat2_kernel(
             }
         };
 
-        constexpr int STAGE1_W = (NUM_WARPS >= 16) ? (NUM_WARPS / 4) : NUM_WARPS;
-        if constexpr (NUM_WARPS >= 16) {
+        constexpr int GRP = (NUM_WARPS == 12) ? 3 : ((NUM_WARPS >= 16) ? 4 : 1);
+        constexpr int STAGE1_W = NUM_WARPS / GRP;
+        if constexpr (GRP > 1) {
             float gm1 = -INFINITY, gl1 = 0.f, r_f[8] = {};
             int qi = (warp < STAGE1_W) ? 0 : 1, g = warp - qi * STAGE1_W;
-            if (warp < 2 * STAGE1_W) merge_range(qi, g * 4, 4, gm1, gl1, r_f);
+            if (warp < 2 * STAGE1_W) merge_range(qi, g * GRP, GRP, gm1, gl1, r_f);
             __syncthreads();
             if (warp < 2 * STAGE1_W) {
                 if (lane == 0) { s_m[qi][g] = gm1; s_l[qi][g] = gl1; }
@@ -314,7 +407,7 @@ sliding_d256_bat2_kernel(
 }
 
 // ============================================================================
-// 2. Native SM90 CUDA Global D=512 K==V w_k-Absorb (MMA + 3-stage cp.async + PDL)
+// 2. Native SM90 CUDA Global D=512 K==V w_k-Absorb (MMA + 3-stage cp.async + float2 s_qk + SFU ex2 + PDL)
 //    4 warps (128 threads), 128 dims/warp, BLOCK_N=16 (always 1 KV block!), 0 spills!
 // ============================================================================
 template <int NUM_STAGES, bool K_EQ_V, int MIN_BLKS>
@@ -434,7 +527,7 @@ global_d512_wb_keqv_kernel(
     #pragma unroll
     for (int i = 0; i < 16; ++i) { o_acc[i][0] = 0.f; o_acc[i][1] = 0.f; }
     float m_i = -INFINITY, l_i = 0.f;
-    float* s_qk = reinterpret_cast<float*>(smem_raw + NUM_STAGES * STAGE_BYTES);
+    float2* s_qk2 = reinterpret_cast<float2*>(smem_raw + NUM_STAGES * STAGE_BYTES);
     int cur_stage = 0, next_stage = prime % NUM_STAGES;
 
     for (int cur_tile = tile_start; cur_tile < tile_end; ++cur_tile) {
@@ -470,23 +563,33 @@ global_d512_wb_keqv_kernel(
             mma_m16n8k16_top8(s2, s3, q_a0[k16], q_a2[k16], b0h, b1h);
         }
 
-        float* my_sqk = s_qk + (wp * 8 + gid) * 16;
-        my_sqk[t4*2] = s0; my_sqk[t4*2+1] = s1; my_sqk[t4*2+8] = s2; my_sqk[t4*2+9] = s3;
+        // Vectorized float2 SMEM write & 4-warp reduction (4x LDS.64 instead of 8x LDS.32)
+        float2* my_sqk2 = s_qk2 + (wp * 8 + gid) * 8;
+        my_sqk2[t4]     = make_float2(s0, s1);
+        my_sqk2[t4 + 4] = make_float2(s2, s3);
         __syncthreads();
 
-        int col0 = t4 * 2, col2 = col0 + 8, hoff = gid * 16, tbase = cur_tile << 4;
-        auto red4 = [&](int o) { return s_qk[o] + s_qk[128 + o] + s_qk[256 + o] + s_qk[384 + o]; };
-        s0 = (tbase + col0     < seq_len) ? (red4(hoff + col0)     * scale_log2) : -INFINITY;
-        s1 = (tbase + col0 + 1 < seq_len) ? (red4(hoff + col0 + 1) * scale_log2) : -INFINITY;
-        s2 = (tbase + col2     < seq_len) ? (red4(hoff + col2)     * scale_log2) : -INFINITY;
-        s3 = (tbase + col2 + 1 < seq_len) ? (red4(hoff + col2 + 1) * scale_log2) : -INFINITY;
+        int o0 = gid * 8 + t4, o2 = o0 + 4, tbase = cur_tile << 4;
+        float2 r0 = s_qk2[o0], r1 = s_qk2[64 + o0], r2 = s_qk2[128 + o0], r3 = s_qk2[192 + o0];
+        float2 q0 = s_qk2[o2], q1 = s_qk2[64 + o2], q2 = s_qk2[128 + o2], q3 = s_qk2[192 + o2];
+        s0 = (r0.x + r1.x + r2.x + r3.x) * scale_log2;
+        s1 = (r0.y + r1.y + r2.y + r3.y) * scale_log2;
+        s2 = (q0.x + q1.x + q2.x + q3.x) * scale_log2;
+        s3 = (q0.y + q1.y + q2.y + q3.y) * scale_log2;
+        if (tbase + 16 > seq_len) {
+            int col0 = t4 * 2, col2 = col0 + 8;
+            if (tbase + col0     >= seq_len) s0 = -INFINITY;
+            if (tbase + col0 + 1 >= seq_len) s1 = -INFINITY;
+            if (tbase + col2     >= seq_len) s2 = -INFINITY;
+            if (tbase + col2 + 1 >= seq_len) s3 = -INFINITY;
+        }
 
         float rmax = fmaxf(fmaxf(s0, s1), fmaxf(s2, s3));
         rmax = fmaxf(rmax, __shfl_xor_sync(0xffffffffu, rmax, 1));
         rmax = fmaxf(rmax, __shfl_xor_sync(0xffffffffu, rmax, 2));
-        float m_new = fmaxf(m_i, rmax), alpha = (l_i == 0.f) ? 0.f : exp2f(m_i - m_new);
-        float p0 = (s0 > -INFINITY) ? exp2f(s0 - m_new) : 0.f, p1 = (s1 > -INFINITY) ? exp2f(s1 - m_new) : 0.f;
-        float p2 = (s2 > -INFINITY) ? exp2f(s2 - m_new) : 0.f, p3 = (s3 > -INFINITY) ? exp2f(s3 - m_new) : 0.f;
+        float m_new = fmaxf(m_i, rmax), alpha = (l_i == 0.f) ? 0.f : fast_exp2f(m_i - m_new);
+        float p0 = fast_exp2f(s0 - m_new), p1 = fast_exp2f(s1 - m_new);
+        float p2 = fast_exp2f(s2 - m_new), p3 = fast_exp2f(s3 - m_new);
         float psum = (p0 + p1) + (p2 + p3);
         psum += __shfl_xor_sync(0xffffffffu, psum, 1); psum += __shfl_xor_sync(0xffffffffu, psum, 2);
         l_i = l_i * alpha + psum; m_i = m_new;
@@ -529,7 +632,7 @@ global_d512_wb_keqv_kernel(
             *reinterpret_cast<float4*>(dst) = *reinterpret_cast<const float4*>(o_smem + h * 128 + lane * 4);
         }
         if (warp == 0 && tid4 == 0)
-            lse_partial_ptr[((int64_t)b * 8 + groupID) * max_splits + sid] = (l_i > 0.f) ? (m_i + log2f(l_i)) : -INFINITY;
+            lse_partial_ptr[((int64_t)b * 8 + groupID) * max_splits + sid] = (l_i > 0.f) ? (m_i + fast_log2f(l_i)) : -INFINITY;
     }
     pdl_launch_dep();
 }
@@ -551,7 +654,7 @@ combine_cuda_d512_kernel(
     for (int mask = 16; mask >= 1; mask >>= 1) m_max = fmaxf(m_max, __shfl_xor_sync(0xffffffffu, m_max, mask));
     if (m_max == -INFINITY) { reinterpret_cast<uint2*>(o_dst)[0] = make_uint2(0, 0); return; }
 
-    float my_w = (lane < ns && my_lse > -INFINITY) ? exp2f(my_lse - m_max) : 0.f, w_sum = my_w;
+    float my_w = (lane < ns && my_lse > -INFINITY) ? fast_exp2f(my_lse - m_max) : 0.f, w_sum = my_w;
     #pragma unroll
     for (int mask = 16; mask >= 1; mask >>= 1) w_sum += __shfl_xor_sync(0xffffffffu, w_sum, mask);
     float my_wn = my_w / w_sum, a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
@@ -572,10 +675,10 @@ combine_cuda_d512_kernel(
 // ============================================================================
 static inline int bs_to_shift(int bs) { return (bs == 16) ? 4 : ((bs == 32) ? 5 : ((bs == 64) ? 6 : 7)); }
 template <typename K> void set_max_smem(K fn, size_t smem) {
-    if (smem > 48 * 1024) cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+    if (smem > 44 * 1024) cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
 }
 
-template <int NW, bool SPLIT, int MB>
+template <int NW, bool SPLIT, int MB, int MODE>
 void run_sliding_k(
     const torch::Tensor& q, const torch::Tensor& kv, const torch::Tensor& bt, const torch::Tensor& sl,
     torch::Tensor& out, torch::Tensor& op, torch::Tensor& lp, torch::Tensor& done_cnt,
@@ -584,7 +687,7 @@ void run_sliding_k(
     int M = q.size(0), H_kv = kv.size(1), bs = kv.size(2);
     auto stream = at::cuda::getCurrentCUDAStream().stream();
     constexpr size_t smem = (size_t)2 * NW * 8 * 32 * sizeof(float);
-    sliding_d256_bat2_kernel<NW, SPLIT, MB><<<dim3(M, H_kv, num_splits), NW * 32, smem, stream>>>(
+    sliding_d256_bat2_kernel<NW, SPLIT, MB, MODE><<<dim3(M, H_kv, num_splits), NW * 32, smem, stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(q.data_ptr()), reinterpret_cast<const __nv_bfloat16*>(kv.data_ptr()),
         bt.data_ptr<int32_t>(), sl.data_ptr<int32_t>(), reinterpret_cast<__nv_bfloat16*>(out.data_ptr()),
         SPLIT ? op.data_ptr<float>() : nullptr, SPLIT ? lp.data_ptr<float>() : nullptr,
@@ -598,9 +701,11 @@ void launch_sliding_bat2(
     torch::Tensor q, torch::Tensor kv, torch::Tensor bt, torch::Tensor sl, torch::Tensor out,
     torch::Tensor op, torch::Tensor lp, torch::Tensor done_cnt, int win, int ns, int nw, float scale
 ) {
-    if (nw == 32)      (ns == 1 ? run_sliding_k<32,false,1> : run_sliding_k<32,true,1>)(q, kv, bt, sl, out, op, lp, done_cnt, win, ns, scale);
-    else if (nw == 16) (ns == 1 ? run_sliding_k<16,false,2> : run_sliding_k<16,true,2>)(q, kv, bt, sl, out, op, lp, done_cnt, win, ns, scale);
-    else               (ns == 1 ? run_sliding_k<8,false,4>  : run_sliding_k<8,true,4>)(q, kv, bt, sl, out, op, lp, done_cnt, win, ns, scale);
+    if (nw == 24)      run_sliding_k<24, false, 1, 2>(q, kv, bt, sl, out, op, lp, done_cnt, win, 1,  scale);
+    else if (nw == 12) run_sliding_k<12, false, 2, 1>(q, kv, bt, sl, out, op, lp, done_cnt, win, 1,  scale);
+    else if (nw == 32) run_sliding_k<32, true,  1, 0>(q, kv, bt, sl, out, op, lp, done_cnt, win, ns, scale);
+    else if (nw == 16) run_sliding_k<16, true,  2, 0>(q, kv, bt, sl, out, op, lp, done_cnt, win, ns, scale);
+    else               run_sliding_k<8,  true,  3, 2>(q, kv, bt, sl, out, op, lp, done_cnt, win, ns, scale);
 }
 
 template <int STAGES, bool K_EQ_V>
@@ -638,10 +743,10 @@ void launch_global_d512_cuda(
 }
 
 void warmup_smem() {
-    set_max_smem(sliding_d256_bat2_kernel<32, false, 1>, (size_t)2 * 32 * 8 * 32 * sizeof(float));
-    set_max_smem(sliding_d256_bat2_kernel<32, true, 1>,  (size_t)2 * 32 * 8 * 32 * sizeof(float));
-    set_max_smem(global_d512_wb_keqv_kernel<3, true, 3>,  (size_t)3 * 20480 + 2048);
-    set_max_smem(global_d512_wb_keqv_kernel<2, false, 3>, (size_t)2 * 32768 + 2048);
+    set_max_smem(sliding_d256_bat2_kernel<32, true,  1, 0>, (size_t)2 * 32 * 8 * 32 * sizeof(float));
+    set_max_smem(sliding_d256_bat2_kernel<24, false, 1, 2>, (size_t)2 * 24 * 8 * 32 * sizeof(float));
+    set_max_smem(global_d512_wb_keqv_kernel<3, true,  3>,   (size_t)3 * 20480 + 2048);
+    set_max_smem(global_d512_wb_keqv_kernel<2, false, 3>,   (size_t)2 * 32768 + 2048);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -663,14 +768,14 @@ def get_cuda_ext(*, allow_compile: bool = True):
         _CUDA_EXT_FAILED = True
         return None
     try:
-        build_dir = Path(os.environ.get("HALO_ATTN_CUDA_BUILD_DIR", "/tmp/halo_gemma4_attn_v4_ext"))
+        build_dir = Path(os.environ.get("HALO_ATTN_CUDA_BUILD_DIR", "/tmp/halo_gemma4_attn_v5_ext"))
         build_dir.mkdir(parents=True, exist_ok=True)
         with open(build_dir / ".build.lock", "w") as lf:
             if fcntl is not None:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
                 _CUDA_EXT = cpp_ext.load_inline(
-                    name="halo_gemma4_attn_v4_ext",
+                    name="halo_gemma4_attn_v5_ext",
                     cpp_sources="",
                     cuda_sources=_CUDA_SRC,
                     build_directory=str(build_dir),
@@ -735,7 +840,7 @@ def _paged_attn_fallback(
             ).to(out.dtype)
 
 
-_SLIDING_SCHEDULE = ((4, 8, 16), (8, 4, 32), (16, 4, 16), (20, 3, 16), (33, 1, 32), (44, 3, 8), (50, 2, 8))
+_SLIDING_SCHEDULE = ((4, 8, 16), (8, 4, 32), (16, 4, 16), (20, 3, 8), (33, 1, 24), (49, 2, 8))
 
 
 def _pick_cuda_sliding_cfg(m: int) -> tuple[int, int]:
@@ -743,7 +848,7 @@ def _pick_cuda_sliding_cfg(m: int) -> tuple[int, int]:
     for hi, ns, nw in _SLIDING_SCHEDULE:
         if m <= hi:
             return ns, nw
-    return 1, 16
+    return 1, 12
 
 
 def launch_sliding_d256(
