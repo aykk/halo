@@ -48,9 +48,7 @@ def _plan(m: int, n: int, k: int) -> tuple[int, int, int, int, bool]:
         return (64, 256, 16, 5, True) if k % 256 == 0 else (64, 128, 16, 8, True)
     if m <= 32:
         return 64, 128, 32, (9 if k >= 4096 else 8), True
-    if m < 64:
-        return (32, 128, 64, 8, False) if (n <= 2816 and k <= 2048) else (64, 128, 64, 7, True)
-    return (32, 128, 64, (8 if n >= 4096 else 9), False) if n <= 4096 else (64, 128, 64, 7, True)
+    return (32, 128, 64, 8, False) if n <= 4096 else (64, 128, 64, 7, True)
 
 
 def can_use_tma(x: torch.Tensor, w: torch.Tensor, bk: int) -> bool:

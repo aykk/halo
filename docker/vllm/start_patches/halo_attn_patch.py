@@ -33,14 +33,19 @@ K_NORM_BY_LAYER_NAME: dict[str, torch.nn.Module] = {}
 
 
 def warmup(device: torch.device | None = None) -> None:
-    """Eagerly compile the SM90 CUDA attention ext (calling warmup_smem) and allocate workspace before CG capture."""
+    """Eagerly compile SM90 CUDA extensions (calling warmup_smem) and allocate workspace before CG capture."""
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         return
     dev = device if device is not None else torch.device("cuda")
     ws = _get_workspace(dev)
     cuda_ok = gda.warmup_cuda_ext()
+    p9lm_ok = False
+    if "vocab_tp" in halo_start_patches.chosen():
+        import p9lm_head
+
+        p9lm_ok = p9lm_head.warmup_cuda_ext()
     if ws is not None:
-        halo_start_patches.say(f"attn warmup done (dev={dev}, cuda_ext={cuda_ok})")
+        halo_start_patches.say(f"attn warmup done (dev={dev}, cuda_ext={cuda_ok}, p9lm_ws={p9lm_ok})")
 
 
 def _get_workspace(device: torch.device) -> gda.DecodeAttnWorkspace | None:
