@@ -1,17 +1,9 @@
-"""Fused Gemma 4 decode layer + single-AllReduce + multi-stream overlap patch (layer).
-
-Applies zero-graph-break custom ops onto vllm.model_executor.models.gemma4:
-- Gemma4Attention.forward: optional p9g_hopper linear, compact k_eq_v QKV slice, and fused QKV-norm+RoPE+KV-cache.
-- Gemma4DecoderLayer.forward: fused post-attn quad-norm (PDL-chained to o_proj AR), parallel multi-stream
-  Dense MLP (p10d_hopper) || Router + MoE (p10m_hopper, M=1..128) into one packed [2*M, H] AllReduce buffer,
-  and fused post-FFN dual-norm + residual + layer_scalar (+ next input_layernorm).
-- Model init: wires k_eq_v k_norm refs, raises TP=2 FlashInfer MNNVL ONESHOT threshold to 2 MiB (M=64 packed AR),
-  installs H200 prefill MoE configs (M>128), and pre-warms all decode M-buckets to eliminate round-1 drain JIT stalls.
-"""
+"""Fused Gemma 4 decode & prefill layer + single-AllReduce + multi-stream overlap patch (layer)."""
 
 from __future__ import annotations
 
 import math
+import os
 
 import _common as C
 import gemma4_decode_fusion as gf
@@ -21,8 +13,10 @@ import p10m_hopper
 import qkv_norm_rope_cache  # noqa: F401 - registers halo::gemma4_qkv_norm_rope_cache
 import torch
 
-MAX_DECODE_M, MAX_MOE_M = 64, p10m_hopper.TOKENS
-P10D_CONFIG, P10M_CONFIG = p10d_hopper.CONFIGS[0], p10m_hopper.CONFIGS[0]
+MAX_DECODE_M, MAX_MOE_M = 64, p10m_hopper.TOKENS - 1
+P10D_CONFIG, P10D_OVERLAP_CONFIG, P10M_CONFIG = (
+    p10d_hopper.CONFIGS[0], p10d_hopper.OVERLAP_CONFIG, p10m_hopper.CONFIGS[0],
+)  # fmt: skip
 LAYER_TOLERANCE = 2e-2
 _DISABLE_OVERLAP = C.env_flag("HALO_DISABLE_MOE_OVERLAP")
 STATE: dict = {"fused": 0, "attn_fused": 0, "stock": 0}
@@ -72,6 +66,26 @@ def _stock_moe_local(layer_idx: int, h_moe: torch.Tensor, h_router: torch.Tensor
     out.copy_(res[1] if isinstance(res, tuple) else res)
 
 
+def _prefill_moe_local(
+    layer_idx: int, h_moe: torch.Tensor, h_router: torch.Tensor, moe_w13: torch.Tensor, moe_w2: torch.Tensor,
+    per_expert_scale: torch.Tensor, topk: int, out: torch.Tensor,
+) -> None:  # fmt: skip
+    if layer_idx in _LAYER_REGISTRY and p10m_hopper.can_use_prefill_tma(h_moe, moe_w13, moe_w2):
+        from vllm.model_executor.models.gemma4 import gemma4_fused_routing_kernel_triton
+
+        router_logits, _ = _LAYER_REGISTRY[layer_idx][0].proj(h_router)
+        tw, ti = gemma4_fused_routing_kernel_triton(router_logits, topk, per_expert_scale)
+        p10m_hopper.run_prefill_tma(h_moe, moe_w13, moe_w2, tw, ti, out=out)
+        if not torch.compiler.is_compiling() and not torch.cuda.is_current_stream_capturing() and SHADOW["checks"] < _SHADOW.first:  # fmt: skip
+            flag = halo_start_patches.shadow_flag()
+            if flag and os.path.exists(flag):
+                ref = torch.empty_like(out)
+                _stock_moe_local(layer_idx, h_moe, h_router, ref)
+                _SHADOW.record_rel_l2(h_moe.shape[0], out, ref)
+        return
+    _stock_moe_local(layer_idx, h_moe, h_router, out)
+
+
 def _route_decode(h_router: torch.Tensor, router_w: torch.Tensor, per_expert_scale: torch.Tensor, topk: int, layer_idx: int):  # fmt: skip
     m = h_router.shape[0]
     if m <= 4:
@@ -89,32 +103,22 @@ def _route_decode(h_router: torch.Tensor, router_w: torch.Tensor, per_expert_sca
 
 @C.custom_op("halo::gemma4_mlp_moe_packed", lambda h_mlp, *_: h_mlp.new_empty((2 * h_mlp.shape[0], h_mlp.shape[1])))
 def op_gemma4_mlp_moe_packed(
-    h_mlp: torch.Tensor,
-    h_moe: torch.Tensor,
-    h_router: torch.Tensor,  # fmt: skip
-    mlp_w13: torch.Tensor,
-    mlp_w2: torch.Tensor,
-    router_w: torch.Tensor,
-    per_expert_scale: torch.Tensor,  # fmt: skip
-    moe_w13: torch.Tensor,
-    moe_w2: torch.Tensor,
-    topk: int,
-    layer_idx: int,  # fmt: skip
-) -> torch.Tensor:
+    h_mlp: torch.Tensor, h_moe: torch.Tensor, h_router: torch.Tensor,
+    mlp_w13: torch.Tensor, mlp_w2: torch.Tensor, router_w: torch.Tensor, per_expert_scale: torch.Tensor,
+    moe_w13: torch.Tensor, moe_w2: torch.Tensor, topk: int, layer_idx: int,
+) -> torch.Tensor:  # fmt: skip
     m, h = h_mlp.shape
     ar_buf = torch.empty((2 * m, h), dtype=h_mlp.dtype, device=h_mlp.device)
     if (
-        1 <= m <= MAX_MOE_M
-        and m * topk <= p10m_hopper.PAIRS
-        and h_mlp.dtype == torch.bfloat16
-        and h_mlp.is_cuda
+        1 <= m <= MAX_MOE_M and m * topk <= p10m_hopper.PAIRS
+        and h_mlp.dtype == torch.bfloat16 and h_mlp.is_cuda
         and (m <= MAX_DECODE_M or layer_idx in _LAYER_REGISTRY)
-    ):
+    ):  # fmt: skip
         use_p10d = m <= MAX_DECODE_M
 
-        def _run_mlp():
+        def _run_mlp(p10d_cfg: dict):
             if use_p10d:
-                p10d_hopper.run({"x": h_mlp, "w13": mlp_w13, "w2": mlp_w2}, None, **P10D_CONFIG, out=ar_buf[:m])
+                p10d_hopper.run({"x": h_mlp, "w13": mlp_w13, "w2": mlp_w2}, None, **p10d_cfg, out=ar_buf[:m])
             else:
                 _stock_dense_mlp_local(h_mlp, mlp_w13, mlp_w2, ar_buf[:m])
 
@@ -127,17 +131,16 @@ def op_gemma4_mlp_moe_packed(
             side_s, ev_go, ev_done = ctx
             ev_go.record(main_s)
             side_s.wait_event(ev_go)
+            _run_moe()
             with torch.cuda.stream(side_s):
-                _run_moe()
+                _run_mlp(P10D_OVERLAP_CONFIG)
                 ev_done.record(side_s)
-            _run_mlp()
             main_s.wait_event(ev_done)
             if not torch.cuda.is_current_stream_capturing():
-                h_moe.record_stream(side_s)
-                h_router.record_stream(side_s)
+                h_mlp.record_stream(side_s)
                 ar_buf.record_stream(side_s)
         else:
-            _run_mlp()
+            _run_mlp(P10D_CONFIG)
             _run_moe()
 
         if use_p10d:
@@ -149,7 +152,7 @@ def op_gemma4_mlp_moe_packed(
     else:
         STATE["stock"] += 1
         _stock_dense_mlp_local(h_mlp, mlp_w13, mlp_w2, ar_buf[:m])
-        _stock_moe_local(layer_idx, h_moe, h_router, ar_buf[m:])
+        _prefill_moe_local(layer_idx, h_moe, h_router, moe_w13, moe_w2, per_expert_scale, topk, ar_buf[m:])
     return ar_buf
 
 
@@ -160,12 +163,9 @@ def _is_eligible_decoder_layer(layer) -> bool:
     re = getattr(experts, "routed_experts", None)
     cfg = getattr(experts, "moe_config", None)
     return (
-        C.is_plain_linear(mlp.gate_up_proj)
-        and C.is_plain_linear(mlp.down_proj)
+        C.is_plain_linear(mlp.gate_up_proj) and C.is_plain_linear(mlp.down_proj)
         and getattr(mlp.down_proj, "input_is_parallel", True) is True
-        and re is not None
-        and hasattr(re, "w13_weight")
-        and hasattr(re, "w2_weight")
+        and re is not None and hasattr(re, "w13_weight") and hasattr(re, "w2_weight")
         and type(getattr(re, "quant_method", None)).__name__ == "UnquantizedFusedMoEMethod"
         and getattr(experts, "shared_experts", None) is None
         and not getattr(experts, "_fused_output_is_reduced", False)
@@ -174,11 +174,11 @@ def _is_eligible_decoder_layer(layer) -> bool:
         and cfg is not None
         and not (cfg.use_ep or cfg.is_sequence_parallel or cfg.is_lora_enabled or cfg.has_bias or cfg.dp_size > 1)
         and not getattr(experts.router, "capture_routed_experts", False)
-    )
+    )  # fmt: skip
 
 
 def _warmup_decode_kernels(layer) -> None:
-    """Pre-compile all decode M-buckets (1..128) & side stream before CUDA graph capture."""
+    """Pre-compile decode M-buckets (1..127), prefill TMA kernels, & side stream before CUDA graph capture."""
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         return
     try:
@@ -199,6 +199,7 @@ def _warmup_decode_kernels(layer) -> None:
             rsc = torch.ones(moe_e, dtype=torch.bfloat16, device=dev)
             w13_m = torch.zeros((moe_e, 2 * moe_n, h), dtype=torch.bfloat16, device=dev)
             w2_m = torch.zeros((moe_e, h, moe_n), dtype=torch.bfloat16, device=dev)
+        p10d_cfg = P10D_CONFIG if _DISABLE_OVERLAP else P10D_OVERLAP_CONFIG
         with torch.inference_mode():
             w1, sc1 = torch.ones(h, dtype=torch.bfloat16, device=dev), torch.ones(1, dtype=torch.bfloat16, device=dev)
             x32, ar64 = torch.zeros((32, h), dtype=torch.bfloat16, device=dev), torch.zeros((64, h), dtype=torch.bfloat16, device=dev)  # fmt: skip
@@ -207,17 +208,22 @@ def _warmup_decode_kernels(layer) -> None:
             gf.gemma4_decode_post_ffn_dual_norm_scale(x32, ar64, None, w1, w1, w1, sc1, w_next_norm=w1)
             for m in (16, 32, 64):
                 xm = torch.zeros((m, h), dtype=torch.bfloat16, device=dev)
-                p10d_hopper.run({"x": xm, "w13": w13_d, "w2": w2_d}, None, **P10D_CONFIG)
+                p10d_hopper.run({"x": xm, "w13": w13_d, "w2": w2_d}, None, **p10d_cfg)
                 gf.gemma4_decode_router_gemm_topk(xm, rw, rsc, topk=topk)
-            for m in (8, 16, 32, 64, 128):
+            for m in (8, 16, 32, 64, 96, 128, 1025):
+                if m >= 128 and not p10m_hopper.can_use_prefill_tma(x32, w13_m, w2_m):
+                    continue
                 xm = torch.zeros((m, h), dtype=torch.bfloat16, device=dev)
                 ti = torch.arange(topk, dtype=torch.int32, device=dev).unsqueeze(0).expand(m, topk).contiguous()
                 tw = torch.full((m, topk), 1.0 / topk, dtype=torch.float32, device=dev)
-                p10m_hopper.run({"x": xm, "w13": w13_m, "w2": w2_m, "topk_weights": tw, "topk_ids": ti}, None, **P10M_CONFIG)  # fmt: skip
+                if m < 128:
+                    p10m_hopper.run({"x": xm, "w13": w13_m, "w2": w2_m, "topk_weights": tw, "topk_ids": ti}, None, **P10M_CONFIG)  # fmt: skip
+                else:
+                    p10m_hopper.run_prefill_tma(xm, w13_m, w2_m, tw, ti)
             torch.cuda.synchronize(dev)
         if not use_real:
             C._TMA_CACHE.clear()
-        halo_start_patches.say(f"layer decode warmup done (dev={dev}, M=1..128, overlap={not _DISABLE_OVERLAP})")
+        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..127+tma, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
     except Exception as exc:
         halo_start_patches.say(f"layer decode warmup skipped: {exc}")
 
@@ -241,7 +247,6 @@ def _configure_tp2_allreduce() -> None:
 def apply(module) -> None:
     from vllm.distributed import tensor_model_parallel_all_reduce
 
-    p10m_hopper.install_prefill_moe_configs()
     stock_model_init = module.Gemma4Model.__init__
     stock_attn_fwd = module.Gemma4Attention.forward
     stock_layer_fwd = module.Gemma4DecoderLayer.forward
@@ -260,24 +265,16 @@ def apply(module) -> None:
             layer._halo_next_layer_ref = (nxt,) if (nxt is not None and _is_eligible_decoder_layer(nxt)) else None
             sa = getattr(layer, "self_attn", None)
             if (
-                sa is not None
-                and not getattr(sa, "is_sliding", True)
-                and not getattr(sa, "is_kv_shared_layer", False)
-                and bool(getattr(sa.config, "attention_k_eq_v", False))
-                and getattr(sa, "head_dim", 0) == 512
+                sa is not None and not getattr(sa, "is_sliding", True) and not getattr(sa, "is_kv_shared_layer", False)
+                and bool(getattr(sa.config, "attention_k_eq_v", False)) and getattr(sa, "head_dim", 0) == 512
                 and getattr(getattr(sa, "rotary_emb", None), "is_neox_style", False)
-                and hasattr(sa, "k_norm")
-                and hasattr(sa, "attn")
-            ):
+                and hasattr(sa, "k_norm") and hasattr(sa, "attn")
+            ):  # fmt: skip
                 cs = getattr(sa.rotary_emb, "cos_sin_cache", None)
                 if (
-                    isinstance(cs, torch.Tensor)
-                    and cs.ndim == 2
-                    and cs.shape[0] > 1
-                    and cs.shape[1] == 512  # fmt: skip
-                    and bool((cs[1, 64:256] == 1.0).all().item())
-                    and bool((cs[1, 320:512] == 0.0).all().item())  # fmt: skip
-                ):
+                    isinstance(cs, torch.Tensor) and cs.ndim == 2 and cs.shape[0] > 1 and cs.shape[1] == 512
+                    and bool((cs[1, 64:256] == 1.0).all().item()) and bool((cs[1, 320:512] == 0.0).all().item())
+                ):  # fmt: skip
                     sa.attn._halo_k_norm_mod_ref = (sa.k_norm,)
                     if (impl := getattr(sa.attn, "impl", None)) is not None:
                         impl._halo_k_norm_mod_ref = (sa.k_norm,)
@@ -300,33 +297,21 @@ def apply(module) -> None:
     def fused_attn_forward(self, positions: torch.Tensor, hidden_states: torch.Tensor, **kwargs) -> torch.Tensor:
         layer_name = getattr(self.attn, "layer_name", None)
         if (
-            layer_name is None
-            or self.is_kv_shared_layer
-            or hidden_states.dtype != torch.bfloat16
-            or not hidden_states.is_cuda
-            or positions.dim() != 1
+            layer_name is None or self.is_kv_shared_layer or hidden_states.dtype != torch.bfloat16
+            or not hidden_states.is_cuda or positions.dim() != 1
             or not getattr(self.rotary_emb, "is_neox_style", False)
             or not (C.is_plain_linear(self.qkv_proj) and C.is_plain_linear(self.o_proj))
             or getattr(self.o_proj, "input_is_parallel", True) is not True
-        ):
+        ):  # fmt: skip
             return stock_attn_fwd(self, positions, hidden_states, **kwargs)
 
         is_k_eq_v = bool(getattr(self.config, "attention_k_eq_v", False)) and not self.is_sliding
         qkv_w = self.qkv_proj.weight[: self.q_size + self.kv_size] if is_k_eq_v else self.qkv_proj.weight
         qkv = torch.ops.halo.gemma4_decode_linear(hidden_states, qkv_w) if use_gemm else torch.nn.functional.linear(hidden_states, qkv_w)  # fmt: skip
         q = torch.ops.halo.gemma4_qkv_norm_rope_cache(
-            qkv,
-            self.q_norm.weight,
-            self.k_norm.weight,
-            positions,
-            self.rotary_emb._match_cos_sin_cache_dtype(qkv),  # fmt: skip
-            self.num_heads,
-            self.num_kv_heads,
-            self.head_dim,
-            self.q_norm.variance_epsilon,
-            is_k_eq_v,
-            layer_name,  # fmt: skip
-        )
+            qkv, self.q_norm.weight, self.k_norm.weight, positions, self.rotary_emb._match_cos_sin_cache_dtype(qkv),
+            self.num_heads, self.num_kv_heads, self.head_dim, self.q_norm.variance_epsilon, is_k_eq_v, layer_name,
+        )  # fmt: skip
         if not torch.compiler.is_compiling() and 1 <= hidden_states.shape[0] <= MAX_DECODE_M:
             STATE["attn_fused"] += 1
             if _SHADOW.should_check(STATE["attn_fused"], torch.cuda.is_current_stream_capturing()):
@@ -358,54 +343,32 @@ def apply(module) -> None:
         res_in = hidden_states
         attn_out = self.self_attn(positions=positions, hidden_states=residual if residual is not None else self.input_layernorm(res_in), **kwargs)  # fmt: skip
         res_mid, h_mlp, h_moe, h_router = torch.ops.halo.gemma4_post_attn_quad_norm(
-            res_in,
-            attn_out,
-            self.post_attention_layernorm.weight,
-            self.pre_feedforward_layernorm.weight,  # fmt: skip
-            self.pre_feedforward_layernorm_2.weight,
-            self.router.scale,
-            float(self.hidden_size**-0.5),  # fmt: skip
-            self.post_attention_layernorm.variance_epsilon,  # fmt: skip
-        )
+            res_in, attn_out, self.post_attention_layernorm.weight, self.pre_feedforward_layernorm.weight,
+            self.pre_feedforward_layernorm_2.weight, self.router.scale, float(self.hidden_size**-0.5),
+            self.post_attention_layernorm.variance_epsilon,
+        )  # fmt: skip
         re = self.experts.routed_experts
         ar_local = torch.ops.halo.gemma4_mlp_moe_packed(
-            h_mlp,
-            h_moe,
-            h_router,
-            self.mlp.gate_up_proj.weight,
-            self.mlp.down_proj.weight,  # fmt: skip
-            self.router.proj.weight,
-            self.router.per_expert_scale,
-            re.w13_weight,
-            re.w2_weight,  # fmt: skip
-            self.experts.moe_config.experts_per_token,
-            self.layer_idx,  # fmt: skip
-        )
+            h_mlp, h_moe, h_router, self.mlp.gate_up_proj.weight, self.mlp.down_proj.weight,
+            self.router.proj.weight, self.router.per_expert_scale, re.w13_weight, re.w2_weight,
+            self.experts.moe_config.experts_per_token, self.layer_idx,
+        )  # fmt: skip
         ar_buf = tensor_model_parallel_all_reduce(ar_local) if (self.mlp.down_proj.reduce_results and self.mlp.down_proj.tp_size > 1) else ar_local  # fmt: skip
 
         next_ref = getattr(self, "_halo_next_layer_ref", None)
         next_layer = next_ref[0] if next_ref is not None else None
         if next_layer is not None:
             out, next_normed = torch.ops.halo.gemma4_post_ffn_dual_norm_scale_next(
-                res_mid,
-                ar_buf,
-                self.post_feedforward_layernorm_1.weight,
-                self.post_feedforward_layernorm_2.weight,  # fmt: skip
-                self.post_feedforward_layernorm.weight,
-                self.layer_scalar,
-                next_layer.input_layernorm.weight,  # fmt: skip
-                self.post_feedforward_layernorm.variance_epsilon,  # fmt: skip
-            )
+                res_mid, ar_buf, self.post_feedforward_layernorm_1.weight, self.post_feedforward_layernorm_2.weight,
+                self.post_feedforward_layernorm.weight, self.layer_scalar, next_layer.input_layernorm.weight,
+                self.post_feedforward_layernorm.variance_epsilon,
+            )  # fmt: skip
         else:
             out = torch.ops.halo.gemma4_post_ffn_dual_norm_scale(
-                res_mid,
-                ar_buf,
-                self.post_feedforward_layernorm_1.weight,
-                self.post_feedforward_layernorm_2.weight,  # fmt: skip
-                self.post_feedforward_layernorm.weight,
-                self.layer_scalar,
-                self.post_feedforward_layernorm.variance_epsilon,  # fmt: skip
-            )
+                res_mid, ar_buf, self.post_feedforward_layernorm_1.weight, self.post_feedforward_layernorm_2.weight,
+                self.post_feedforward_layernorm.weight, self.layer_scalar,
+                self.post_feedforward_layernorm.variance_epsilon,
+            )  # fmt: skip
             next_normed = None
 
         if not torch.compiler.is_compiling() and 1 <= res_in.shape[0] <= MAX_DECODE_M and _SHADOW.should_check(STATE["fused"], torch.cuda.is_current_stream_capturing()):  # fmt: skip
