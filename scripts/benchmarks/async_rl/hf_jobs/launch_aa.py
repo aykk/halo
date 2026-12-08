@@ -2,8 +2,8 @@
 
 usage: python launch_aa.py <name> [--model qwen|gemma] [--config <file under configs/>] [--order "base head ..."]
     [--head-diff] [--env KEY=VALUE]... [--trainer-flavor h200x4] [--server-flavor h200x4] [--servers 2]
-    [--server-flags "..."] [--server-patches fa4,vocab] [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]]
-    [--from-step 3] [--dry-run]
+    [--server-flags "..."] [--server-patches fa4,vocab] [--head-server-flags "..."] [--head-server-patches fa4,vocab]
+    [--timeout 30m] [--server-check] [--one-node h200x8 [--ranks 4]] [--from-step 3] [--dry-run]
 
 --one-node runs servers and trainer in one job of that flavor, the server image's files unpacked beside the trainer's:
 the trainer takes --ranks gpus (default half) and the servers share the rest.
@@ -14,6 +14,7 @@ working tree); without it head is the base (an a/a run).
 --env sets a variable for the whole trainer job, so both sides inherit it.
 --server-patches ships docker/vllm/start_patches/ and loads it in every server, on both sides, as a reasoning-parser
 plugin with HALO_START_PATCHES set to the value.
+--head-server-patches / --head-server-flags apply patches and extra flags to head launches only (base runs stock vLLM).
 """
 
 import base64
@@ -149,10 +150,16 @@ def describe() -> Job:
         f"--logprobs-mode processed_logprobs --enable-prefix-caching {model['serve']} {option('--server-flags', '')}"
     )
     patches = option("--server-patches", "")
-    if patches and not re.fullmatch(r"(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer)(,(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer))*", patches):
-        raise SystemExit(
-            "refused: --server-patches takes comma-separated names from fa4,vocab,vocab_tp,mlp,moe,gemm,attn,layer"
-        )
+    head_patches = option("--head-server-patches", "")
+    head_flags = option("--head-server-flags", "")
+    if patches and head_patches:
+        raise SystemExit("refused: pass either --server-patches or --head-server-patches, not both")
+    patch_re = r"(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer)(,(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer))*"
+    for flag_name, val in (("--server-patches", patches), ("--head-server-patches", head_patches)):
+        if val and not re.fullmatch(patch_re, val):
+            raise SystemExit(
+                f"refused: {flag_name} takes comma-separated names from fa4,vocab,vocab_tp,mlp,moe,gemm,attn,layer"
+            )
     if patches:
         serve_args += f" --reasoning-parser-plugin {PLUGIN}"
     trainer_env = {
@@ -167,6 +174,8 @@ def describe() -> Job:
         "FROM_STEP": option("--from-step", "3"),
         **dict(pair.split("=", 1) for pair in options("--env")),
         **({"HALO_START_PATCHES": patches} if patches else {}),
+        **({"HEAD_SERVER_PATCHES": head_patches, "HEAD_SERVER_PLUGIN": PLUGIN} if head_patches else {}),
+        **({"HEAD_SERVER_FLAGS": head_flags} if head_flags else {}),
     }
     if one_node:
         trainer_env |= {"SERVER_IMAGE": SERVER_IMAGE, "GPUS_PER_SERVER": str(server_gpus // servers)}
@@ -179,7 +188,7 @@ def describe() -> Job:
         one_node=one_node,
         ranks=ranks,
         server_gpus=server_gpus,
-        payload=payload_b64(option("--config", model["config"]), model["templates"], bool(patches)),
+        payload=payload_b64(option("--config", model["config"]), model["templates"], bool(patches or head_patches)),
         overlay=overlay,
         server_script="server_check.py" if "--server-check" in sys.argv else "server_loop.py",
         serve_args=serve_args,
@@ -202,8 +211,9 @@ def main() -> None:
             "jobs", "run", *extra, "--name", f"{group}-vllm", "--flavor", job.server_flavor, "--timeout", timeout,
             "--network-group", group, "--network-alias", "vllm", "--env-file", str(server_file),
             "-e", "VLLM_SERVER_DEV_MODE=1", "-e", f"SERVER_COUNT={servers}", "-e", f"GPUS_PER_SERVER={per_server}",
-            *[part for key in ("HALO_START_PATCHES", "HALO_VOCAB_SHADOW", "HALO_START_SHADOW") if key in job.trainer_env
-              for part in ("-e", f"{key}={job.trainer_env[key]}")],
+            *[part for key in ("HALO_START_PATCHES", "HALO_VOCAB_SHADOW", "HALO_START_SHADOW",
+                               "HEAD_SERVER_PATCHES", "HEAD_SERVER_PLUGIN", "HEAD_SERVER_FLAGS")
+              if key in job.trainer_env for part in ("-e", f"{key}={job.trainer_env[key]}")],
             SERVER_IMAGE, "--",
             "bash", "-c", f"{UNPACK} && exec python3 /tmp/payload/job/{job.server_script} vllm serve {job.serve_args}",
         ]  # fmt: skip

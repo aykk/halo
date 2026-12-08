@@ -43,7 +43,8 @@ if [ -n "${PROBE_ONLY:-}" ]; then
   env "${SERVER_ENV[@]}" "$PY" "$ROOT/usr/local/bin/vllm" serve --help 2>&1 | head -n 60 | cut -c1-300
   exit 0
 fi
-GPU_OFFSET=$RANKS python3 /tmp/payload/job/server_loop.py env "${SERVER_ENV[@]}"   "$PY" "$ROOT/usr/local/bin/vllm" serve "$@" > /tmp/servers.log 2>&1 &
+FA4_FILE="$PACKAGES/vllm/vllm_flash_attn/cute/flash_fwd_sm90.py" GPU_OFFSET=$RANKS \
+  python3 /tmp/payload/job/server_loop.py env "${SERVER_ENV[@]}" "$PY" "$ROOT/usr/local/bin/vllm" serve "$@" > /tmp/servers.log 2>&1 &
 
 export SERVER_HOST=127.0.0.1
 TRAINER_GPUS=$(seq -s, 0 $((RANKS - 1)))
@@ -54,6 +55,7 @@ echo "AA_SERVER_LOG"
 grep -a -E "init engine|Model loading took|Traceback|Error" /tmp/servers.log | cut -c1-300 | sort | uniq -c | sort -rn | head -n 20
 # the start-time bundle (--server-patches): what each process applied, then the vocab shadow's last reports
 echo "AA_SERVER_PATCH"
+grep -a "SERVER_LOOP" /tmp/servers.log | cut -c1-300 | tail -n 30
 grep -a "HALO_START_PATCH" /tmp/servers.log | grep -a -v "vocab shadow" | sed -E 's/.*HALO_START_PATCH pid [0-9]+ //' \
   | cut -c1-300 | sort | uniq -c | head -n 20
 grep -a "vocab shadow" /tmp/servers.log | cut -c1-300 | tail -n 8

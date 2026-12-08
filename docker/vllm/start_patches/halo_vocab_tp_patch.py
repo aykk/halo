@@ -16,8 +16,7 @@ from _common import Shadow
 _COLD_SCAN_BLOCK = 1024
 STATE: dict = {"fused": 0, "stock": 0}
 _SHADOW = Shadow("vocab_tp", STATE, tol=2e-5, first=300, every=10, report_every=100, vocab=True)
-SHADOW = _SHADOW.data
-report = _SHADOW.report
+SHADOW, report = _SHADOW.data, _SHADOW.report
 
 
 def _resolve_head(model):
@@ -32,12 +31,8 @@ def _fail(reason: str):
 
 
 def _can_use_tp_fused(runner, hidden_states: torch.Tensor, input_batch, grammar_output):
-    if (
-        runner.batch_sharder is not None
-        or grammar_output is not None
-        or input_batch.num_reqs <= 0
-        or (input_batch.num_draft_tokens != 0 and runner.rejection_sampler is not None)
-    ):
+    if (runner.batch_sharder is not None or grammar_output is not None or input_batch.num_reqs <= 0
+            or (input_batch.num_draft_tokens != 0 and runner.rejection_sampler is not None)):  # fmt: skip
         return _fail("batch_or_grammar_or_draft")
     sampler = runner.sampler
     if sampler is None or type(sampler).__name__ != "Sampler":
@@ -56,16 +51,9 @@ def _can_use_tp_fused(runner, hidden_states: torch.Tensor, input_batch, grammar_
     lm_head, lp = _resolve_head(runner.model)
     if lm_head is None or lp is None:
         return _fail(f"no_head_on_{type(runner.model).__name__}")
-    if (
-        lp.logits_as_input
-        or lp.scale != 1.0
-        or lp.head_dtype not in (None, hidden_states.dtype)
-        or getattr(lm_head, "bias", None) is not None
-        or lm_head.shard_indices.num_added_elements != 0
-        or lp.org_vocab_size > (1 << 24)
-        or hidden_states.dtype != torch.bfloat16
-        or not hidden_states.is_cuda
-    ):
+    if (lp.logits_as_input or lp.scale != 1.0 or lp.head_dtype not in (None, hidden_states.dtype)
+            or getattr(lm_head, "bias", None) is not None or lm_head.shard_indices.num_added_elements != 0
+            or lp.org_vocab_size > (1 << 24) or hidden_states.dtype != torch.bfloat16 or not hidden_states.is_cuda):  # fmt: skip
         return _fail(f"lp(as_in={lp.logits_as_input},sc={lp.scale},hd={lp.head_dtype},dt={hidden_states.dtype})")
     ss = sampler.sampling_states
     if np.any(ss.min_p.np[idx_np] != 0.0) or np.any(ss.top_k.np[idx_np] != ss.vocab_size) or np.any(ss.top_p.np[idx_np] != 1.0):  # fmt: skip
@@ -85,11 +73,7 @@ def _can_use_tp_fused(runner, hidden_states: torch.Tensor, input_batch, grammar_
 def _run_thinking_budget_forced_ids(tb, idx_mapping: torch.Tensor, ws) -> torch.Tensor:
     rows = idx_mapping.shape[0]
     forced_ids = ws.forced_ids[:rows]
-    s_len, ne_len, e_len = (
-        tb.reasoning_start_token_ids.shape[0],
-        tb.natural_reasoning_end_token_ids.shape[0],
-        tb.reasoning_end_token_ids.shape[0],
-    )
+    s_len, ne_len, e_len = tb.reasoning_start_token_ids.shape[0], tb.natural_reasoning_end_token_ids.shape[0], tb.reasoning_end_token_ids.shape[0]  # fmt: skip
     p9v_tp_fused._thinking_budget_update_and_force_kernel.run(
         forced_ids, idx_mapping, tb.thinking_token_budget.gpu,
         tb.req_states.all_token_ids.gpu, tb.req_states.all_token_ids.gpu.stride(0), tb.req_states.total_len.gpu,
@@ -115,17 +99,14 @@ def apply(module) -> None:
     stock_sample = module.GPUModelRunner.sample
 
     def sample(self, hidden_states, input_batch, grammar_output):
-        eligible, use_tb, logprobs_dims, lm_head, lp, reason = _can_use_tp_fused(
-            self, hidden_states, input_batch, grammar_output
-        )
+        eligible, use_tb, logprobs_dims, lm_head, lp, reason = _can_use_tp_fused(self, hidden_states, input_batch, grammar_output)  # fmt: skip
         if not eligible:
             STATE["stock"] += 1
             if STATE["stock"] <= 3:
                 halo_start_patches.say(f"vocab_tp stock fallback #{STATE['stock']}: {reason}")
             return stock_sample(self, hidden_states, input_batch, grammar_output)
 
-        sampler = self.sampler
-        ss = sampler.sampling_states
+        sampler, ss = self.sampler, self.sampler.sampling_states
         h = hidden_states[input_batch.logits_indices]
         if h.stride(1) != 1:
             h = h.contiguous()
@@ -141,52 +122,28 @@ def apply(module) -> None:
         tb_snap = (tb.cached_last_start.clone(), tb.cached_last_end.clone(), tb.cached_scan_pos.clone()) if (do_shadow and use_tb) else None  # fmt: skip
         forced_ids = _run_thinking_budget_forced_ids(tb, idx_map, ws) if use_tb else None
 
-        vocab_start, valid_vocab, tp_size = (
-            lm_head.shard_indices.org_vocab_start_index,
-            lm_head.shard_indices.num_org_elements,
-            lm_head.tp_size,
-        )
-        lm_w = getattr(lm_head, "weight", None)
-        qm_name = type(getattr(lm_head, "quant_method", None)).__name__
-        use_p9lm = (
-            lm_w is not None
-            and qm_name in ("UnquantizedLinearMethod", "UnquantizedEmbeddingMethod")
-            and p9lm_head.can_use_p9lm(h, lm_w, 64)
-        )
+        vocab_start, valid_vocab, tp_size = lm_head.shard_indices.org_vocab_start_index, lm_head.shard_indices.num_org_elements, lm_head.tp_size  # fmt: skip
+        lm_w, qm_name = getattr(lm_head, "weight", None), type(getattr(lm_head, "quant_method", None)).__name__
+        use_p9lm = lm_w is not None and qm_name in ("UnquantizedLinearMethod", "UnquantizedEmbeddingMethod") and p9lm_head.can_use_p9lm(h, lm_w, 64)  # fmt: skip
+        common_kw = {"forced_ids": forced_ids, "soft_cap": soft_cap, "use_ptx_tanh": use_ptx_tanh, "chunk": 2048}
 
+        if not use_p9lm:
+            local_logits = lp._apply_head(lm_head, h, None)
+            if local_logits.dtype != torch.bfloat16 or local_logits.stride(1) != 1:
+                STATE["stock"] += 1
+                return stock_sample(self, hidden_states, input_batch, grammar_output)
         if tp_size == 1:
             if use_p9lm:
                 local_logits = p9lm_head.run_lm_head(h, lm_w)
-            else:
-                local_logits = lp._apply_head(lm_head, h, None)
-                if local_logits.dtype != torch.bfloat16 or local_logits.stride(1) != 1:
-                    STATE["stock"] += 1
-                    return stock_sample(self, hidden_states, input_batch, grammar_output)
-            out = p9v_tp_fused.run_bf16_single_gpu(
-                local_logits[:, :valid_vocab] if valid_vocab < local_logits.shape[1] else local_logits,
-                idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                forced_ids=forced_ids, soft_cap=soft_cap, use_ptx_tanh=use_ptx_tanh,
-                chunk=2048, block=2048, warps=4, warps2=2, pdl=True,
-            )  # fmt: skip
+            logits_v = local_logits[:, :valid_vocab] if valid_vocab < local_logits.shape[1] else local_logits
+            out = p9v_tp_fused.run_bf16_single_gpu(logits_v, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, warps2=2, pdl=True, **common_kw)  # fmt: skip
             sampled, logprob, rank = out["sampled"], out["logprob"], out["rank"]
         else:
+            tp_kw = {"vocab_start": vocab_start, "valid_vocab": valid_vocab, **common_kw}
             if use_p9lm:
-                local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(
-                    h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                    vocab_start=vocab_start, valid_vocab=valid_vocab, forced_ids=forced_ids,
-                    soft_cap=soft_cap, use_ptx_tanh=use_ptx_tanh, chunk=2048, warps=4, pre_gumbel=True,
-                )  # fmt: skip
+                local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, pre_gumbel=True, **tp_kw)  # fmt: skip
             else:
-                local_logits = lp._apply_head(lm_head, h, None)
-                if local_logits.dtype != torch.bfloat16 or local_logits.stride(1) != 1:
-                    STATE["stock"] += 1
-                    return stock_sample(self, hidden_states, input_batch, grammar_output)
-                local_summary, lay = p9v_tp_fused.run_tp_phase1(
-                    local_logits, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                    vocab_start=vocab_start, valid_vocab=valid_vocab, forced_ids=forced_ids,
-                    soft_cap=soft_cap, use_ptx_tanh=use_ptx_tanh, chunk=2048, block=2048,
-                    warps=4, atomic_reduce=True, pdl=False,
-                )  # fmt: skip
+                local_summary, lay = p9v_tp_fused.run_tp_phase1(local_logits, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, **tp_kw)  # fmt: skip
             tp_group = get_tp_group()
             comm = tp_group.device_communicator
             gathered = comm.custom_all_gather(local_summary) if hasattr(comm, "custom_all_gather") else None
@@ -195,11 +152,7 @@ def apply(module) -> None:
             if logprobs_dims is None:
                 sampled, logprob, rank = _pick_sampled_from_gathered(gathered, tp_size, rows), None, None
             else:
-                sampled, logprob, local_rank_f32 = p9v_tp_fused.run_tp_phase2(
-                    local_logits, idx_map, ss.temperature.gpu, gathered, ws, lay,
-                    tp_size=tp_size, vocab_start=vocab_start, valid_vocab=valid_vocab,
-                    forced_ids=forced_ids, soft_cap=soft_cap, use_ptx_tanh=use_ptx_tanh, chunk=2048, warps2=2,
-                )  # fmt: skip
+                sampled, logprob, local_rank_f32 = p9v_tp_fused.run_tp_phase2(local_logits, idx_map, ss.temperature.gpu, gathered, ws, lay, tp_size=tp_size, warps2=2, **tp_kw)  # fmt: skip
                 rank = tensor_model_parallel_all_reduce(local_rank_f32)[:rows].to(torch.int64)
 
         STATE["fused"] += 1
@@ -211,41 +164,19 @@ def apply(module) -> None:
                 tb.cached_last_end.copy_(tb_snap[1])
                 tb.cached_scan_pos.copy_(tb_snap[2])
             ref_out, _, _ = stock_sample(self, hidden_states, input_batch, grammar_output)
-            _SHADOW.record_vocab(
-                rows, sampled, logprob, rank,
-                ref_out.sampled_token_ids.view(-1), ref_out.logprobs_tensors.logprobs[:, 0],
-                ref_out.logprobs_tensors.selected_token_ranks,
-            )  # fmt: skip
+            _SHADOW.record_vocab(rows, sampled, logprob, rank, ref_out.sampled_token_ids.view(-1), ref_out.logprobs_tensors.logprobs[:, 0], ref_out.logprobs_tensors.selected_token_ranks)  # fmt: skip
 
         lp_tensors = (
-            LogprobsTensors(
-                logprob_token_ids=sampled.unsqueeze(-1),
-                logprobs=logprob.unsqueeze(-1),
-                selected_token_ranks=rank,
-                cu_num_generated_tokens=None,
-                cu_num_generated_tokens_tensor=None,
-            )
-            if logprobs_dims is not None
-            else None
-        )
+            LogprobsTensors(logprob_token_ids=sampled.unsqueeze(-1), logprobs=logprob.unsqueeze(-1), selected_token_ranks=rank, cu_num_generated_tokens=None, cu_num_generated_tokens_tensor=None)
+            if logprobs_dims is not None else None
+        )  # fmt: skip
         num_sampled, num_rejected = get_num_sampled_and_rejected(
-            input_batch.seq_lens.new_ones(input_batch.num_reqs),
-            input_batch.seq_lens,
-            input_batch.cu_num_logits,
-            input_batch.idx_mapping,
-            sampler.req_states.prefill_len.gpu,
-        )
+            input_batch.seq_lens.new_ones(input_batch.num_reqs), input_batch.seq_lens,
+            input_batch.cu_num_logits, input_batch.idx_mapping, sampler.req_states.prefill_len.gpu,
+        )  # fmt: skip
         return (
-            SamplerOutput(
-                sampled_token_ids=sampled.view(-1, 1),
-                logprobs_tensors=lp_tensors,
-                num_nans=None,
-                num_sampled=num_sampled,
-                num_rejected=num_rejected,
-                sampling_mask_tensors=None,
-            ),
-            num_sampled,
-            num_rejected,
-        )
+            SamplerOutput(sampled_token_ids=sampled.view(-1, 1), logprobs_tensors=lp_tensors, num_nans=None, num_sampled=num_sampled, num_rejected=num_rejected, sampling_mask_tensors=None),
+            num_sampled, num_rejected,
+        )  # fmt: skip
 
     module.GPUModelRunner.sample = sample

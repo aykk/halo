@@ -77,7 +77,8 @@ healthy() {
 }
 
 fresh_servers() {
-  curl -sf -m 120 "$CONTROL/restart" >/dev/null || return 1
+  local side=${1:-}
+  curl -sf -m 120 "$CONTROL/restart${side:+?side=$side}" >/dev/null || return 1
   sleep 5
   # SERVER_WAIT caps the wait in seconds: a server that hangs at start costs no more than that
   for _ in $(seq 1 $(( ${SERVER_WAIT:-1200} / 5 ))); do
@@ -103,7 +104,7 @@ for side in $ORDER; do
   echo "AA_SERVER_START_UTC $i $(date -u +%m-%d) $(date -u +%T)"
   if [ -n "${OVERLAP_START:-}" ]; then
     # the trainer starts beside the fresh servers and waits for them itself, through rollout_connection_timeout
-    curl -sf -m 120 "$CONTROL/restart" >/dev/null || fail "servers did not restart before launch $i"
+    curl -sf -m 120 "$CONTROL/restart?side=$side" >/dev/null || fail "servers did not restart before launch $i"
     # a server that dies or hangs at start stops the trainer at once, not after its 900 s wait
     (
       for _ in $(seq 1 $(( ${SERVER_WAIT:-1200} / 2 ))); do
@@ -116,7 +117,7 @@ for side in $ORDER; do
     ) &
     ready_watch=$! overlap="--rollout_connection_timeout=900"
   else
-    fresh_servers || fail "servers not healthy before launch $i"
+    fresh_servers "$side" || fail "servers not healthy before launch $i"
     echo "AA_SERVERS_READY $i $(( $(date +%s) - server_start ))"
     ready_watch="" overlap=""
   fi

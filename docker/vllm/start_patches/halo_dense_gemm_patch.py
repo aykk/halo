@@ -9,23 +9,15 @@ import p9g_hopper
 import torch
 from _common import Shadow, custom_op, is_plain_linear
 
-CONFIG = p9g_hopper.CONFIGS[0]
-MAX_ROWS = 64
+CONFIG, MAX_ROWS = p9g_hopper.CONFIGS[0], 64
 STATE: dict = {"fused": 0, "stock": 0}
 _SHADOW = Shadow("gemm", STATE, tol=2e-2, first=300, every=20, report_every=100)
-SHADOW = _SHADOW.data
-report = _SHADOW.report
+SHADOW, report = _SHADOW.data, _SHADOW.report
 
 
 @custom_op("halo::gemma4_decode_linear", lambda x, w: x.new_empty(x.shape[0], w.shape[0]))
 def gemma4_decode_linear(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-    if not (
-        1 <= x.shape[0] <= MAX_ROWS
-        and x.dim() == 2
-        and x.dtype == w.dtype == torch.bfloat16
-        and x.is_cuda
-        and w.stride(1) == 1
-    ):
+    if not (1 <= x.shape[0] <= MAX_ROWS and x.dim() == 2 and x.dtype == w.dtype == torch.bfloat16 and x.is_cuda and w.stride(1) == 1):  # fmt: skip
         STATE["stock"] += 1
         return torch.nn.functional.linear(x, w)
     out = p9g_hopper.run({"x": x, "w": w}, None, **CONFIG)
@@ -48,20 +40,16 @@ def apply(module) -> None:
             return stock_forward(self, positions, hidden_states, **kwargs)
         if self.is_kv_shared_layer:
             q = torch.ops.halo.gemma4_decode_linear(hidden_states, self.q_proj.weight)
-            q = self.q_norm(q.unflatten(-1, (self.num_heads, self.head_dim))).flatten(-2, -1)
-            q, _ = self.rotary_emb(positions, q, None)
+            q, _ = self.rotary_emb(positions, self.q_norm(q.unflatten(-1, (self.num_heads, self.head_dim))).flatten(-2, -1), None)  # fmt: skip
             attn_output = self.attn(q, None, None)
         else:
-            qkv = torch.ops.halo.gemma4_decode_linear(hidden_states, self.qkv_proj.weight)
-            q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
+            q, k, v = torch.ops.halo.gemma4_decode_linear(hidden_states, self.qkv_proj.weight).split([self.q_size, self.kv_size, self.kv_size], dim=-1)  # fmt: skip
             q = self.q_norm(q.unflatten(-1, (self.num_heads, self.head_dim))).flatten(-2, -1)
             k = self.k_norm(k.unflatten(-1, (self.num_kv_heads, self.head_dim))).flatten(-2, -1)
             q, k = self.rotary_emb(positions, q, k)
             v = self.v_norm(v.unflatten(-1, (self.num_kv_heads, self.head_dim))).flatten(-2, -1)
             attn_output = self.attn(q, k, v)
         output = torch.ops.halo.gemma4_decode_linear(attn_output, self.o_proj.weight)
-        if self.o_proj.reduce_results and self.o_proj.tp_size > 1:
-            output = tensor_model_parallel_all_reduce(output)
-        return output
+        return tensor_model_parallel_all_reduce(output) if (self.o_proj.reduce_results and self.o_proj.tp_size > 1) else output  # fmt: skip
 
     module.Gemma4Attention.forward = forward

@@ -1,8 +1,4 @@
-"""Start-time patches for the Gemma 4 rollout server on stock Halo vLLM 0.32.0 (loaded by halo_start_plugin.py).
-
-HALO_START_PATCHES picks patches (comma-separated; DEFAULT_PATCHES by default). Pure stdlib so sitecustomize.py
-and server_ab.py can import it before torch/vllm load.
-"""
+"""Start-time patches for Gemma 4 rollout server on stock Halo vLLM 0.32.0 (pure stdlib)."""
 
 import importlib
 import importlib.abc
@@ -25,7 +21,7 @@ HOOKS = {
     "attn": {
         "vllm.vllm_flash_attn.cute.interface": "halo_fa4_tile_patch",
         "vllm.v1.attention.backends.flash_attn": "halo_attn_patch",
-    },
+    },  # fmt: skip
     "layer": {"vllm.model_executor.models.gemma4": "halo_gemma4_layer_patch"},
 }
 SHADOW_ENV = ("HALO_START_SHADOW", "HALO_VOCAB_SHADOW")
@@ -46,7 +42,6 @@ def chosen() -> list[str]:
 
 
 def fa4_file() -> Path | None:
-    """Locate the image's flash_fwd_sm90.py without importing vllm."""
     spec = importlib.util.find_spec("vllm")
     return None if spec is None or spec.origin is None else Path(spec.origin).parent / "vllm_flash_attn" / "cute" / "flash_fwd_sm90.py"  # fmt: skip
 
@@ -65,8 +60,7 @@ def fa4_status(text: str) -> str:
 
 def fa4_fixed(text: str) -> str:
     anchor = text.find(FA4_ANCHOR, text.find("BlockInfo(", text.find("def kernel(")))
-    indent = text[text.rfind("\n", 0, anchor) + 1 : anchor]
-    end = anchor + len(FA4_ANCHOR)
+    indent, end = text[text.rfind("\n", 0, anchor) + 1 : anchor], anchor + len(FA4_ANCHOR)
     return text[:end] + "\n" + indent + "num_splits=num_splits," + text[end:]
 
 
@@ -77,8 +71,7 @@ def apply_fa4() -> None:
         return
     try:
         text = source.read_text(encoding="utf-8")
-        status = fa4_status(text)
-        if status == "unfixed":
+        if (status := fa4_status(text)) == "unfixed":
             scratch = source.with_name(f".{source.name}.{os.getpid()}.tmp")
             scratch.write_text(fa4_fixed(text), encoding="utf-8")
             os.replace(scratch, source)
@@ -103,8 +96,6 @@ def run_patch(patch: str, module) -> None:
 
 
 class PatchOnImport(importlib.abc.MetaPathFinder):
-    """Run each patch module's apply(module) right after vLLM executes its target module."""
-
     def __init__(self, patches: dict[str, list[str]]):
         self.pending = {target: list(names) for target, names in patches.items()}
         self.resolving: set[str] = set()
@@ -131,7 +122,6 @@ class PatchOnImport(importlib.abc.MetaPathFinder):
 
 
 def install() -> None:
-    """Install import hooks for the chosen patches once per process."""
     if getattr(sys, "_halo_start_patches", False):
         return
     sys._halo_start_patches = True  # type: ignore[attr-defined]
@@ -153,7 +143,6 @@ def shadow_flag() -> str | None:
 
 
 def shadow_on(shadow: dict, calls: int, report) -> bool:
-    """Poll shadow flag file every FLAG_EVERY calls; emit final report when removed."""
     flag = shadow_flag()
     if flag and calls % FLAG_EVERY == 1:
         was, shadow["on"] = shadow["on"], os.path.exists(flag)
