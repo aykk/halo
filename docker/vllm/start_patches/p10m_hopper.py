@@ -6,6 +6,7 @@ try:
     import fcntl
 except ImportError:
     fcntl = None
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -78,41 +79,57 @@ __device__ __forceinline__ __nv_bfloat16 gelu_mul_bf16(float g_f, float u_f) {
     float inner = 0.7978845608028654f * (gv + 0.044715f * gv * gv * gv);
     return __float2bfloat16(to_bf16_f32(0.5f * gv * (1.0f + tanh_approx_f32(inner))) * uv);
 }
+__device__ __forceinline__ void wgmma_m64n8k16(float (&d)[4], uint64_t da, uint64_t db) {
+    asm volatile(
+        "wgmma.mma_async.sync.aligned.m64n8k16.f32.bf16.bf16 {%0,%1,%2,%3}, %4, %5, 1, 1, 1, 0, 0;\n"
+        : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3]) : "l"(da),"l"(db)
+    );
+}
 __device__ __forceinline__ void wgmma_m64n16k16(float (&d)[8], uint64_t da, uint64_t db) {
     asm volatile(
         "wgmma.mma_async.sync.aligned.m64n16k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7}, %8, %9, 1, 1, 1, 0, 0;\n"
         : "+f"(d[0]),"+f"(d[1]),"+f"(d[2]),"+f"(d[3]),"+f"(d[4]),"+f"(d[5]),"+f"(d[6]),"+f"(d[7]) : "l"(da),"l"(db)
     );
 }
+__device__ __forceinline__ void load_8x64_swiz128(
+    uint8_t* dst_base, const __nv_bfloat16* gptr, int stride_m, const int32_t* s_idx, int cnt, int k0, int tid
+) {
+    if (tid < 64) {
+        int rm = tid >> 3, cu = tid & 7, sc = cu ^ (rm & 7);
+        uint32_t dst = smem_u32(dst_base + (rm * 8 + sc) * 16);
+        if (rm < cnt) cp_async_ca_16(dst, gptr + (int64_t)s_idx[rm] * stride_m + k0 + cu * 8, 16);
+        else cp_async_ca_16(dst, gptr, 0);
+    }
+}
 __device__ __forceinline__ void load_16x64_swiz128(
-    uint8_t* dst_base, const __nv_bfloat16* gptr, int stride_m, const int32_t* s_idx, int cnt, int k0, int K_lim, int tid
+    uint8_t* dst_base, const __nv_bfloat16* gptr, int stride_m, const int32_t* s_idx, int cnt, int k0, int tid
 ) {
     int rm = tid >> 3, cu = tid & 7, sc = cu ^ (rm & 7);
     uint32_t dst = smem_u32(dst_base + (rm * 8 + sc) * 16);
-    int col = k0 + cu * 8;
-    if (rm < cnt && col < K_lim) cp_async_ca_16(dst, gptr + (int64_t)s_idx[rm] * stride_m + col, 16);
+    if (rm < cnt) cp_async_ca_16(dst, gptr + (int64_t)s_idx[rm] * stride_m + k0 + cu * 8, 16);
     else cp_async_ca_16(dst, gptr, 0);
 }
 
-// 100% deterministic SM90a Dual-TMA + WGMMA MoE Gate/Up + GeLU-tanh*Up (BH=32, BK=128, 34 regs, 0 spills).
-template <int STAGES>
-__global__ __launch_bounds__(128, STAGES == 4 ? 2 : 3) void m3_gate_up_pdl_kernel(
+// Deterministic SM90a Decoupled W4_X2 Dual-TMA + Adaptive n8/n16 WGMMA MoE Gate/Up + GeLU-tanh*Up.
+// W_STAGES=4 (64KB) + X_STAGES=2 (8KB) = 73,984B SMEM -> 3 CTAs/SM, 34 regs, 0 spills, early PDL.
+__global__ __launch_bounds__(128, 3) void m3_w4x2_ep_kernel(
     const __nv_bfloat16* __restrict__ x_ptr, const __grid_constant__ CUtensorMap w13_tmap,
     __nv_bfloat16* __restrict__ act_ptr,
     const int32_t* __restrict__ ecount_ptr, const int32_t* __restrict__ epairs_ptr,
     const int32_t* __restrict__ bexp_ptr, const int32_t* __restrict__ boff_ptr, const int32_t* __restrict__ meta_ptr,
-    int N, int K, int cap, int stride_xm, int stride_am
+    int N, int K, int cap, int stride_xm, int stride_am, int bpe
 ) {
     pdl_launch();
-    constexpr int BH = 32, BK_SUB = 64, BK = 128;
+    constexpr int W_STAGES = 4, PREFILL_W = 3, BH = 32, BK_SUB = 64, BK = 128;
     constexpr int W_BOX = BH * BK_SUB * 2, W_HALF_K = 2 * W_BOX, W_BYTES = 2 * W_HALF_K;
     constexpr int X_SUB = 16 * BK_SUB * 2, X_BYTES = 2 * X_SUB;
     extern __shared__ __align__(1024) uint8_t smem_raw[];
     uint8_t* smem_w = smem_raw;
-    uint8_t* smem_x = smem_w + STAGES * W_BYTES;
-    uint64_t* mbar = reinterpret_cast<uint64_t*>(smem_x + STAGES * X_BYTES);
-    int32_t* s_pair = reinterpret_cast<int32_t*>(mbar + STAGES);
+    uint8_t* smem_x = smem_w + W_STAGES * W_BYTES;
+    uint64_t* mbar = reinterpret_cast<uint64_t*>(smem_x + 2 * X_BYTES);
+    int32_t* s_pair = reinterpret_cast<int32_t*>(mbar + W_STAGES);
     int32_t* s_tok = s_pair + 16;
+
     const int b = (int)blockIdx.x, t = (int)blockIdx.y, tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
     uint64_t hint;
     asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(hint));
@@ -120,20 +137,17 @@ __global__ __launch_bounds__(128, STAGES == 4 ? 2 : 3) void m3_gate_up_pdl_kerne
     if (b >= meta_ptr[0]) return;
     if (tid == 0) {
         #pragma unroll
-        for (int s = 0; s < STAGES; ++s) mbarrier_init(&mbar[s], 1);
+        for (int s = 0; s < W_STAGES; ++s) mbarrier_init(&mbar[s], 1);
     }
-    __syncthreads();
-    const int e = bexp_ptr[b], b_off = boff_ptr[b];
+    const int e = bexp_ptr[b], b_off = (bpe == 1) ? 0 : boff_ptr[b];
     const int b_cnt = min(16, ecount_ptr[e] - b_off);
     const int rg = e * (2 * N) + t * BH, ru = rg + N;
     if (tid < b_cnt) { int p = epairs_ptr[e * cap + b_off + tid]; s_pair[tid] = p; s_tok[tid] = p >> 3; }
     __syncthreads();
+
     const uint64_t da_base = make_wgmma_desc_128b(smem_u32(smem_w));
     const uint64_t db_base = make_wgmma_desc_128b(smem_u32(smem_x));
     const int nk_total = K >> 7;
-    uint32_t phase_mask = 0u;
-    int s_prod = 0, s_cons = 0;
-    auto inc_s = [](int& s) { s = (STAGES == 4) ? ((s + 1) & 3) : ((s + 1 == STAGES) ? 0 : s + 1); };
     auto issue_w = [&](int s, int k_step) {
         if (tid == 0) {
             int k0 = k_step * BK;
@@ -145,61 +159,108 @@ __global__ __launch_bounds__(128, STAGES == 4 ? 2 : 3) void m3_gate_up_pdl_kerne
             tma_load_2d_ef(dst + W_HALF_K + W_BOX, &w13_tmap, &mbar[s], k0 + BK_SUB, ru, hint);
         }
     };
-    constexpr int PREFILL = STAGES - 1;
     #pragma unroll
-    for (int k = 0; k < PREFILL; ++k) {
-        issue_w(s_prod, k);
-        load_16x64_swiz128(smem_x + s_prod * X_BYTES, x_ptr, stride_xm, s_tok, b_cnt, k * BK, K, tid);
-        load_16x64_swiz128(smem_x + s_prod * X_BYTES + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, k * BK + BK_SUB, K, tid);
+    for (int k = 0; k < PREFILL_W; ++k) issue_w(k, k);
+    uint32_t phase_mask = 0u;
+    int sw_cons = 0, sw_prod = PREFILL_W;
+
+    if (b_cnt <= 8) {
+        load_8x64_swiz128(smem_x, x_ptr, stride_xm, s_tok, b_cnt, 0, tid);
+        load_8x64_swiz128(smem_x + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, BK_SUB, tid);
         cp_async_commit();
-        inc_s(s_prod);
-    }
-    float acc[8] = {0.f};
-    for (int ki = 0; ki < nk_total; ++ki) {
-        int s = s_cons;
-        mbarrier_wait_parity(&mbar[s], (phase_mask >> s) & 1u);
-        phase_mask ^= (1u << s);
-        inc_s(s_cons);
-        cp_async_wait<PREFILL - 1>();
-        __syncthreads();
-        wgmma_fence();
-        uint64_t a0 = da_base + (uint64_t)s * (W_BYTES >> 4);
-        uint64_t b0 = db_base + (uint64_t)s * (X_BYTES >> 4);
-        #pragma unroll
-        for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n16k16(acc, a0 + ksub * 2, b0 + ksub * 2);
-        #pragma unroll
-        for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n16k16(acc, a0 + (W_HALF_K >> 4) + ksub * 2, b0 + (X_SUB >> 4) + ksub * 2);
-        wgmma_commit();
-        wgmma_wait<1>();
-        int nk = ki + PREFILL;
-        if (nk < nk_total) {
-            issue_w(s_prod, nk);
-            load_16x64_swiz128(smem_x + s_prod * X_BYTES, x_ptr, stride_xm, s_tok, b_cnt, nk * BK, K, tid);
-            load_16x64_swiz128(smem_x + s_prod * X_BYTES + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, nk * BK + BK_SUB, K, tid);
-            inc_s(s_prod);
+        float acc[4] = {0.f};
+        for (int ki = 0; ki < nk_total; ++ki) {
+            int sw = sw_cons, sx = ki & 1;
+            mbarrier_wait_parity(&mbar[sw], (phase_mask >> sw) & 1u);
+            phase_mask ^= (1u << sw);
+            sw_cons = (sw_cons + 1) & 3;
+            cp_async_wait<0>();
+            if (ki > 0) wgmma_wait<0>();
+            __syncthreads();
+            if (ki + 1 < nk_total) {
+                uint8_t* xdst = smem_x + (sx ^ 1) * X_BYTES;
+                load_8x64_swiz128(xdst, x_ptr, stride_xm, s_tok, b_cnt, (ki + 1) * BK, tid);
+                load_8x64_swiz128(xdst + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, (ki + 1) * BK + BK_SUB, tid);
+            }
+            cp_async_commit();
+            if (ki + PREFILL_W < nk_total) { issue_w(sw_prod, ki + PREFILL_W); sw_prod = (sw_prod + 1) & 3; }
+            wgmma_fence();
+            uint64_t a0 = da_base + (uint64_t)sw * (W_BYTES >> 4);
+            uint64_t b0 = db_base + (uint64_t)sx * (X_BYTES >> 4);
+            #pragma unroll
+            for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n8k16(acc, a0 + ksub * 2, b0 + ksub * 2);
+            #pragma unroll
+            for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n8k16(acc, a0 + (W_HALF_K >> 4) + ksub * 2, b0 + (X_SUB >> 4) + ksub * 2);
+            wgmma_commit();
         }
+        cp_async_wait<0>();
+        wgmma_wait<0>();
+        __syncthreads();
+        float* s_gu = reinterpret_cast<float*>(smem_w);
+        int r0 = warp * 16 + (lane >> 2), r1 = r0 + 8, c0 = (lane & 3) * 2, half = r0 >> 5, rh0 = r0 & 31, rh1 = r1 & 31;
+        s_gu[(half * 8 + c0 + 0) * 32 + rh0] = acc[0];
+        s_gu[(half * 8 + c0 + 1) * 32 + rh0] = acc[1];
+        s_gu[(half * 8 + c0 + 0) * 32 + rh1] = acc[2];
+        s_gu[(half * 8 + c0 + 1) * 32 + rh1] = acc[3];
+        __syncthreads();
+        __nv_bfloat16* s_act = reinterpret_cast<__nv_bfloat16*>(s_gu + 2 * 8 * 32);
+        for (int idx = tid; idx < b_cnt * 32; idx += 128) s_act[idx] = gelu_mul_bf16(s_gu[idx], s_gu[8 * 32 + idx]);
+        __syncthreads();
+        if (tid < b_cnt * 4) {
+            int rm = tid >> 2, cu = tid & 3;
+            reinterpret_cast<uint4*>(act_ptr + (int64_t)s_pair[rm] * stride_am + t * BH)[cu] =
+                reinterpret_cast<const uint4*>(s_act + rm * 32)[cu];
+        }
+    } else {
+        load_16x64_swiz128(smem_x, x_ptr, stride_xm, s_tok, b_cnt, 0, tid);
+        load_16x64_swiz128(smem_x + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, BK_SUB, tid);
         cp_async_commit();
-    }
-    cp_async_wait<0>();
-    wgmma_wait<0>();
-    __syncthreads();
-    float* s_gu = reinterpret_cast<float*>(smem_w);
-    int r0 = warp * 16 + (lane >> 2), r1 = r0 + 8, c0 = (lane & 3) * 2, half = r0 >> 5, rh0 = r0 & 31, rh1 = r1 & 31;
-    #pragma unroll
-    for (int j = 0; j < 2; ++j) {
-        s_gu[(half * 16 + j * 8 + c0 + 0) * 32 + rh0] = acc[j * 4 + 0];
-        s_gu[(half * 16 + j * 8 + c0 + 1) * 32 + rh0] = acc[j * 4 + 1];
-        s_gu[(half * 16 + j * 8 + c0 + 0) * 32 + rh1] = acc[j * 4 + 2];
-        s_gu[(half * 16 + j * 8 + c0 + 1) * 32 + rh1] = acc[j * 4 + 3];
-    }
-    __syncthreads();
-    __nv_bfloat16* s_act = reinterpret_cast<__nv_bfloat16*>(s_gu + 2 * 16 * 32);
-    for (int idx = tid; idx < b_cnt * 32; idx += 128) s_act[idx] = gelu_mul_bf16(s_gu[idx], s_gu[16 * 32 + idx]);
-    __syncthreads();
-    if (tid < b_cnt * 4) {
-        int rm = tid >> 2, cu = tid & 3;
-        reinterpret_cast<uint4*>(act_ptr + (int64_t)s_pair[rm] * stride_am + t * BH)[cu] =
-            reinterpret_cast<const uint4*>(s_act + rm * 32)[cu];
+        float acc[8] = {0.f};
+        for (int ki = 0; ki < nk_total; ++ki) {
+            int sw = sw_cons, sx = ki & 1;
+            mbarrier_wait_parity(&mbar[sw], (phase_mask >> sw) & 1u);
+            phase_mask ^= (1u << sw);
+            sw_cons = (sw_cons + 1) & 3;
+            cp_async_wait<0>();
+            if (ki > 0) wgmma_wait<0>();
+            __syncthreads();
+            if (ki + 1 < nk_total) {
+                uint8_t* xdst = smem_x + (sx ^ 1) * X_BYTES;
+                load_16x64_swiz128(xdst, x_ptr, stride_xm, s_tok, b_cnt, (ki + 1) * BK, tid);
+                load_16x64_swiz128(xdst + X_SUB, x_ptr, stride_xm, s_tok, b_cnt, (ki + 1) * BK + BK_SUB, tid);
+            }
+            cp_async_commit();
+            if (ki + PREFILL_W < nk_total) { issue_w(sw_prod, ki + PREFILL_W); sw_prod = (sw_prod + 1) & 3; }
+            wgmma_fence();
+            uint64_t a0 = da_base + (uint64_t)sw * (W_BYTES >> 4);
+            uint64_t b0 = db_base + (uint64_t)sx * (X_BYTES >> 4);
+            #pragma unroll
+            for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n16k16(acc, a0 + ksub * 2, b0 + ksub * 2);
+            #pragma unroll
+            for (int ksub = 0; ksub < 4; ++ksub) wgmma_m64n16k16(acc, a0 + (W_HALF_K >> 4) + ksub * 2, b0 + (X_SUB >> 4) + ksub * 2);
+            wgmma_commit();
+        }
+        cp_async_wait<0>();
+        wgmma_wait<0>();
+        __syncthreads();
+        float* s_gu = reinterpret_cast<float*>(smem_w);
+        int r0 = warp * 16 + (lane >> 2), r1 = r0 + 8, c0 = (lane & 3) * 2, half = r0 >> 5, rh0 = r0 & 31, rh1 = r1 & 31;
+        #pragma unroll
+        for (int j = 0; j < 2; ++j) {
+            s_gu[(half * 16 + j * 8 + c0 + 0) * 32 + rh0] = acc[j * 4 + 0];
+            s_gu[(half * 16 + j * 8 + c0 + 1) * 32 + rh0] = acc[j * 4 + 1];
+            s_gu[(half * 16 + j * 8 + c0 + 0) * 32 + rh1] = acc[j * 4 + 2];
+            s_gu[(half * 16 + j * 8 + c0 + 1) * 32 + rh1] = acc[j * 4 + 3];
+        }
+        __syncthreads();
+        __nv_bfloat16* s_act = reinterpret_cast<__nv_bfloat16*>(s_gu + 2 * 16 * 32);
+        for (int idx = tid; idx < b_cnt * 32; idx += 128) s_act[idx] = gelu_mul_bf16(s_gu[idx], s_gu[16 * 32 + idx]);
+        __syncthreads();
+        if (tid < b_cnt * 4) {
+            int rm = tid >> 2, cu = tid & 3;
+            reinterpret_cast<uint4*>(act_ptr + (int64_t)s_pair[rm] * stride_am + t * BH)[cu] =
+                reinterpret_cast<const uint4*>(s_act + rm * 32)[cu];
+        }
     }
 }
 
@@ -215,21 +276,22 @@ static CUtensorMap get_tma_w13(void* ptr, int rows, int cols) {
     cuTensorMapEncodeTiled(
         &tmap, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 2, ptr, gdim, gstr, bdim, estr,
         CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
-        CU_TENSOR_MAP_L2_PROMOTION_NONE, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
+        CU_TENSOR_MAP_L2_PROMOTION_L2_128B, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
     );
     s_tma_cache[key] = tmap;
     return tmap;
 }
 
+static constexpr size_t kM3SmemBytes = 4 * 16384 + 2 * 4096 + 256;
+
 void warmup_smem() {
-    cudaFuncSetAttribute((const void*)m3_gate_up_pdl_kernel<3>, cudaFuncAttributeMaxDynamicSharedMemorySize, 65000);
-    cudaFuncSetAttribute((const void*)m3_gate_up_pdl_kernel<4>, cudaFuncAttributeMaxDynamicSharedMemorySize, 86000);
+    cudaFuncSetAttribute((const void*)m3_w4x2_ep_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)kM3SmemBytes);
 }
 
 void launch_m3_gate_up(
     torch::Tensor x, torch::Tensor w13, torch::Tensor act,
     torch::Tensor ec, torch::Tensor ep, torch::Tensor be, torch::Tensor bo, torch::Tensor mb,
-    int max_b, int stages, bool use_pdl
+    int max_b, int bpe, bool use_pdl
 ) {
     auto s = at::cuda::getCurrentCUDAStream().stream();
     int E = w13.size(0), N = w13.size(1) / 2, K = w13.size(2), cap = ep.size(1), sxm = x.stride(0), sam = act.stride(0);
@@ -237,12 +299,11 @@ void launch_m3_gate_up(
     auto xp = (const __nv_bfloat16*)x.data_ptr();
     auto ap = (__nv_bfloat16*)act.data_ptr();
     auto ecp = ec.data_ptr<int32_t>(), epp = ep.data_ptr<int32_t>(), bep = be.data_ptr<int32_t>(), bop = bo.data_ptr<int32_t>(), mbp = mb.data_ptr<int32_t>();
-    size_t smem = (size_t)stages * (16384 + 4096) + (size_t)stages * 8 + 16 * 8 + 64;
-    void* a[] = {&xp, &tm, &ap, &ecp, &epp, &bep, &bop, &mbp, &N, &K, &cap, &sxm, &sam};
+    void* a[] = {&xp, &tm, &ap, &ecp, &epp, &bep, &bop, &mbp, &N, &K, &cap, &sxm, &sam, &bpe};
     cudaLaunchConfig_t cfg = {};
     cfg.gridDim = dim3(max_b, N / 32);
     cfg.blockDim = dim3(128);
-    cfg.dynamicSmemBytes = smem;
+    cfg.dynamicSmemBytes = kM3SmemBytes;
     cfg.stream = s;
     cudaLaunchAttribute attr[1];
     if (use_pdl) {
@@ -251,8 +312,7 @@ void launch_m3_gate_up(
         cfg.attrs = attr;
         cfg.numAttrs = 1;
     }
-    if (stages == 3) cudaLaunchKernelExC(&cfg, (const void*)m3_gate_up_pdl_kernel<3>, a);
-    else             cudaLaunchKernelExC(&cfg, (const void*)m3_gate_up_pdl_kernel<4>, a);
+    cudaLaunchKernelExC(&cfg, (const void*)m3_w4x2_ep_kernel, a);
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -268,15 +328,17 @@ def get_cuda_ext(*, allow_compile: bool = True):
         return _CUDA_EXT
     if _CUDA_EXT_FAILED or not allow_compile or torch.cuda.is_current_stream_capturing() or not C.is_sm90_plus():
         return None
+    prev_arch = os.environ.get("TORCH_CUDA_ARCH_LIST")
     try:
-        build_dir = Path("/tmp/halo_p10m_v6_ext")
+        os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
+        build_dir = Path("/tmp/halo_p10m_v7_ext")
         build_dir.mkdir(parents=True, exist_ok=True)
         with open(build_dir / ".build.lock", "w") as lf:
             if fcntl is not None:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
                 _CUDA_EXT = cpp_ext.load_inline(
-                    name="halo_p10m_v6_ext",
+                    name="halo_p10m_v7_ext",
                     cpp_sources="",
                     cuda_sources=_M3_CUDA_SRC,
                     build_directory=str(build_dir),
@@ -297,6 +359,11 @@ def get_cuda_ext(*, allow_compile: bool = True):
     except Exception:
         _CUDA_EXT_FAILED = True
         return None
+    finally:
+        if prev_arch is None:
+            os.environ.pop("TORCH_CUDA_ARCH_LIST", None)
+        else:
+            os.environ["TORCH_CUDA_ARCH_LIST"] = prev_arch
 
 
 def warmup_cuda_ext() -> bool:
@@ -304,7 +371,7 @@ def warmup_cuda_ext() -> bool:
 
 
 def _can_use_m3_cuda(x: torch.Tensor, w13: torch.Tensor, rows: int, top_k: int, bm: int, bpe: int) -> bool:
-    if C.INTERPRETED.value or bm != 16 or bpe <= 1 or top_k != 8 or rows < 24:
+    if C.INTERPRETED.value or bm != 16 or bpe <= 1 or top_k != 8:
         return False
     if get_cuda_ext(allow_compile=True) is None:
         return False
@@ -453,12 +520,15 @@ def _p10m_down_tma_kl_t1_kernel(
     act_ptr, w2_desc, y_ptr, ecount_ptr, epairs_ptr, erw_ptr, bexp_ptr, boff_ptr, meta_ptr,
     N, K, cap, stride_am, stride_ym,
     BM: tl.constexpr, BO: tl.constexpr, BK2: tl.constexpr, BPE: tl.constexpr,
-    STAGES: tl.constexpr, GRID_SWAP: tl.constexpr, PDL: tl.constexpr,
+    STAGES: tl.constexpr, GRID_SWAP: tl.constexpr, PDL: tl.constexpr, LATE_PDL: tl.constexpr = True,
 ):  # fmt: skip
-    C.gdc_launch(PDL)
+    if not LATE_PDL:
+        C.gdc_launch(PDL)
     b, g = (tl.program_id(0), tl.program_id(1)) if GRID_SWAP else (tl.program_id(1), tl.program_id(0))
     C.gdc_wait(PDL)
     if b >= tl.load(meta_ptr):
+        if LATE_PDL:
+            C.gdc_launch(PDL)
         return
     e = tl.load(bexp_ptr + b)
     cnt = tl.load(ecount_ptr + e)
@@ -480,6 +550,8 @@ def _p10m_down_tma_kl_t1_kernel(
         w = w2_desc.load([r0, n0])
         at = tl.load(a_rows + (n0 + offs_k)[:, None], mask=((n0 + offs_k) < N)[:, None] & live[None, :], other=0.0, eviction_policy="evict_last")  # fmt: skip
         acc = tl.dot(w, at, acc)
+    if LATE_PDL:
+        C.gdc_launch(PDL)
     tl.store(y_cols + (o0 + offs_bo)[:, None], (acc * routed[None, :]).to(tl.bfloat16), mask=live[None, :], eviction_policy="evict_last")  # fmt: skip
 
 
@@ -704,7 +776,7 @@ def run(
         E=experts, EB=bins, PP=pp, BM=bm, BPE=bpe, PDL=use_gdc, num_warps=align_warps, **dep,
     )  # fmt: skip
     if _can_use_m3_cuda(x, w13, rows, top_k, bm, bpe):
-        _CUDA_EXT.launch_m3_gate_up(x, w13, act, ecount, epairs, bexp, boff, meta, max_blocks, 4 if rows <= 48 else 3, use_gdc)  # fmt: skip
+        _CUDA_EXT.launch_m3_gate_up(x, w13, act, ecount, epairs, bexp, boff, meta, max_blocks, bpe, use_gdc)
     else:
         _p10m_gate_up_kernel[(max_blocks, triton.cdiv(n, 32))](
             x, w13, act, ecount, epairs, bexp, boff, meta, n, k, top_k, cap,
@@ -713,15 +785,14 @@ def run(
             K_DIV=(k % bk1) == 0, N_DIV=(n % 32) == 0, PDL=use_gdc, num_warps=4, num_stages=s1, **dep,
         )  # fmt: skip
 
-    dn_swap = rows > 16
-    bo = 64 if dn_swap else 128
-    if _can_use_w2_tma(w2, bo):
+    bo = 128 if _can_use_w2_tma(w2, 128) else (64 if _can_use_w2_tma(w2, 64) else 0)
+    if bo:
         bk2, tpb = 64, k // bo
         w2_td = C.get_tma_desc(w2.view(experts * k, n), (bo, bk2))
-        _p10m_down_tma_kl_t1_kernel[(max_blocks, tpb) if dn_swap else (tpb, max_blocks)](
+        _p10m_down_tma_kl_t1_kernel[(tpb, max_blocks)](
             act, w2_td, y_buf, ecount, epairs, erw, bexp, boff, meta, n, k, cap, act.stride(0), y_buf.stride(0),
-            BM=bm, BO=bo, BK2=bk2, BPE=bpe, STAGES=kl_stages, GRID_SWAP=dn_swap,
-            PDL=use_gdc, num_warps=4, num_stages=kl_stages, **dep,
+            BM=bm, BO=bo, BK2=bk2, BPE=bpe, STAGES=kl_stages, GRID_SWAP=False,
+            PDL=use_gdc, LATE_PDL=True, num_warps=4, num_stages=kl_stages, **dep,
         )  # fmt: skip
     else:
         bo_fb = 64

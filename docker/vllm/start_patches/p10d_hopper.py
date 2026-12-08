@@ -14,7 +14,7 @@ NAME = "p10d-hopper-tma-3launch"
 PREFETCH_BLOCK = 128
 
 CONFIGS: list[dict] = [{"bn1": 64, "bk": 128, "s_up": 4, "pf": 3, "pdl": True}]
-OVERLAP_CONFIG: dict = {"bn1": 64, "bk": 128, "s_up": 1, "pf": 0, "pdl": False}
+OVERLAP_CONFIG: dict = {"bn1": 64, "bk": 128, "s_up": 1, "pf": 0, "pdl": True}
 # Per-M-band TMA schedules: (mp, st1, ba, bo, br, st3, maxnreg)
 _BANDS = ((16, 5, 64, 64, 128, 5, None), (32, 4, 256, 64, 128, 4, 64), (64, 4, 256, 64, 128, 4, None))
 
