@@ -87,13 +87,7 @@ def _prefill_moe_local(
 
 
 def _route_decode(h_router: torch.Tensor, router_w: torch.Tensor, per_expert_scale: torch.Tensor, topk: int, layer_idx: int):  # fmt: skip
-    m = h_router.shape[0]
-    if m <= 4:
-        from vllm.model_executor.kernels.linear.cute_dsl.ll_bf16 import ll_bf16_gemm
-        from vllm.model_executor.models.gemma4 import gemma4_fused_routing_kernel_triton
-
-        return gemma4_fused_routing_kernel_triton(ll_bf16_gemm(h_router, router_w), topk, per_expert_scale)
-    if m <= MAX_DECODE_M:
+    if h_router.shape[0] <= MAX_DECODE_M:
         return gf.gemma4_decode_router_gemm_topk(h_router, router_w, per_expert_scale, topk=topk)
     from vllm.model_executor.models.gemma4 import gemma4_fused_routing_kernel_triton
 
@@ -178,11 +172,10 @@ def _is_eligible_decoder_layer(layer) -> bool:
 
 
 def _warmup_decode_kernels(layer) -> None:
-    """Pre-compile decode M-buckets (1..64), SM90a MoE CUDA ext, prefill TMA bands, & side stream before CG capture."""
+    """Pre-compile decode M-buckets (1..64), prefill TMA bands + routing, and side stream before CG capture."""
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         return
     try:
-        m3_cuda = p10m_hopper.warmup_cuda_ext()
         re = layer.experts.routed_experts
         w13_m, w2_m = re.w13_weight, re.w2_weight
         w13_d, w2_d = layer.mlp.gate_up_proj.weight, layer.mlp.down_proj.weight
@@ -221,10 +214,13 @@ def _warmup_decode_kernels(layer) -> None:
                     p10m_hopper.run({"x": xm, "w13": w13_m, "w2": w2_m, "topk_weights": tw, "topk_ids": ti}, None, **P10M_CONFIG)  # fmt: skip
                 else:
                     p10m_hopper.run_prefill_tma(xm, w13_m, w2_m, tw, ti)
+            from vllm.model_executor.models.gemma4 import gemma4_fused_routing_kernel_triton
+
+            gemma4_fused_routing_kernel_triton(torch.zeros((65, moe_e), dtype=torch.bfloat16, device=dev), topk, rsc)
             torch.cuda.synchronize(dev)
         if not use_real:
             C._TMA_CACHE.clear()
-        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..64+tma, m3_cuda={m3_cuda}, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
+        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..64+tma, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
     except Exception as exc:
         halo_start_patches.say(f"layer decode warmup skipped: {exc}")
 

@@ -14,7 +14,7 @@ NAME = "p10d-hopper-tma-3launch"
 PREFETCH_BLOCK = 128
 
 CONFIGS: list[dict] = [{"bn1": 64, "bk": 128, "s_up": 4, "pf": 3, "pdl": True}]
-OVERLAP_CONFIG: dict = {"bn1": 64, "bk": 128, "s_up": 1, "pf": 0, "pdl": True}
+OVERLAP_CONFIG: dict = {"bn1": 64, "bk": 128, "s_up": 1, "pf": 0, "pdl": False}
 # Per-M-band TMA schedules: (mp, st1, ba, bo, br, st3, maxnreg)
 _BANDS = ((16, 5, 64, 64, 128, 5, None), (32, 4, 256, 64, 128, 4, 64), (64, 4, 256, 64, 128, 4, None))
 
@@ -45,7 +45,7 @@ def _prefetch_l2(base_ptr, start, count, BLOCK: tl.constexpr):
             tl.inline_asm_elementwise("prefetch.global.L2 [$1];\n\tmov.u32 $0, 0;", "=r,l", [base_ptr + (start + offs)], dtype=tl.int32, is_pure=False, pack=1)  # fmt: skip
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["M"])
 def _p10d_fused_gate_up_act_tma_kernel(
     x_desc, w13_desc, act_ptr, M, N, K, stride_am,
     BETA: tl.constexpr, KAPPA: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr,
@@ -65,7 +65,7 @@ def _p10d_fused_gate_up_act_tma_kernel(
     tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], tl.trans(act), mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["M"])
 def _p10d_gate_up_tma_kernel(
     x_desc, w13_desc, w2_ptr, part_ptr, M, TWO_N, K, S, KB, pf_share, pf_total,
     BN: tl.constexpr, BK: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr,
@@ -121,7 +121,7 @@ def _p10d_gate_up_cp_fallback_kernel(
     tl.store(part_ptr + (s * M + offs_t[:, None]) * TWO_N + offs_r[None, :], tl.trans(acc), mask=t_ok[:, None] & r_ok[None, :])  # fmt: skip
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["M"])
 def _p10d_act_kernel(
     part_ptr, act_ptr, M, N, stride_am,
     S: tl.constexpr, BETA: tl.constexpr, KAPPA: tl.constexpr, BA: tl.constexpr, PDL: tl.constexpr,
@@ -145,7 +145,7 @@ def _p10d_act_kernel(
     tl.store(act_ptr + t * stride_am + offs, act, mask=ok, eviction_policy="evict_last")
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["M"])
 def _p10d_down_tma_kernel(
     a_desc, w2_desc, out_ptr, M, N, K, stride_om,
     BO: tl.constexpr, BR: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr, O_DIV: tl.constexpr, PDL: tl.constexpr,

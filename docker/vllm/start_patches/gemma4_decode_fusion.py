@@ -117,7 +117,34 @@ def gemma4_decode_post_ffn_dual_norm_scale(
     return (out, next_norm) if has_next else out
 
 
-@triton.jit
+def _can_use_router_tma(x: torch.Tensor, w: torch.Tensor, bn: int, bk: int) -> bool:
+    return (
+        not C.INTERPRETED.value and C.HAS_HOST_TD and 1 <= x.shape[0] <= 64
+        and w.shape[0] % bn == 0 and x.shape[1] % bk == 0
+        and C.tma_2d_aligned(x, bk) and C.tma_2d_aligned(w, bk) and C.is_sm90_plus(x.device.index or 0)
+    )  # fmt: skip
+
+
+@triton.jit(do_not_specialize=["M"])
+def _router_splitk_tma_kernel(
+    x_desc, w_desc, part_ptr, M, E, K, S, KB,
+    BN: tl.constexpr, BK: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
+):  # fmt: skip
+    C.gdc_launch(PDL)
+    pid_n, s = tl.program_id(0), tl.program_id(1)
+    r0 = pid_n * BN
+    k_lo = ((s * KB) // S) * BK
+    k_hi = tl.minimum((((s + 1) * KB) // S) * BK, K)
+    C.gdc_wait(PDL)
+    acc = tl.zeros([BN, MP], dtype=tl.float32)
+    for k0 in tl.range(k_lo, k_hi, BK, num_stages=STAGES):
+        acc = tl.dot(w_desc.load([r0, k0]), tl.trans(x_desc.load([0, k0])), acc)
+    offs_r, offs_m = r0 + tl.arange(0, BN), tl.arange(0, MP)
+    p_ptrs = part_ptr + (s * M + offs_m[:, None]).to(tl.int64) * E + offs_r[None, :]
+    tl.store(p_ptrs, tl.trans(acc), mask=(offs_m[:, None] < M), eviction_policy="evict_last")
+
+
+@triton.jit(do_not_specialize=["M"])
 def _router_splitk_gemm_kernel(
     x_ptr, w_ptr, part_ptr, M, E, K, S, KB, stride_xm, stride_we,
     BN: tl.constexpr, BK: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr, K_TAIL: tl.constexpr, PDL: tl.constexpr,
@@ -153,9 +180,9 @@ def _router_splitk_gemm_kernel(
     tl.store(part_ptr + (s * M).to(tl.int64) * E + p_cols, acc, mask=r_ok[:, None] & m_ok[None, :])
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["M"])
 def _router_reduce_topk_kernel(
-    part_ptr, per_expert_scale_ptr, topk_weights_ptr, topk_ids_ptr, stride_s,
+    part_ptr, per_expert_scale_ptr, topk_weights_ptr, topk_ids_ptr, M,
     E: tl.constexpr, K: tl.constexpr, S: tl.constexpr, BLOCK_E: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
@@ -164,10 +191,11 @@ def _router_reduce_topk_kernel(
     valid = offs_e < E
     C.gdc_wait(PDL)
 
+    stride_s = (tl.zeros((), dtype=tl.int64) + M) * E
     base = pid.to(tl.int64) * E + offs_e
-    logits = tl.load(part_ptr + base, mask=valid, other=0.0)
+    logits = tl.load(part_ptr + base, mask=valid, other=0.0, eviction_policy="evict_first")
     for s in tl.static_range(1, S):
-        logits += tl.load(part_ptr + s * stride_s + base, mask=valid, other=0.0)
+        logits += tl.load(part_ptr + s * stride_s + base, mask=valid, other=0.0, eviction_policy="evict_first")
 
     logits = tl.where(valid, logits, -float("inf"))
     max_l = tl.max(logits, axis=0)
@@ -188,32 +216,46 @@ def _router_reduce_topk_kernel(
     scales = tl.load(per_expert_scale_ptr + all_ids.to(tl.int64), mask=top_mask, other=1.0).to(tl.float32)
 
     out_off = pid.to(tl.int64) * K + offs_e
-    tl.store(topk_ids_ptr + out_off, all_ids, mask=top_mask)
-    tl.store(topk_weights_ptr + out_off, (all_exp * inv_renorm * scales).to(tl.float32), mask=top_mask)
+    tl.store(topk_ids_ptr + out_off, all_ids, mask=top_mask, eviction_policy="evict_last")
+    tl.store(topk_weights_ptr + out_off, (all_exp * inv_renorm * scales).to(tl.float32), mask=top_mask, eviction_policy="evict_last")  # fmt: skip
 
 
 def gemma4_decode_router_gemm_topk(
     x: torch.Tensor, w: torch.Tensor, per_expert_scale: torch.Tensor, topk: int = 8,
     bn: int = 32, bk: int = 64, split_k: int = 11, stages: int = 4, warps1: int = 4, warps2: int = 1, pdl: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor]:  # fmt: skip
+    if x.stride(1) != 1:
+        x = x.contiguous()
     m, k_dim = x.shape
     e = w.shape[0]
-    kb = triton.cdiv(k_dim, bk)
-    s = max(1, min(split_k, kb))
     dep = C.pdl_kwargs(x, enabled=bool(pdl))
     use_gdc = bool(dep)
-
-    part = torch.empty((s, m, e), dtype=torch.float32, device=x.device)
     weights = torch.empty((m, topk), dtype=torch.float32, device=x.device)
     ids = torch.empty((m, topk), dtype=torch.int32, device=x.device)
     mp = 16 if m <= 16 else (32 if m <= 32 else 64)
 
-    _router_splitk_gemm_kernel[(triton.cdiv(e, bn), s)](
-        x, w, part, m, e, k_dim, s, kb, x.stride(0), w.stride(0),
-        BN=bn, BK=bk, MP=mp, STAGES=stages, K_TAIL=(k_dim % bk) != 0, PDL=use_gdc, num_warps=warps1, num_stages=stages, **dep,
-    )  # fmt: skip
+    if _can_use_router_tma(x, w, 64, 64):
+        bn_tma, bk_tma, st_tma = 64, 64, 3
+        kb = k_dim // bk_tma
+        s = max(1, min(22, kb))
+        part = torch.empty((s, m, e), dtype=torch.float32, device=x.device)
+        x_td = C.TensorDescriptor.from_tensor(x, block_shape=[mp, bk_tma])
+        w_td = C.get_tma_desc(w, (bn_tma, bk_tma))
+        _router_splitk_tma_kernel[(e // bn_tma, s)](
+            x_td, w_td, part, m, e, k_dim, s, kb,
+            BN=bn_tma, BK=bk_tma, MP=mp, STAGES=st_tma, PDL=use_gdc, num_warps=warps1, num_stages=st_tma, **dep,
+        )  # fmt: skip
+    else:
+        kb = triton.cdiv(k_dim, bk)
+        s = max(1, min(split_k, kb))
+        part = torch.empty((s, m, e), dtype=torch.float32, device=x.device)
+        _router_splitk_gemm_kernel[(triton.cdiv(e, bn), s)](
+            x, w, part, m, e, k_dim, s, kb, x.stride(0), w.stride(0),
+            BN=bn, BK=bk, MP=mp, STAGES=stages, K_TAIL=(k_dim % bk) != 0, PDL=use_gdc,
+            num_warps=warps1, num_stages=stages, **dep,
+        )  # fmt: skip
     _router_reduce_topk_kernel[(m,)](
-        part, per_expert_scale, weights, ids, m * e,
+        part, per_expert_scale, weights, ids, m,
         E=e, K=topk, S=s, BLOCK_E=triton.next_power_of_2(e), PDL=use_gdc, num_warps=warps2, **dep,
     )  # fmt: skip
     return weights, ids
