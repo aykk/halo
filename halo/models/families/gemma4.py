@@ -38,6 +38,7 @@ from halo.kernels.head_logprobs import chunked_head_logprobs
 from halo.models.attention import sdpa_flex_sliding
 from halo.models.attention.hopper_d512_attention import HOPPER_D512_HEAD_DIM, HOPPER_D512_ROT_DIM
 from halo.models.attention.layout import resolve_head_dim
+from halo.models.attention.prefix_tree import TreeCausalMask, get_active_tree_attention_mask
 from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING, _PackedCausalMask
 from halo.models.gradient_checkpointing import patch_layer_forward
 from halo.models.introspection.config_access import model_type_matches, text_config
@@ -163,7 +164,7 @@ def _can_run_wk_absorb(self, q_raw: torch.Tensor, k_raw: torch.Tensor, mask, kwa
         and self.sliding_window is None
         and getattr(self, "is_causal", False)
         and not getattr(self.config, "num_kv_shared_layers", 0)
-        and isinstance(mask, _PackedCausalMask)
+        and isinstance(mask, (_PackedCausalMask, TreeCausalMask))
         and mask.local_size is None
         and self.config._attn_implementation == SDPA_FLEX_SLIDING
         and is_hopper_gpu()
@@ -449,6 +450,26 @@ def _patch_text_model_packed_masks() -> None:
         logits_to_keep=0,
         **kwargs,
     ):
+        active_tree = get_active_tree_attention_mask()
+        if (
+            active_tree is not None
+            and cache is None
+            and kwargs.get("past_key_values") is None
+            and not (use_cache if use_cache is not None else getattr(self.config, "use_cache", False))
+            and self.config._attn_implementation == SDPA_FLEX_SLIDING
+            and not getattr(self.config, "num_kv_shared_layers", 0)
+            and not torch.are_deterministic_algorithms_enabled()
+        ):
+            src = inputs_embeds if inputs_embeds is not None else input_ids
+            if (
+                isinstance(src, torch.Tensor)
+                and src.dim() >= 2
+                and src.shape[0] == 1
+                and isinstance(active_tree, dict)
+                and "full_attention" in active_tree
+                and active_tree["full_attention"].seq_len == src.shape[1]
+            ):
+                attention_mask = active_tree
         if (
             attention_mask is None
             and cache is None

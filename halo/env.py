@@ -153,6 +153,12 @@ def skip_zero_loss_no_grad() -> bool:
     return env_flag("HALO_SKIP_ZERO_LOSS_NO_GRAD")
 
 
+def prefix_tree_packing() -> bool:
+    """Whether packed GRPO micro-batches deduplicate shared prefixes into DFS pre-order trees; unset keeps flat varlen
+    packing as the base does."""
+    return env_flag("HALO_PREFIX_TREE_PACKING")
+
+
 def fsdp_prefetch_depth() -> int:
     """Sequential decoder-layer FSDP2 units explicitly prefetched ahead in forward and backward; ``0`` leaves PyTorch
     FSDP2's default implicit prefetch untouched."""

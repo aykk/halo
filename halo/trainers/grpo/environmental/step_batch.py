@@ -227,7 +227,9 @@ class StepBatchMixin:
                 batch_rows, step, episode_state == 1, num_generations, local_advantages, mode
             )
             trained_rows = loss_mask.any(dim=1)
-            plan = self._plan_round(step.attention_mask, num_dummy_rows, trained=trained_rows)
+            plan = self._plan_round(
+                step.attention_mask, num_dummy_rows, trained=trained_rows, input_ids=step.prompt_completion_ids
+            )
             # Zero out unscored rows' completion_mask for IS scoring so skipped zero-loss rows never compute bogus
             # 0 - sampling_logps log-ratios; gradients, token-mass balance and the breaker narrow to loss_mask alike.
             scoring_step = dataclasses.replace(
@@ -239,7 +241,7 @@ class StepBatchMixin:
             scores = self._apply_opsm_stage(scores, local_advantages)
         else:
             plan = (
-                self._plan_round(step.attention_mask, num_dummy_rows)
+                self._plan_round(step.attention_mask, num_dummy_rows, input_ids=step.prompt_completion_ids)
                 if self._packs_microbatches and mode == "train"
                 else None
             )
@@ -278,7 +280,12 @@ class StepBatchMixin:
         if plan is not None and not skip_zero_loss:
             # The scoring passes binned every row, as the IS metrics read them all; the loss bins only rows with a loss
             # token. Gated like the first plan, so every rank agrees this one too.
-            plan = self._plan_round(step.attention_mask, num_dummy_rows, trained=loss_mask.any(dim=1))
+            plan = self._plan_round(
+                step.attention_mask,
+                num_dummy_rows,
+                trained=loss_mask.any(dim=1),
+                input_ids=step.prompt_completion_ids,
+            )
 
         result = {
             "prompt_ids": step.prompt_ids,

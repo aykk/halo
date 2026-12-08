@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 import torch
 
+from halo.models.attention.prefix_tree import exact_tree_token_count, partition_prefix_tree_rows
 from halo.runtime.consensus import rank_max
 
 # A bin holds at least this many tokens: the next-token shift leaves nothing in a one-token row.
@@ -130,6 +131,83 @@ def plan_round_microbatches(
         attended[held].tolist(), budget, slots=slots, ceiling=ceiling, round_rows=attended.numel()
     )
     rows = held.tolist()
+    return dataclasses.replace(plan, bins=tuple(tuple(rows[row] for row in bin_rows) for bin_rows in plan.bins))
+
+
+def extract_attended_token_sequences(
+    input_ids: torch.Tensor, attention_mask: torch.Tensor, indices: Sequence[int] | None = None
+) -> list[list[int]]:
+    """Host token sequences of each row's contiguous real-token span (widened to at least ``MIN_ROW_TOKENS``)."""
+    if indices is not None:
+        if not indices:
+            return []
+        idx = torch.as_tensor(indices, dtype=torch.long, device=input_ids.device)
+        ids_h = input_ids.index_select(0, idx).detach().cpu()
+        mask_h = attention_mask.index_select(0, idx).detach().bool().cpu()
+    else:
+        ids_h = input_ids.detach().cpu()
+        mask_h = attention_mask.detach().bool().cpu()
+    width = mask_h.size(1)
+    cols = torch.arange(width)
+    lo = torch.where(mask_h, cols, width).amin(dim=1)
+    hi = torch.where(mask_h, cols + 1, 0).amax(dim=1)
+    thin = hi - lo < MIN_ROW_TOKENS
+    widen_left = thin & (lo > 0)
+    lo = torch.where(widen_left, lo - 1, lo)
+    hi = torch.where(thin & ~widen_left, (hi + 1).clamp(max=width), hi)
+    return [ids_h[i, int(lo[i]) : int(hi[i])].tolist() for i in range(ids_h.size(0))]
+
+
+def local_prefix_tree_bin_count(
+    rows_ids: Sequence[Sequence[int]], budget: int, slots: int, ceiling: int | None
+) -> int:
+    """Prefix-clustered bins this rank's rows need under deduplicated tree token counts."""
+    if not rows_ids:
+        return 0
+    bins, _ = partition_prefix_tree_rows(rows_ids, None, budget)
+    if len(bins) <= slots:
+        return len(bins)
+    _, counts = partition_prefix_tree_rows(rows_ids, slots, budget)
+    limit = max(ceiling or math.inf, max(len(r) for r in rows_ids))
+    return slots if max(counts, default=0) <= limit else slots + 1
+
+
+def agree_prefix_tree_microbatch_geometry(
+    rows_ids: Sequence[Sequence[int]], budget: int, *, slots: int, ceiling: int | None, round_rows: int
+) -> MicrobatchPlan:
+    """COLLECTIVE. Prefix-clustered analog of :func:`agree_microbatch_geometry` counting deduplicated tree tokens."""
+    bins_needed, tokens = rank_max(
+        [local_prefix_tree_bin_count(rows_ids, budget, slots, ceiling), exact_tree_token_count(rows_ids)]
+    )
+    if bins_needed > slots:
+        raise ValueError(
+            f"A rank holds {tokens} deduplicated tree tokens this round, more than steps_per_generation ({slots}) "
+            f"packed micro-batches of at most {ceiling} tokens (the DeepEP dispatch ceiling) can carry. Raise "
+            f"steps_per_generation, or lower the rollouts per step or the row length cap."
+        )
+    bins, _ = partition_prefix_tree_rows(rows_ids, max(bins_needed, 1), budget)
+    (rows_per_bin,) = rank_max([max((len(rows) for rows in bins), default=0)])
+    return MicrobatchPlan(tuple(tuple(rows) for rows in bins), max(rows_per_bin, 1), slots, round_rows)
+
+
+def plan_round_prefix_tree_microbatches(
+    input_ids: torch.Tensor,
+    attention_mask: torch.Tensor,
+    num_dummy_rows: int,
+    *,
+    budget: int,
+    slots: int,
+    ceiling: int | None,
+    trained: torch.Tensor | None = None,
+) -> MicrobatchPlan:
+    """COLLECTIVE. Prefix-clustered micro-batch plan counting deduplicated tree tokens per bin."""
+    n_total = attention_mask.size(0)
+    held = torch.arange(n_total - num_dummy_rows, device=attention_mask.device)
+    if trained is not None:
+        held = held[trained[: held.numel()].bool()]
+    rows = held.tolist()
+    rows_ids = extract_attended_token_sequences(input_ids, attention_mask, rows)
+    plan = agree_prefix_tree_microbatch_geometry(rows_ids, budget, slots=slots, ceiling=ceiling, round_rows=n_total)
     return dataclasses.replace(plan, bins=tuple(tuple(rows[row] for row in bin_rows) for bin_rows in plan.bins))
 
 

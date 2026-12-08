@@ -21,20 +21,24 @@ from halo.distributed.context_parallel.ulysses_model import find_ulysses_model
 from halo.distributed.expert_parallel.deepep.capacity import bump_forward_generation
 from halo.distributed.tensor_parallel.hf_plan import plan_shards_param
 from halo.distributed.tensor_parallel.local_linears import runs_local_forward
+from halo.env import prefix_tree_packing
 from halo.model_loading.tokenizer_setup import resolve_tokenizer
+from halo.models.attention.prefix_tree import active_tree_attention_mask
+from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING
 from halo.models.attention.selection import effective_attn_implementation
 from halo.models.forward_capture import capturing_forward_outputs
+from halo.models.introspection.config_access import text_config
 from halo.models.introspection.modality import config_declares_multimodality
 from halo.models.introspection.module_tree import embedding_module, find_module_path, hidden_state_backbone
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.moe.balancing import iter_balancing_routers
 from halo.models.moe.family_specs import attention_reads_row_positions
-from halo.models.segment_markers import segment_markers_for
+from halo.models.segment_markers import SegmentMarkers, segment_markers_for
 from halo.runtime.collectives import barrier
 from halo.runtime.consensus import rank_consensus
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.full_logits_memory import LogitsWidth, verify_full_logits_fit
-from halo.trainers.grpo.packed_forward import build_packed_rows
+from halo.trainers.grpo.packed_forward import build_packed_rows, build_prefix_tree_rows
 from halo.trainers.head_projection import HeadProjector, OutputEmbedding, resolve_output_embedding
 from halo.trainers.hidden_state_forward import HiddenStateForwardMixin
 
@@ -391,6 +395,18 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
         entropies = torch.cat(all_entropies, dim=0) if compute_entropy else None
         return logps, entropies, torch.cat(term_values) if term is not None else None
 
+    def _uses_prefix_tree_packing(self, unwrapped_model) -> bool:
+        """Whether ``HALO_PREFIX_TREE_PACKING`` deduplicates shared prefixes for this packed call."""
+        config = getattr(unwrapped_model, "config", None)
+        return (
+            prefix_tree_packing()
+            and config is not None
+            and effective_attn_implementation(config) == SDPA_FLEX_SLIDING
+            and segment_markers_for(config) == SegmentMarkers()
+            and getattr(self, "_routing_injector", None) is None
+            and not torch.are_deterministic_algorithms_enabled()
+        )
+
     def _packed_logps(self, unwrapped_model, input_ids, attention_mask, logits_to_keep, compute_entropy, head):
         """All rows handed in as one flattened varlen backbone call (their ``batch_size`` chunking ignored: the caller
         picked the micro-batch). Each row's positions restart at 0, so it scores as it does alone."""
@@ -398,7 +414,13 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
             raise RuntimeError("Packed micro-batches score no completion term for a loss that needs one.")
         spans, n_comps = self._row_spans_for(attention_mask, logits_to_keep)
         widths = [max(n_comp, 1) for n_comp in n_comps]
-        rows = build_packed_rows(input_ids, spans, widths, segment_markers_for(unwrapped_model.config))
+        markers = segment_markers_for(unwrapped_model.config)
+        rows = None
+        if self._uses_prefix_tree_packing(unwrapped_model):
+            win = getattr(text_config(unwrapped_model.config), "sliding_window", None)
+            rows = build_prefix_tree_rows(input_ids, spans, widths, markers, sliding_window=win)
+        if rows is None:
+            rows = build_packed_rows(input_ids, spans, widths, markers)
         hidden = self._packed_hidden_state(unwrapped_model, rows)
         completion_ids = self._scored_targets(input_ids[:, -logits_to_keep:], slice(None))
         targets = torch.cat([row_ids[:width] for row_ids, width in zip(completion_ids, widths, strict=True)])
@@ -412,13 +434,23 @@ class LogprobScoringMixin(HiddenStateForwardMixin):
         """Hidden states at the rows' scored positions, from one backbone call under one EP capacity scope."""
         bump_forward_generation()
         backbone = hidden_state_backbone(unwrapped_model)
-        hidden = backbone(
-            input_ids=rows.input_ids,
-            attention_mask=None,
-            position_ids=rows.position_ids,
-            use_cache=False,
-            **rows.kwargs,
-        ).last_hidden_state
+        if rows.tree_mask is not None:
+            with active_tree_attention_mask(rows.tree_mask):
+                hidden = backbone(
+                    input_ids=rows.input_ids,
+                    attention_mask=None,
+                    position_ids=rows.position_ids,
+                    use_cache=False,
+                    **rows.kwargs,
+                ).last_hidden_state
+        else:
+            hidden = backbone(
+                input_ids=rows.input_ids,
+                attention_mask=None,
+                position_ids=rows.position_ids,
+                use_cache=False,
+                **rows.kwargs,
+            ).last_hidden_state
         return hidden[0, rows.hidden_index]
 
     def _row_spans_for(self, attention_mask, logits_to_keep) -> tuple[list[tuple[int, int]], list[int]]:

@@ -10,9 +10,13 @@ from typing import ClassVar
 
 import torch
 
-from halo.env import default_packed_microbatch_tokens, uncheckpointed_bin_tokens
+from halo.env import default_packed_microbatch_tokens, prefix_tree_packing, uncheckpointed_bin_tokens
+from halo.models.attention.prefix_tree import exact_tree_token_count
+from halo.models.attention.sdpa_flex_sliding import SDPA_FLEX_SLIDING
 from halo.models.attention.selection import effective_attn_implementation
 from halo.models.gradient_checkpointing_plan import plan_layers
+from halo.models.segment_markers import SegmentMarkers, segment_markers_for
+from halo.runtime.consensus import rank_max
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.grpo.objective.loss_inputs import IMPORTANCE_RATIO_KEY
 from halo.trainers.grpo.rounds.bin_checkpointing import (
@@ -25,7 +29,9 @@ from halo.trainers.grpo.rounds.microbatch_plan import (
     MIN_ROW_TOKENS,
     MicrobatchPlan,
     build_slot_layout,
+    extract_attended_token_sequences,
     plan_round_microbatches,
+    plan_round_prefix_tree_microbatches,
 )
 from halo.trainers.grpo.rounds.packed_rules import (
     PACKED_KNOB,
@@ -179,12 +185,48 @@ class PackedRoundMixin:
         for length in sorted(lengths):
             ids = torch.zeros(2, length, dtype=torch.long, device=self.accelerator.device)
             self._warm_scoring_pass(ids, keep, compute_entropy=False)
+        if self._uses_prefix_tree_plan():
+            # Warm branched prefix-tree path (non-empty ancestors + CSR sliding gather) before step 1.
+            half = keep
+            ids = torch.zeros(2, 2 * keep, dtype=torch.long, device=self.accelerator.device)
+            ids[0, half:] = 1
+            ids[1, half:] = 2
+            self._warm_scoring_pass(ids, keep, compute_entropy=False)
+
+    def _uses_prefix_tree_plan(self) -> bool:
+        """Rank-uniform gate matching :meth:`LogprobScoringMixin._uses_prefix_tree_packing`."""
+        if not prefix_tree_packing() or getattr(self, "_routing_injector", None) is not None:
+            return False
+        if torch.are_deterministic_algorithms_enabled():
+            return False
+        model = self.accelerator.unwrap_model(self.model) if getattr(self, "model", None) is not None else None
+        config = getattr(model, "config", None)
+        return (
+            config is not None
+            and effective_attn_implementation(config) == SDPA_FLEX_SLIDING
+            and segment_markers_for(config) == SegmentMarkers()
+        )
 
     def _plan_round(
-        self, attention_mask: torch.Tensor, num_dummy_rows: int = 0, trained: torch.Tensor | None = None
+        self,
+        attention_mask: torch.Tensor,
+        num_dummy_rows: int = 0,
+        trained: torch.Tensor | None = None,
+        *,
+        input_ids: torch.Tensor | None = None,
     ) -> MicrobatchPlan:
         """COLLECTIVE. The round's real rows planned into bins (only those ``trained`` marks, where given), the
         world's bin count and widest bin agreed."""
+        if input_ids is not None and self._uses_prefix_tree_plan():
+            return plan_round_prefix_tree_microbatches(
+                input_ids,
+                attention_mask,
+                num_dummy_rows,
+                budget=self._packed_microbatch_tokens,
+                slots=self.args.steps_per_generation,
+                ceiling=self._packed_dispatch_ceiling,
+                trained=trained,
+            )
         return plan_round_microbatches(
             attention_mask,
             num_dummy_rows,
@@ -223,7 +265,12 @@ class PackedRoundMixin:
         plans its own."""
         plan, self._round_plan = self._round_plan, None
         if plan is None:
-            plan = self._plan_round(torch.cat([batch["prompt_mask"], batch["completion_mask"]], dim=1))
+            plan = self._plan_round(
+                torch.cat([batch["prompt_mask"], batch["completion_mask"]], dim=1),
+                input_ids=torch.cat([batch["prompt_ids"], batch["completion_ids"]], dim=1)
+                if "prompt_ids" in batch and "completion_ids" in batch
+                else None,
+            )
         return plan
 
     def _get_per_token_logps_and_entropies(self, model, input_ids, attention_mask, logits_to_keep, *args, **kwargs):
@@ -240,7 +287,7 @@ class PackedRoundMixin:
                 f"{'entropies' if kwargs.get('compute_entropy') else carried}."
             )
         if self._round_plan is None:
-            self._round_plan = self._plan_round(attention_mask)
+            self._round_plan = self._plan_round(attention_mask, input_ids=input_ids)
         plan = self._round_plan
         if plan.round_rows != input_ids.size(0):
             raise RuntimeError(
@@ -327,10 +374,16 @@ class PackedRoundMixin:
 
     def _slot_tokens(self, round_tensors: dict, plan: MicrobatchPlan) -> list[int]:
         """COLLECTIVE. Row-first, as the slot layout: each real slot's heaviest bin across ranks, in attended tokens as the
-        planner counts a row, and 0 for a no-op slot. The loss forward adds a slot's filler rows, two tokens at most
-        each. The gate is the rank-uniform variable, so every rank of a packed round joins."""
+        planner counts a row (deduplicated tree tokens under ``HALO_PREFIX_TREE_PACKING``), and 0 for a no-op slot. The
+        loss forward adds a slot's filler rows, two tokens at most each. The gate is the rank-uniform variable, so every
+        rank of a packed round joins."""
         attended = torch.cat([round_tensors["prompt_mask"], round_tensors["completion_mask"]], dim=1)
-        agreed = agree_slot_tokens(attended.sum(dim=1).clamp(min=MIN_ROW_TOKENS).tolist(), plan)
+        if self._uses_prefix_tree_plan() and "prompt_ids" in round_tensors and "completion_ids" in round_tensors:
+            all_ids = torch.cat([round_tensors["prompt_ids"], round_tensors["completion_ids"]], dim=1)
+            row_seqs = extract_attended_token_sequences(all_ids, attended)
+            agreed = rank_max([exact_tree_token_count([row_seqs[row] for row in rows]) for rows in plan.bins])
+        else:
+            agreed = agree_slot_tokens(attended.sum(dim=1).clamp(min=MIN_ROW_TOKENS).tolist(), plan)
         if not self._logged_slot_checkpointing and is_global_main_process():
             layers = self._checkpointing_layers()
             unchecked = [unchecked_layer_count(tokens, self._unchecked_bin_tokens, len(layers)) for tokens in agreed]

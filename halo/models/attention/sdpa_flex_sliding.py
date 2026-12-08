@@ -28,10 +28,16 @@ from halo.log import warn_once
 from halo.models.attention.gpt_oss_sinks import uses_gpt_oss_sinks
 from halo.models.attention.hopper_d512_attention import (
     HOPPER_D512_HEAD_DIM,
+    fused_tree_kv_gather,
+    hopper_d512_tree_causal_attention,
     hopper_d512_varlen_causal_attention,
+    supports_fused_tree_kv_gather,
     supports_hopper_d512_attention,
     warm_hopper_d512_attention,
 )
+from halo.models.attention.prefix_tree import TreeCausalMask, get_active_tree_attention_mask
+from halo.models.attention.tree import _GatherTokens
+from halo.models.attention.tree_plan import GATHER_KEYS_PER_CALL
 from halo.models.attention.layout import (
     AttentionCall,
     attention_call,
@@ -208,6 +214,22 @@ def _flex_sliding_mask(
     **kwargs,
 ):
     """Build an O(N) ``_PackedCausalMask`` on Hopper CUDA for unpadded causal/sliding rows; else ``sdpa_mask``."""
+    active_tree = get_active_tree_attention_mask()
+    if (
+        active_tree is not None
+        and batch_size == 1
+        and q_offset == 0
+        and kv_offset == 0
+        and q_length == kv_length > 0
+        and not allow_is_bidirectional_skip
+    ):
+        chosen = (
+            (active_tree.get("sliding_attention") if local_size is not None else active_tree.get("full_attention"))
+            if isinstance(active_tree, dict)
+            else active_tree
+        )
+        if isinstance(chosen, TreeCausalMask) and chosen.seq_len == q_length:
+            return chosen
     config, dtype, dev = kwargs.get("config"), kwargs.get("dtype"), torch.device(device)
     half_ok = dtype in (torch.bfloat16, torch.float16) or (
         dev.type == "cuda"
@@ -500,6 +522,47 @@ class _VarlenCausalAttention(torch.autograd.Function):
         return grad_query, grad_key, grad_value, None, None, None
 
 
+def _fa3_tree_sliding_attention(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    tree_mask: TreeCausalMask,
+    scaling: float,
+    sliding_window: int | None,
+) -> torch.Tensor | None:
+    """Native Hopper FA3 bottom-right causal+sliding attention over DFS pre-order tree segments."""
+    cu_q, cu_k, max_q, max_k, k_index = tree_mask.to_sliding_fa3_plan(sliding_window)
+    if k_index is not None and k_index.numel() > GATHER_KEYS_PER_CALL:
+        return None
+    batch, heads, seq, dim = query.shape
+    q3, k3, v3 = (
+        t.transpose(1, 2).reshape(batch * seq, t.shape[1], dim).contiguous()
+        for t in to_autocast_dtype(query, key, value)
+    )
+    if k_index is not None:
+        csr = tree_mask.to_sliding_csr_tensors(sliding_window)
+        if csr is not None and supports_fused_tree_kv_gather(k3, v3):
+            k3, v3 = fused_tree_kv_gather(k3, v3, *csr)
+        else:
+            k3 = _GatherTokens.apply(k3, k_index, 0)
+            v3 = _GatherTokens.apply(v3, k_index, 0)
+    window = (sliding_window - 1, 0) if sliding_window is not None else (-1, -1)
+    with torch.autocast(query.device.type, enabled=False):
+        out = _get_fa3_varlen_fn()(
+            q3,
+            k3,
+            v3,
+            cu_q,
+            cu_k,
+            max_q,
+            max_k,
+            softmax_scale=scaling,
+            causal=True,
+            window_size=window,
+        )
+    return (out[0] if isinstance(out, tuple) else out).view(batch, seq, heads, dim)
+
+
 def _fa3_varlen_causal_attention(
     query: torch.Tensor,
     key: torch.Tensor,
@@ -637,6 +700,33 @@ def flex_sliding_attention(
         and getattr(module, "is_causal", False)
         and all(kwargs.get(name) is None for name in _SDPA_ONLY_KWARGS)
     )
+    if isinstance(attention_mask, TreeCausalMask):
+        tree = attention_mask
+        if (
+            base_ok
+            and query.shape[0] == 1
+            and query.shape[-2] == tree.seq_len
+            and key.shape[-2] == tree.seq_len
+            and query.shape[-1] == value.shape[-1]
+        ):
+            q_cast, k_cast, v_cast = to_autocast_dtype(query, key, value)
+            window = sliding_window if sliding_window is not None else tree.local_size
+            if (
+                not keqv_perm
+                and q_cast.shape[-1] <= FLASH_MAX_HEAD_DIM
+                and q_cast.dtype in (torch.bfloat16, torch.float16)
+                and _get_fa3_varlen_fn() is not None
+            ):
+                out = _fa3_tree_sliding_attention(q_cast, k_cast, v_cast, tree, scale, window)
+                if out is not None:
+                    return out, None
+            if sliding_window is None and tree.local_size is None:
+                if keqv_perm and supports_hopper_d512_attention(q_cast, k_cast, v_cast, keqv_perm=True):
+                    return hopper_d512_tree_causal_attention(q_cast, k_cast, v_cast, tree, scale), None
+            if _flex_widths(q_cast.shape[-1], v_cast.shape[-1]) and tree.seq_len > _TILE:
+                return _block_sparse_attention(query, key, value, [tree.to_sliding_block_mask()], scaling), None
+        attention_mask = tree.to_dense_bool_mask()
+
     if isinstance(attention_mask, _PackedCausalMask):
         packed = attention_mask
         if (
