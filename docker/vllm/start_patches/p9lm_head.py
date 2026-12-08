@@ -52,6 +52,7 @@ _P9LM_WS_CUDA_SRC = r"""
 #include <torch/extension.h>
 #include <cuda.h>
 #include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <c10/cuda/CUDAStream.h>
 #include <stdint.h>
@@ -198,17 +199,17 @@ _p9lm_ws_fused_tma_kernel(
     const __grid_constant__ CUtensorMap w_tmap,
     const __grid_constant__ CUtensorMap x_tmap,
     const __grid_constant__ CUtensorMap out_tmap,
-    const int32_t* __restrict__ map_ptr,
-    const float* __restrict__ temp_ptr,
-    const int64_t* __restrict__ seed_ptr,
-    const int64_t* __restrict__ pos_ptr,
-    const int32_t* __restrict__ forced_ptr,
+    const void* __restrict__ map_ptr,
+    const void* __restrict__ temp_ptr,
+    const void* __restrict__ seed_ptr,
+    const void* __restrict__ pos_ptr,
+    const void* __restrict__ forced_ptr,
     float* __restrict__ partials_f32,
     int32_t* __restrict__ partials_i32,
     float* __restrict__ summary_local,
     int32_t* __restrict__ done_cnt,
     float* __restrict__ rank_f32,
-    int M, int K, int valid_vocab, int vocab_start, int pad_m, float soft_cap
+    int M, int K, int valid_vocab, int vocab_start, int pad_m, float soft_cap, uint32_t dtype_flags
 ) {
     constexpr int TILES_PER_CTA = 8; // 8 * 128 = 1024 vocab cols per chunk
     constexpr int EP_THREADS = 384, EP_WARPS = 12, TOTAL_WARPS = 20;
@@ -245,10 +246,28 @@ _p9lm_ws_fused_tma_kernel(
         fence_proxy_async();
     }
     if (tid < M) {
-        int64_t req = static_cast<int64_t>(map_ptr[tid]);
-        s_hp[tid] = m3_prefix(seed_ptr[req], pos_ptr[tid]);
-        s_temp[tid] = temp_ptr[req];
-        s_forced[tid] = HAS_FORCED ? forced_ptr[tid] : -1;
+        int64_t req = (dtype_flags & 1u)
+            ? reinterpret_cast<const int64_t*>(map_ptr)[tid]
+            : static_cast<int64_t>(reinterpret_cast<const int32_t*>(map_ptr)[tid]);
+        int64_t pv = (dtype_flags & 2u)
+            ? reinterpret_cast<const int64_t*>(pos_ptr)[tid]
+            : static_cast<int64_t>(reinterpret_cast<const int32_t*>(pos_ptr)[tid]);
+        int64_t sv = (dtype_flags & 4u)
+            ? reinterpret_cast<const int64_t*>(seed_ptr)[req]
+            : static_cast<int64_t>(reinterpret_cast<const int32_t*>(seed_ptr)[req]);
+        int32_t fv = -1;
+        if constexpr (HAS_FORCED) {
+            fv = (dtype_flags & 8u)
+                ? static_cast<int32_t>(reinterpret_cast<const int64_t*>(forced_ptr)[tid])
+                : reinterpret_cast<const int32_t*>(forced_ptr)[tid];
+        }
+        uint32_t tkind = (dtype_flags >> 4) & 3u;
+        float tv = (tkind == 0u) ? reinterpret_cast<const float*>(temp_ptr)[req]
+                 : (tkind == 1u) ? __bfloat162float(reinterpret_cast<const __nv_bfloat16*>(temp_ptr)[req])
+                 : __half2float(reinterpret_cast<const __half*>(temp_ptr)[req]);
+        s_hp[tid] = m3_prefix(sv, pv);
+        s_temp[tid] = tv;
+        s_forced[tid] = fv;
         s_max[tid] = -INFINITY; s_sum[tid] = 0.0f;
         s_best_sc[tid] = -INFINITY; s_best_held[tid] = -INFINITY; s_best_loc[tid] = 0x7FFFFFFF;
     }
@@ -544,13 +563,24 @@ void run_p9lm_ws_impl(
             CU_TENSOR_MAP_SWIZZLE_NONE, CU_TENSOR_MAP_L2_PROMOTION_NONE
         );
     }
+    auto int_flag = [](const torch::Tensor& t, uint32_t bit) -> uint32_t {
+        if (t.scalar_type() == torch::kInt64) return bit;
+        TORCH_CHECK(t.scalar_type() == torch::kInt32, "expected int32 or int64 tensor, got ", t.scalar_type());
+        return 0u;
+    };
+    uint32_t dtype_flags = int_flag(map_t, 1u) | int_flag(pos, 2u) | int_flag(seed, 4u) | int_flag(forced, 8u);
+    if (temp.scalar_type() == torch::kFloat32)       dtype_flags |= (0u << 4);
+    else if (temp.scalar_type() == torch::kBFloat16) dtype_flags |= (1u << 4);
+    else if (temp.scalar_type() == torch::kFloat16)  dtype_flags |= (2u << 4);
+    else TORCH_CHECK(false, "unsupported temperature dtype: ", temp.scalar_type());
+
     constexpr size_t smem = (size_t)(STAGES * (128 * 64 + MP * 64) + 2 * MP * 128) * 2;
     auto stream = at::cuda::getCurrentCUDAStream().stream();
     _p9lm_ws_fused_tma_kernel<MP, STAGES, WL, HF><<<dim3(chunks), 640, smem, stream>>>(
-        wm, xm, om, map_t.data_ptr<int32_t>(), temp.data_ptr<float>(), seed.data_ptr<int64_t>(), pos.data_ptr<int64_t>(),
-        forced.data_ptr<int32_t>(), pf32.data_ptr<float>(), pi32.data_ptr<int32_t>(),
+        wm, xm, om, map_t.data_ptr(), temp.data_ptr(), seed.data_ptr(), pos.data_ptr(), forced.data_ptr(),
+        pf32.data_ptr<float>(), pi32.data_ptr<int32_t>(),
         sum_loc.data_ptr<float>(), dc.data_ptr<int32_t>(), rf32.data_ptr<float>(),
-        M, K, vv, vstart, pad_m, sc
+        M, K, vv, vstart, pad_m, sc, dtype_flags
     );
 }
 
@@ -601,14 +631,14 @@ def get_cuda_ext(*, allow_compile: bool = True):
     prev_arch = os.environ.get("TORCH_CUDA_ARCH_LIST")
     os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
     try:
-        build_dir = Path(os.environ.get("HALO_P9LM_CUDA_BUILD_DIR", "/tmp/halo_p9lm_v6b_ext"))
+        build_dir = Path(os.environ.get("HALO_P9LM_CUDA_BUILD_DIR", "/tmp/halo_p9lm_v6c_ext"))
         build_dir.mkdir(parents=True, exist_ok=True)
         with open(build_dir / ".build.lock", "w") as lf:
             if fcntl is not None:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
                 _CUDA_EXT = cpp_ext.load_inline(
-                    name="halo_p9lm_v6b_ext",
+                    name="halo_p9lm_v6c_ext",
                     cpp_sources="",
                     cuda_sources=_P9LM_WS_CUDA_SRC,
                     build_directory=str(build_dir),
@@ -892,9 +922,19 @@ def run_lm_head_and_tp_phase1(
             out_arg = local_logits
         else:
             local_logits, out_arg = None, _get_dummy_out(x.device)
+        if idx_mapping.stride(0) != 1:
+            idx_mapping = idx_mapping.contiguous()
+        if temperature.stride(0) != 1:
+            temperature = temperature.contiguous()
+        if seed.stride(0) != 1:
+            seed = seed.contiguous()
+        if pos.stride(0) != 1:
+            pos = pos.contiguous()
+        f_arg = forced_ids if forced_ids is not None else ws.dummy_forced
+        if f_arg.stride(0) != 1:
+            f_arg = f_arg.contiguous()
         ext.launch_p9lm_ws(
-            x, w, out_arg, idx_mapping, temperature, seed, pos,
-            forced_ids if forced_ids is not None else ws.dummy_forced,
+            x, w, out_arg, idx_mapping, temperature, seed, pos, f_arg,
             ws.partials_f32, ws.partials_i32, ws.summary_local, ws.done_counter, ws.rank_f32,
             int(v_valid), int(vocab_start), int(pad_m), float(soft_cap), bool(write_logits), forced_ids is not None,
         )  # fmt: skip
