@@ -254,3 +254,38 @@ python3 server_ab.py \
 5. `67dfcd80` — Trainer Wave-2 non-sensitive (`T6`: fused `Gemma4RMSNorm`, router `quad_prenorm`, MLP `GluCombine.gelu_tanh`; `1.936×` 6L `gc=False` / `1.882×` `gc=True`)
 6. `58516770` — Trainer `T4 v2` (`head_logprobs`: single-pass online softmax + hardware `exp2` tanh; `1.24×` score / `1.14×` fb, −2.52 GiB VRAM)
 7. `353a95d1` — Decode Wave-2/Wave-3 full `p-all8` bundle (`p10m_hopper`, `p10d_hopper`, `p9g_hopper`, `p9lm_head`, `p9v_tp_fused`, `qkv_norm_rope_cache`, `gemma4_decode_attn` v3 CUDA sliding + Global `K==V w_k`-absorb; `1.378×` @ `M=32`, `1.348×–1.362×` @ `M=64`, 34/34 gates PASS)
+8. `d824d1a8` — `competition/HILLCLIMB_LOG.md` + widened `launch_aa.py` `--server-patches` allowlist
+
+---
+
+## 6. Open Leads & Tested Dead Ends (Next Wave)
+
+Profile-grounded leads ranked by expected payoff on top of `353a95d1` (`M=32` `5,659 µs/step` / `5,195 tok/s`; `M=64` `7,559–7,638 tok/s`) and `67dfcd80` + `58516770` (trainer).
+
+### 6.1 Rollout Server Leads (2× H200 TP=2)
+
+| ID | Lead | Profile / Evidence Basis | Est. Gain | Notes / Risk |
+|---|---|---|---|---|
+| **D-L1** | **Pre-warm intermediate decode batch sizes (`M=34..56`) during `warmup()`** | Live `M=64` round 1 hit a `3.69 s` drain JIT stall (`6,287.5 tok/s`), while warm round 2 ran `7,638.4 tok/s` (`+21.5%`). | Eliminates 1st-round JIT tax on `M=64` / `D6` | Very low risk; call `_sliding_sc2p_dc2_kernel` and `p10m`/`p10d` for captured batch sizes at worker init. |
+| **D-L2** | **TMA Gate/Up on `w13` + Late-PDL in `_p10m_down_tma_out3_contig`** | MoE is `59.4%` of `M=32` (`62.5 µs/L` gate/up still `cp.async`, `45.3 µs/L` down, `33.2 µs/L` `slot_sum` spinning on early PDL) and `49.1%` of `M=64`. | **−80 to −150 µs/step** (`+1.5–2.7%` decode) | 2D-view `TensorDescriptor` on `w13.view(E*2*N, K)` + moving `gdc_launch_dependents()` after the Down loop to eliminate `slot_sum` SM contention at `M=32`. |
+| **D-L3** | **Native SM90 CUDA C++ Global `D=512 K==V w_k`-Absorb** | Triton `_wb_global_d512_keqv_kernel` sits at `49.6%` HBM @ `M=32` (`24.3 µs/L`) and `62.1%` @ `M=64` (`34.0 µs/L`), vs `79–84%` HBM (`93.2%` marginal) on our SM90 CUDA C++ `sliding_d256_bat2`. | **−40 to −90 µs/step** | Port `K==V` `w_k`-absorb (`rot=[0:64,256:320]`, `unrot=[64:256,320:512]`) to packed `uint4` zero-spill CUDA C++ + 1-launch zero-combine for `M >= 24`. |
+| **D-L4** | **Overlap / Pipeline `router_gemm_topk` with `p10d_hopper` Dense MLP** | `_router_splitk_gemm` + `_router_reduce_topk` take `192 µs/step` (`M=32`) / `222 µs/step` (`M=64`), serialized between `p10d` and `p10m`. | **−60 to −120 µs/step** | `h_mlp` and `h_router` are independent outputs of `post_attn_quad_norm`; launch `router` + `p10m_align` first with PDL or on a side stream/event inside the CUDA graph while `p10d` runs. |
+| **D-L5** | **Tuned Prefill MoE Tiles (`M = 96..2048`) & `M=64` All-Reduce Threshold** | In the live `M=64` profile, turn-2 prefill stock `fused_moe_kernel` (`435.5 µs × 300 = 130.6 ms`) is `5.87%` of GPU time, and packed MLP+MoE `twoshotAllreduce` (`10.46 µs`) doubles `o_proj` `oneshotAllreduce` (`5.43 µs`, `314 µs/step`). | **+2–4%** full rollout wall time @ `M=64` | Ship tuned `M=96..2048` tiles via `VLLM_TUNED_CONFIG_FOLDER` (or extend `p10m_hopper` to `M=128`); test FlashInfer oneshot vs twoshot threshold for `720 KB` packed buffer and fuse `o_proj` AR + `post_attn_quad_norm` if custom AR exposes a residual epilogue. |
+
+### 6.2 Trainer & System-Level Leads (4 Trainer GPUs / 8× H200 Node)
+
+| ID | Lead | Evidence Basis | Est. Gain | Notes / Risk |
+|---|---|---|---|---|
+| **T-L1** | **Wire `T2 v8` (`w_k`-Absorb Global `d=512` Trainer Attention)** | Prototype verified on H200 (`investigations/trainer-t2v8-wk-absorb/`): `14.9 fwd / 65.5 fb` vs `T2 v6` `15.8 / 74.5 ms` (`2.93×` over stock Halo). | **−9 to −11 ms/bin** + `−0.12 GiB` VRAM | 100% non-sensitive (`halo/models/attention/hopper_d512_attention.py`, `halo/models/families/gemma4.py`). Must use Gemma 4's exact NeoX proportional RoPE indices (`rot=[0:64, 256:320]`, `unrot=[64:256, 320:512]`) and fuse `k_raw → (K_rot, V)` so `k_raw` is normalized once. |
+| **T-L2** | **`head_logprobs` Direct-to-`bf16` `dW` when `N <= 8192`** | H200 `bench_t4v3.py` diagnostic: `8192×4096` / `8192×8192` single `torch.mm(gl.t(), h_chunk, out=grad_weight[v0:v1])` dropped backward `64.43 → 61.65 ms` (`dh_rel=0.0`, `dw_rel=2.38e-4`). | **−2.8 ms/bin** + `−88 MiB` VRAM | Approved sensitive (`halo/kernels/head_logprobs.py`); skips `dw_tile.zero_()`, fp32 `addmm`, and `copy_` when `n_rows <= SEQ_TILE`. |
+| **T-L3** | **FSDP Reshard/Sync + D8b Threshold Sweep Leveraging Freed VRAM** | `6cf49a51 + 67dfcd80 + 58516770` freed **`~20.9 GiB`** (`gc=False`) / **`~6.3 GiB`** (`gc=True`). | **−1 to −3 s** trainer update | Test `HALO_UNCHECKPOINTED_BIN_TOKENS` at `8192 / 12288 / 16384`, plus `fsdp_reshard_after_forward: false` and `fsdp_defer_grad_sync: true` (existing config flags). |
+| **T-L4** | **Asymmetric GPU Split (`L2`: 2 Trainer GPUs + 3 × TP=2 Servers)** | At `4+4`, trainer (`~10.5–12.5 s`) is now slightly faster than `D6 + p-all8` generation (`~12.5–13.5 s`); a `2+6` split gives `1.5×` rollout capacity (`~9 s` rounds). | **Up to `1.2–1.3×`** on top of `4+4` if 2-GPU ZeRO-3 fits | Check memory fit (141 GiB/GPU w/ GC + freed VRAM) and verify `L2` split eligibility against `PLAN.md` rule 13 before scoring. |
+
+### 6.3 Tested Dead Ends (Do Not Repeat)
+
+- **FA4 SM90 explicit `num_splits > 1` on Sliding `D=256` (`M >= 30`):** hurts monotonically (`36.97 → 44.55..60.16 µs`) because `FA4_64x64` uses 160 KB SMEM (1 CTA/SM). `tile=(64,128)` OOMs SMEM (`296 KB > 232 KB`).
+- **`p9lm_head` `PDL_LAST_TILE` / `PDL_OFF`:** loses `4.5–6.8 µs` across `M=1..64` in both eager and CUDA graphs vs `PDL_EARLY=True, PRE_GUMBEL=True`.
+- **MoE Down `maxnreg=64` and LPT/reverse-LPT expert sorting:** `maxnreg=64` causes severe register spills on Down; expert sorting regresses live skewed routing by `+1.8–2.0 µs/L` vs compact natural order.
+- **Trainer `MoEWeightedUnpermute` `BLOCK_H=256` / 2D atomic & MoE `fused_glu` `bm=64`:** all slower than Halo's stock `BLOCK_H=1024` (`21.4 ms` vs `27.8–31.5 ms`) and `BLOCK_M=1024` (`12.1 ms` vs `16.6 ms`).
+- **`tanh.approx.f32` in trainer `head_logprobs`:** yields `lp_max = 2.3e-4` (too loose for GRPO IS ratios); keep hardware `exp2`-based `_tanh_exp2_f32` (`lp_max = 2.86e-6`).
+- **Rounding `Gemma4Router.proj` logits to `bf16` in decode:** vLLM's `Gemma4Router.proj` is `GateLinear(..., out_dtype=torch.float32)`; bf16 rounding flips rank-8/9 experts on ~8% of batches (`max_rel_l2 = 0.14`). Keep fp32 logits.
