@@ -11,8 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-import triton
-import triton.language as tl
 from torch.utils import cpp_extension
 
 from halo.env import env_flag
@@ -29,12 +27,9 @@ except ImportError:  # pragma: no cover - Windows
 SEQ_TILE = 4096
 VOCAB_TILE = 16384
 
-# L2-resident vocab-outer tiling for single-target bf16 CUDA sweeps: keeps W_tile hot in L2, writes grad_weight
-# directly in weight dtype (~2.5 GiB saved at V=262k), and chunks recompute to 4096 rows (-128 MiB raw_buf).
-_TRITON_SEQ_TILE, _TRITON_BWD_SEQ_TILE, _TRITON_BWD_DIRECT_SEQ, _TRITON_VOCAB_TILE = 4096, 8192, 16384, 8192
-_TRITON_FWD_BLOCK_W, _TRITON_BWD_BLOCK_W, _TRITON_BWD_ROWS = 2048, 1024, 2
-_HOPPER_FWD_VCHUNK, _HOPPER_BWD_VTILE = 65536, 16384
-_LOG2E = tl.constexpr(1.4426950408889634)
+# Hopper SM90a ping-pong WGMMA sweep tiles: vchunk=65536 saturates 670+ TF forward; direct bf16 grad_weight caps
+# gl_buf at <=1 GiB (vtile=65536 for N<=8192, 32768 for N<=16384).
+_HOPPER_FWD_VCHUNK, _HOPPER_BWD_DIRECT_SEQ, _HOPPER_BWD_SEQ_TILE = 65536, 16384, 8192
 
 _head_hopper_ext = None
 _head_hopper_ext_failed = False
@@ -58,10 +53,6 @@ __device__ __forceinline__ void wg_commit() { asm volatile("wgmma.commit_group.s
 template <int N> __device__ __forceinline__ void wg_wait() { asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory"); }
 template <int R> __device__ __forceinline__ void reg_inc() { asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;\n" :: "n"(R) : "memory"); }
 template <int R> __device__ __forceinline__ void reg_dec() { asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" :: "n"(R) : "memory"); }
-__device__ __forceinline__ void wg_bar(int wg) {
-    if (wg == 0) asm volatile("bar.sync 1, 128;\n" ::: "memory");
-    else         asm volatile("bar.sync 2, 128;\n" ::: "memory");
-}
 __device__ __forceinline__ void mbar_init(uint64_t* mb, int cnt) { asm volatile("mbarrier.init.shared.b64 [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(cnt)); }
 __device__ __forceinline__ void mbar_arrive(uint64_t* mb) { asm volatile("mbarrier.arrive.shared.b64 _, [%0];\n" :: "r"(smem_u32(mb))); }
 __device__ __forceinline__ void mbar_expect_tx(uint64_t* mb, uint32_t bytes) { asm volatile("mbarrier.arrive.expect_tx.shared.b64 _, [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(bytes)); }
@@ -72,9 +63,6 @@ __device__ __forceinline__ void mbar_wait(uint64_t* mb, int phase) {
 __device__ __forceinline__ void tma_3d(void* dst, const CUtensorMap* tm, uint64_t* mb, int c0, int c1, int c2) {
     asm volatile("cp.async.bulk.tensor.3d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%3, %4, %5}], [%2];\n"
         :: "r"(smem_u32(dst)), "l"(tm), "r"(smem_u32(mb)), "r"(c0), "r"(c1), "r"(c2) : "memory");
-}
-__device__ __forceinline__ void st_cs_u4(void* p, uint4 v) {
-    asm volatile("st.global.cs.v4.u32 [%0], {%1,%2,%3,%4};\n" :: "l"(p), "r"(v.x),"r"(v.y),"r"(v.z),"r"(v.w));
 }
 
 #define _W32(x) "+f"(x[0]),"+f"(x[1]),"+f"(x[2]),"+f"(x[3]),"+f"(x[4]),"+f"(x[5]),"+f"(x[6]),"+f"(x[7]), \
@@ -90,12 +78,10 @@ __device__ __forceinline__ void mma_ss_64x256_nn(float d0[32], float d1[32], flo
         "%96,%97,%98,%99,%100,%101,%102,%103,%104,%105,%106,%107,%108,%109,%110,%111,%112,%113,%114,%115,%116,%117,%118,%119,%120,%121,%122,%123,%124,%125,%126,%127}, "
         "%128, %129, 1, 1, 1, 0, 0;\n" : _W32(d0), _W32(d1), _W32(d2), _W32(d3) : "l"(a), "l"(b));
 }
-__device__ __forceinline__ float exact_tanh_f32(float x) {
-    constexpr float NEG2_LOG2E = -2.8853900817779268f;
-    float a = fabsf(x);
-    float e = exp2f(NEG2_LOG2E * a);
-    float t_pos = (a < 0.02f) ? (a * (1.0f - a * a * (1.0f / 3.0f))) : __fdividef(1.0f - e, 1.0f + e);
-    return (x >= 0.0f) ? t_pos : -t_pos;
+// Branchless FP32 exact tanh: 1 - 2 / (1 + exp2f(min(raw * (2*LOG2E/softcap), 80.0f))), err <= 2.4e-7 across (-inf, +inf).
+__device__ __forceinline__ float exact_tanh_fast_f32(float raw, float c_exp) {
+    float e = exp2f(fminf(raw * c_exp, 80.0f));
+    return 1.0f - __fdividef(2.0f, 1.0f + e);
 }
 
 static CUtensorMap make_tma_3d(const void* ptr, int R, int K, int64_t row_stride, int box_rows) {
@@ -115,6 +101,75 @@ static CUtensorMap make_tma_3d(const void* ptr, int R, int K, int64_t row_stride
 
 constexpr int _PP_ST5 = 5;
 
+__device__ __forceinline__ void pp_decode_job(int job, int grid_m, int n_cols, int& mb_i, int& col_i) {
+    constexpr int M_GRP = 32;
+    int grp_sz = M_GRP * n_cols, grp_id = job / grp_sz, in_grp = job % grp_sz;
+    int m_start = grp_id * M_GRP, m_cnt = min(M_GRP, grid_m - m_start);
+    mb_i = m_start + (in_grp % m_cnt); col_i = in_grp / m_cnt;
+}
+
+__device__ __forceinline__ void pp_init_mbars(uint64_t* mb_f, uint64_t* mb_e, uint64_t* mb_turn, int tid) {
+    if (tid == 0) {
+        for (int s = 0; s < _PP_ST5; ++s) { mbar_init(mb_f + s, 1); mbar_init(mb_e + s, 1); }
+        mbar_init(mb_turn + 0, 1); mbar_init(mb_turn + 1, 1); mbar_arrive(mb_turn + 0);
+        asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+    }
+    __syncthreads();
+}
+
+__device__ __forceinline__ void pp_load_tile(
+    const CUtensorMap& tmH64, const CUtensorMap& tmW128,
+    __nv_bfloat16* sH, __nv_bfloat16* sW, uint64_t* mb_f, uint64_t* mb_e,
+    int m0, int vn, int k_tiles, int& gstep, int& st, int& e_ph
+) {
+    for (int sub = 0; sub < 2; ++sub) {
+        int m_sub = m0 + sub * 64;
+        for (int kt = 0; kt < k_tiles; ++kt) {
+            if (gstep >= _PP_ST5) mbar_wait(mb_e + st, e_ph ^ 1);
+            mbar_expect_tx(mb_f + st, 40 * 1024);
+            tma_3d(sH + st * 4096, &tmH64, mb_f + st, 0, m_sub, kt);
+            tma_3d(sW + st * 16384, &tmW128, mb_f + st, 0, vn, kt);
+            tma_3d(sW + st * 16384 + 8192, &tmW128, mb_f + st, 0, vn + 128, kt);
+            ++gstep; if (++st == _PP_ST5) { st = 0; e_ph ^= 1; }
+        }
+    }
+}
+
+__device__ __forceinline__ void pp_wgmma_tile(
+    __nv_bfloat16* sH, __nv_bfloat16* sW, uint64_t* mb_f, uint64_t* mb_e, uint64_t* mb_turn,
+    int wg, int lt, int k_tiles, int& my_gstep_base, int& turn_ph,
+    float d0[32], float d1[32], float d2[32], float d3[32]
+) {
+    auto rel = [&](int s) { if (lt == 0) mbar_arrive(mb_e + s); };
+    int st = my_gstep_base % _PP_ST5, f_ph = (my_gstep_base / _PP_ST5) & 1;
+    my_gstep_base += 2 * k_tiles;
+    mbar_wait(mb_turn + wg, turn_ph); turn_ph ^= 1;
+    int st_m1 = 0, st_m2 = 0;
+    for (int kt = 0; kt < k_tiles; ++kt) {
+        mbar_wait(mb_f + st, f_ph);
+        uint64_t dA = desc128(sH + st * 4096), dB = desc128(sW + st * 16384);
+        wg_fence();
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) mma_ss_64x256_nn(d0, d1, d2, d3, dA + 2 * k, dB + 2 * k);
+        wg_commit();
+        if (kt >= 2) { wg_wait<2>(); rel(st_m2); }
+        st_m2 = st_m1; st_m1 = st;
+        if (++st == _PP_ST5) { st = 0; f_ph ^= 1; }
+    }
+    if (lt == 0) mbar_arrive(mb_turn + (wg ^ 1));
+    if (k_tiles >= 2) { wg_wait<1>(); rel(st_m2); }
+    wg_wait<0>(); rel(st_m1);
+}
+
+__device__ __forceinline__ float shfl4_max(float v) {
+    v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, 1));
+    return fmaxf(v, __shfl_xor_sync(0xffffffff, v, 2));
+}
+__device__ __forceinline__ float shfl4_sum(float v) {
+    v += __shfl_xor_sync(0xffffffff, v, 1);
+    return v + __shfl_xor_sync(0xffffffff, v, 2);
+}
+
 template <bool HAS_CAP, bool ENTROPY>
 __global__ __launch_bounds__(384) void head_fwd_pp256_kernel(
     const __grid_constant__ CUtensorMap tmH64, const __grid_constant__ CUtensorMap tmW128,
@@ -122,7 +177,8 @@ __global__ __launch_bounds__(384) void head_fwd_pp256_kernel(
     float* __restrict__ out_max, float* __restrict__ out_sum, float* __restrict__ out_sumz, float* __restrict__ out_tlogit,
     int N, int V, int K, int vchunk, int n_vchunks, float inv_t, float inv_cap, float softcap
 ) {
-    constexpr float LOG2E = 1.4426950408889634f;
+    constexpr float LOG2E = 1.4426950408889634f, LN2 = 0.6931471805599453f;
+    float c_exp = 2.0f * LOG2E * inv_cap, inv_t_l2 = inv_t * LOG2E, cap_inv_t_l2 = softcap * inv_t_l2;
     int grid_m = (N + 127) >> 7, total_jobs = grid_m * n_vchunks, k_tiles = K >> 6;
     int tid = threadIdx.x, wg = tid >> 7, lt = tid & 127;
 
@@ -130,43 +186,17 @@ __global__ __launch_bounds__(384) void head_fwd_pp256_kernel(
     auto *sH = reinterpret_cast<__nv_bfloat16*>(smem), *sW = sH + _PP_ST5 * 4096;
     auto *mb = reinterpret_cast<uint64_t*>(sW + _PP_ST5 * 16384);
     uint64_t *mb_f = mb, *mb_e = mb + _PP_ST5, *mb_turn = mb + 2 * _PP_ST5;
-
-    if (tid == 0) {
-        for (int s = 0; s < _PP_ST5; ++s) { mbar_init(mb_f + s, 1); mbar_init(mb_e + s, 1); }
-        mbar_init(mb_turn + 0, 1); mbar_init(mb_turn + 1, 1);
-        mbar_arrive(mb_turn + 0);
-    }
-    __syncthreads();
-
-    auto decode_job = [&](int job, int& mb_i, int& vc) {
-        constexpr int M_GRP = 32;
-        int grp_sz = M_GRP * n_vchunks, grp_id = job / grp_sz, in_grp = job % grp_sz;
-        int m_start = grp_id * M_GRP, m_cnt = min(M_GRP, grid_m - m_start);
-        mb_i = m_start + (in_grp % m_cnt); vc = in_grp / m_cnt;
-    };
+    pp_init_mbars(mb_f, mb_e, mb_turn, tid);
 
     if (wg == 2) {
         reg_dec<40>();
         if (lt == 0) {
             int gstep = 0, st = 0, e_ph = 0;
             for (int job = blockIdx.x; job < total_jobs; job += gridDim.x) {
-                int mb_i, vc; decode_job(job, mb_i, vc);
+                int mb_i, vc; pp_decode_job(job, grid_m, n_vchunks, mb_i, vc);
                 int m0 = mb_i << 7, v_start = vc * vchunk, v_end = min(v_start + vchunk, V);
-                int n_ntiles = (v_end - v_start + 255) >> 8;
-                for (int nt = 0; nt < n_ntiles; ++nt) {
-                    int vn = v_start + (nt << 8);
-                    for (int sub = 0; sub < 2; ++sub) {
-                        int m_sub = m0 + sub * 64;
-                        for (int kt = 0; kt < k_tiles; ++kt) {
-                            if (gstep >= _PP_ST5) mbar_wait(mb_e + st, e_ph ^ 1);
-                            mbar_expect_tx(mb_f + st, 40 * 1024);
-                            tma_3d(sH + st * 4096, &tmH64, mb_f + st, 0, m_sub, kt);
-                            tma_3d(sW + st * 16384, &tmW128, mb_f + st, 0, vn, kt);
-                            tma_3d(sW + st * 16384 + 8192, &tmW128, mb_f + st, 0, vn + 128, kt);
-                            ++gstep; if (++st == _PP_ST5) { st = 0; e_ph ^= 1; }
-                        }
-                    }
-                }
+                for (int nt = 0, n_nt = (v_end - v_start + 255) >> 8; nt < n_nt; ++nt)
+                    pp_load_tile(tmH64, tmW128, sH, sW, mb_f, mb_e, m0, v_start + (nt << 8), k_tiles, gstep, st, e_ph);
             }
         }
         return;
@@ -174,10 +204,10 @@ __global__ __launch_bounds__(384) void head_fwd_pp256_kernel(
 
     reg_inc<232>();
     int warp = lt >> 5, lane = lt & 31, my_gstep_base = wg * k_tiles, turn_ph = 0;
-    auto rel = [&](int s) { if (lt == 0) mbar_arrive(mb_e + s); };
+    auto to_z = [&](float raw) { return HAS_CAP ? (exact_tanh_fast_f32(raw, c_exp) * cap_inv_t_l2) : (raw * inv_t_l2); };
 
     for (int job = blockIdx.x; job < total_jobs; job += gridDim.x) {
-        int mb_i, vc; decode_job(job, mb_i, vc);
+        int mb_i, vc; pp_decode_job(job, grid_m, n_vchunks, mb_i, vc);
         int m0 = mb_i << 7, v_start = vc * vchunk, v_end = min(v_start + vchunk, V);
         int n_ntiles = (v_end - v_start + 255) >> 8;
         int r0 = m0 + wg * 64 + warp * 16 + (lane >> 2), r1 = r0 + 8;
@@ -187,92 +217,83 @@ __global__ __launch_bounds__(384) void head_fwd_pp256_kernel(
 
         for (int nt = 0; nt < n_ntiles; ++nt) {
             int vn = v_start + (nt << 8);
-            int st = my_gstep_base % _PP_ST5, f_ph = (my_gstep_base / _PP_ST5) & 1;
-            my_gstep_base += 2 * k_tiles;
-
-            mbar_wait(mb_turn + wg, turn_ph); turn_ph ^= 1;
             float d0[32] = {0}, d1[32] = {0}, d2[32] = {0}, d3[32] = {0};
-            int st_m1 = 0, st_m2 = 0;
-            for (int kt = 0; kt < k_tiles; ++kt) {
-                mbar_wait(mb_f + st, f_ph);
-                uint64_t dA = desc128(sH + st * 4096), dB = desc128(sW + st * 16384);
-                wg_fence();
-                #pragma unroll
-                for (int k = 0; k < 4; ++k) mma_ss_64x256_nn(d0, d1, d2, d3, dA + 2 * k, dB + 2 * k);
-                wg_commit();
-                if (kt >= 2) { wg_wait<2>(); rel(st_m2); }
-                st_m2 = st_m1; st_m1 = st;
-                if (++st == _PP_ST5) { st = 0; f_ph ^= 1; }
-            }
-            if (lt == 0) mbar_arrive(mb_turn + (wg ^ 1));
-            if (k_tiles >= 2) { wg_wait<1>(); rel(st_m2); }
-            wg_wait<0>(); rel(st_m1);
+            pp_wgmma_tile(sH, sW, mb_f, mb_e, mb_turn, wg, lt, k_tiles, my_gstep_base, turn_ph, d0, d1, d2, d3);
 
+            bool full_tile = (vn + 256 <= v_end);
+            bool any_tgt = __any_sync(0xffffffff, (tgt0 >= vn && tgt0 < vn + 256) || (tgt1 >= vn && tgt1 < vn + 256));
             float tmx0 = m_cur0, tmx1 = m_cur1;
             auto prep = [&](float d[32], int cb) {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) {
-                    int c0 = cb + j * 8 + (lane & 3) * 2, c1 = c0 + 1;
-                    bool v0_ok = (c0 < v_end), v1_ok = (c1 < v_end);
-                    auto proc = [&](float z, bool ok, int c, int64_t tgt, float& tl_out) {
-                        if (!ok) return -1e30f;
-                        if constexpr (HAS_CAP) z = exact_tanh_f32(z * inv_cap) * softcap;
-                        z *= inv_t;
-                        if (c == tgt) tl_out = z;
-                        return z;
-                    };
-                    d[4*j+0] = proc(d[4*j+0], v0_ok, c0, tgt0, tl0);
-                    d[4*j+1] = proc(d[4*j+1], v1_ok, c1, tgt0, tl0);
-                    d[4*j+2] = proc(d[4*j+2], v0_ok, c0, tgt1, tl1);
-                    d[4*j+3] = proc(d[4*j+3], v1_ok, c1, tgt1, tl1);
-                    tmx0 = fmaxf(tmx0, fmaxf(d[4*j+0], d[4*j+1]));
-                    tmx1 = fmaxf(tmx1, fmaxf(d[4*j+2], d[4*j+3]));
+                if (full_tile && !any_tgt) {
+                    #pragma unroll
+                    for (int j = 0; j < 8; ++j) {
+                        d[4*j+0] = to_z(d[4*j+0]); d[4*j+1] = to_z(d[4*j+1]);
+                        d[4*j+2] = to_z(d[4*j+2]); d[4*j+3] = to_z(d[4*j+3]);
+                        tmx0 = fmaxf(tmx0, fmaxf(d[4*j+0], d[4*j+1]));
+                        tmx1 = fmaxf(tmx1, fmaxf(d[4*j+2], d[4*j+3]));
+                    }
+                } else {
+                    #pragma unroll
+                    for (int j = 0; j < 8; ++j) {
+                        int c0 = cb + j * 8 + (lane & 3) * 2, c1 = c0 + 1;
+                        bool ok0 = full_tile || (c0 < v_end), ok1 = full_tile || (c1 < v_end);
+                        auto proc = [&](float raw, bool ok, int c, int64_t tgt, float& tl_out) {
+                            if (!ok) return -1e30f;
+                            float z = to_z(raw);
+                            if (c == tgt) tl_out = z;
+                            return z;
+                        };
+                        d[4*j+0] = proc(d[4*j+0], ok0, c0, tgt0, tl0); d[4*j+1] = proc(d[4*j+1], ok1, c1, tgt0, tl0);
+                        d[4*j+2] = proc(d[4*j+2], ok0, c0, tgt1, tl1); d[4*j+3] = proc(d[4*j+3], ok1, c1, tgt1, tl1);
+                        tmx0 = fmaxf(tmx0, fmaxf(d[4*j+0], d[4*j+1]));
+                        tmx1 = fmaxf(tmx1, fmaxf(d[4*j+2], d[4*j+3]));
+                    }
                 }
             };
             prep(d0, vn + 0); prep(d1, vn + 64); prep(d2, vn + 128); prep(d3, vn + 192);
-            tmx0 = fmaxf(tmx0, __shfl_xor_sync(0xffffffff, tmx0, 1)); tmx0 = fmaxf(tmx0, __shfl_xor_sync(0xffffffff, tmx0, 2));
-            tmx1 = fmaxf(tmx1, __shfl_xor_sync(0xffffffff, tmx1, 1)); tmx1 = fmaxf(tmx1, __shfl_xor_sync(0xffffffff, tmx1, 2));
-            float sc0 = exp2f((m_cur0 - tmx0) * LOG2E), sc1 = exp2f((m_cur1 - tmx1) * LOG2E);
+            tmx0 = shfl4_max(tmx0); tmx1 = shfl4_max(tmx1);
+            float sc0 = exp2f(m_cur0 - tmx0), sc1 = exp2f(m_cur1 - tmx1);
             m_cur0 = tmx0; m_cur1 = tmx1;
             float ls0 = 0.0f, ls1 = 0.0f, lsz0 = 0.0f, lsz1 = 0.0f;
             auto acc_e = [&](float d[32], int cb) {
-                #pragma unroll
-                for (int j = 0; j < 8; ++j) {
-                    int c0 = cb + j * 8 + (lane & 3) * 2, c1 = c0 + 1;
-                    bool v0_ok = (c0 < v_end), v1_ok = (c1 < v_end);
-                    float e00 = v0_ok ? exp2f((d[4*j+0] - m_cur0) * LOG2E) : 0.0f;
-                    float e01 = v1_ok ? exp2f((d[4*j+1] - m_cur0) * LOG2E) : 0.0f;
-                    float e10 = v0_ok ? exp2f((d[4*j+2] - m_cur1) * LOG2E) : 0.0f;
-                    float e11 = v1_ok ? exp2f((d[4*j+3] - m_cur1) * LOG2E) : 0.0f;
-                    ls0 += e00 + e01; ls1 += e10 + e11;
-                    if constexpr (ENTROPY) { lsz0 += e00 * d[4*j+0] + e01 * d[4*j+1]; lsz1 += e10 * d[4*j+2] + e11 * d[4*j+3]; }
+                if (full_tile) {
+                    #pragma unroll
+                    for (int j = 0; j < 8; ++j) {
+                        float e00 = exp2f(d[4*j+0] - m_cur0), e01 = exp2f(d[4*j+1] - m_cur0);
+                        float e10 = exp2f(d[4*j+2] - m_cur1), e11 = exp2f(d[4*j+3] - m_cur1);
+                        ls0 += e00 + e01; ls1 += e10 + e11;
+                        if constexpr (ENTROPY) { lsz0 += e00 * d[4*j+0] + e01 * d[4*j+1]; lsz1 += e10 * d[4*j+2] + e11 * d[4*j+3]; }
+                    }
+                } else {
+                    #pragma unroll
+                    for (int j = 0; j < 8; ++j) {
+                        int c0 = cb + j * 8 + (lane & 3) * 2;
+                        float e00 = (c0 < v_end) ? exp2f(d[4*j+0] - m_cur0) : 0.0f;
+                        float e01 = (c0 + 1 < v_end) ? exp2f(d[4*j+1] - m_cur0) : 0.0f;
+                        float e10 = (c0 < v_end) ? exp2f(d[4*j+2] - m_cur1) : 0.0f;
+                        float e11 = (c0 + 1 < v_end) ? exp2f(d[4*j+3] - m_cur1) : 0.0f;
+                        ls0 += e00 + e01; ls1 += e10 + e11;
+                        if constexpr (ENTROPY) { lsz0 += e00 * d[4*j+0] + e01 * d[4*j+1]; lsz1 += e10 * d[4*j+2] + e11 * d[4*j+3]; }
+                    }
                 }
             };
             acc_e(d0, vn + 0); acc_e(d1, vn + 64); acc_e(d2, vn + 128); acc_e(d3, vn + 192);
-            ls0 += __shfl_xor_sync(0xffffffff, ls0, 1); ls0 += __shfl_xor_sync(0xffffffff, ls0, 2);
-            ls1 += __shfl_xor_sync(0xffffffff, ls1, 1); ls1 += __shfl_xor_sync(0xffffffff, ls1, 2);
-            s_cur0 = s_cur0 * sc0 + ls0; s_cur1 = s_cur1 * sc1 + ls1;
+            s_cur0 = s_cur0 * sc0 + shfl4_sum(ls0); s_cur1 = s_cur1 * sc1 + shfl4_sum(ls1);
             if constexpr (ENTROPY) {
-                lsz0 += __shfl_xor_sync(0xffffffff, lsz0, 1); lsz0 += __shfl_xor_sync(0xffffffff, lsz0, 2);
-                lsz1 += __shfl_xor_sync(0xffffffff, lsz1, 1); lsz1 += __shfl_xor_sync(0xffffffff, lsz1, 2);
-                sz_cur0 = sz_cur0 * sc0 + lsz0; sz_cur1 = sz_cur1 * sc1 + lsz1;
+                sz_cur0 = sz_cur0 * sc0 + shfl4_sum(lsz0); sz_cur1 = sz_cur1 * sc1 + shfl4_sum(lsz1);
             }
         }
-        tl0 += __shfl_xor_sync(0xffffffff, tl0, 1); tl0 += __shfl_xor_sync(0xffffffff, tl0, 2);
-        tl1 += __shfl_xor_sync(0xffffffff, tl1, 1); tl1 += __shfl_xor_sync(0xffffffff, tl1, 2);
+        tl0 = shfl4_sum(tl0); tl1 = shfl4_sum(tl1);
         if ((lane & 3) == 0) {
-            if (r0 < N) {
-                int64_t idx = (int64_t)vc * N + r0;
-                out_max[idx] = m_cur0; out_sum[idx] = s_cur0;
-                if constexpr (ENTROPY) out_sumz[idx] = sz_cur0;
-                if (tgt0 >= v_start && tgt0 < v_end) out_tlogit[r0] = tl0;
-            }
-            if (r1 < N) {
-                int64_t idx = (int64_t)vc * N + r1;
-                out_max[idx] = m_cur1; out_sum[idx] = s_cur1;
-                if constexpr (ENTROPY) out_sumz[idx] = sz_cur1;
-                if (tgt1 >= v_start && tgt1 < v_end) out_tlogit[r1] = tl1;
-            }
+            auto st_row = [&](int r, int64_t tgt, float mc, float sc, float szc, float tl) {
+                if (r >= N) return;
+                int64_t idx = (int64_t)vc * N + r;
+                out_max[idx] = mc * LN2; out_sum[idx] = sc;
+                if constexpr (ENTROPY) out_sumz[idx] = szc * LN2;
+                if (tgt >= v_start && tgt < v_end) out_tlogit[r] = tl * LN2;
+            };
+            st_row(r0, tgt0, m_cur0, s_cur0, sz_cur0, tl0);
+            st_row(r1, tgt1, m_cur1, s_cur1, sz_cur1, tl1);
         }
     }
 }
@@ -285,45 +306,23 @@ __global__ __launch_bounds__(384) void head_bwd_pp256_kernel(
     int N, int VW, int K, int v0, int64_t gl_stride, float inv_t, float inv_cap, float softcap
 ) {
     constexpr float LOG2E = 1.4426950408889634f;
+    float c_exp = 2.0f * LOG2E * inv_cap, inv_t_l2 = inv_t * LOG2E, cap_inv_t_l2 = softcap * inv_t_l2;
     int grid_m = (N + 127) >> 7, grid_n = (VW + 255) >> 8, total_jobs = grid_m * grid_n, k_tiles = K >> 6;
     int tid = threadIdx.x, wg = tid >> 7, lt = tid & 127;
 
     extern __shared__ __align__(1024) uint8_t smem[];
-    auto *sH = reinterpret_cast<__nv_bfloat16*>(smem), *sW = sH + _PP_ST5 * 4096, *sOut = sW + _PP_ST5 * 16384;
-    auto *mb = reinterpret_cast<uint64_t*>(sOut + 8192);
+    auto *sH = reinterpret_cast<__nv_bfloat16*>(smem), *sW = sH + _PP_ST5 * 4096;
+    auto *mb = reinterpret_cast<uint64_t*>(sW + _PP_ST5 * 16384);
     uint64_t *mb_f = mb, *mb_e = mb + _PP_ST5, *mb_turn = mb + 2 * _PP_ST5;
-
-    if (tid == 0) {
-        for (int s = 0; s < _PP_ST5; ++s) { mbar_init(mb_f + s, 1); mbar_init(mb_e + s, 1); }
-        mbar_init(mb_turn + 0, 1); mbar_init(mb_turn + 1, 1);
-        mbar_arrive(mb_turn + 0);
-    }
-    __syncthreads();
-
-    auto decode_job = [&](int job, int& m0, int& n0) {
-        constexpr int M_GRP = 32;
-        int grp_sz = M_GRP * grid_n, grp_id = job / grp_sz, in_grp = job % grp_sz;
-        int m_start = grp_id * M_GRP, m_cnt = min(M_GRP, grid_m - m_start);
-        m0 = (m_start + (in_grp % m_cnt)) << 7; n0 = (in_grp / m_cnt) << 8;
-    };
+    pp_init_mbars(mb_f, mb_e, mb_turn, tid);
 
     if (wg == 2) {
         reg_dec<40>();
         if (lt == 0) {
             int gstep = 0, st = 0, e_ph = 0;
             for (int job = blockIdx.x; job < total_jobs; job += gridDim.x) {
-                int m0, n0; decode_job(job, m0, n0);
-                for (int sub = 0; sub < 2; ++sub) {
-                    int m_sub = m0 + sub * 64;
-                    for (int kt = 0; kt < k_tiles; ++kt) {
-                        if (gstep >= _PP_ST5) mbar_wait(mb_e + st, e_ph ^ 1);
-                        mbar_expect_tx(mb_f + st, 40 * 1024);
-                        tma_3d(sH + st * 4096, &tmH64, mb_f + st, 0, m_sub, kt);
-                        tma_3d(sW + st * 16384, &tmW128, mb_f + st, 0, n0, kt);
-                        tma_3d(sW + st * 16384 + 8192, &tmW128, mb_f + st, 0, n0 + 128, kt);
-                        ++gstep; if (++st == _PP_ST5) { st = 0; e_ph ^= 1; }
-                    }
-                }
+                int mb_i, nb_i; pp_decode_job(job, grid_m, grid_n, mb_i, nb_i);
+                pp_load_tile(tmH64, tmW128, sH, sW, mb_f, mb_e, mb_i << 7, nb_i << 8, k_tiles, gstep, st, e_ph);
             }
         }
         return;
@@ -331,72 +330,52 @@ __global__ __launch_bounds__(384) void head_bwd_pp256_kernel(
 
     reg_inc<232>();
     int warp = lt >> 5, lane = lt & 31, my_gstep_base = wg * k_tiles, turn_ph = 0;
-    auto rel = [&](int s) { if (lt == 0) mbar_arrive(mb_e + s); };
-    __nv_bfloat16* my_sOut = sOut + wg * 4096;
 
     for (int job = blockIdx.x; job < total_jobs; job += gridDim.x) {
-        int m0, n0; decode_job(job, m0, n0);
-        int st = my_gstep_base % _PP_ST5, f_ph = (my_gstep_base / _PP_ST5) & 1;
-        my_gstep_base += 2 * k_tiles;
-
-        mbar_wait(mb_turn + wg, turn_ph); turn_ph ^= 1;
+        int mb_i, nb_i; pp_decode_job(job, grid_m, grid_n, mb_i, nb_i);
+        int m0 = mb_i << 7, n0 = nb_i << 8;
         float d0[32] = {0}, d1[32] = {0}, d2[32] = {0}, d3[32] = {0};
-        int st_m1 = 0, st_m2 = 0;
-        for (int kt = 0; kt < k_tiles; ++kt) {
-            mbar_wait(mb_f + st, f_ph);
-            uint64_t dA = desc128(sH + st * 4096), dB = desc128(sW + st * 16384);
-            wg_fence();
-            #pragma unroll
-            for (int k = 0; k < 4; ++k) mma_ss_64x256_nn(d0, d1, d2, d3, dA + 2 * k, dB + 2 * k);
-            wg_commit();
-            if (kt >= 2) { wg_wait<2>(); rel(st_m2); }
-            st_m2 = st_m1; st_m1 = st;
-            if (++st == _PP_ST5) { st = 0; f_ph ^= 1; }
-        }
-        if (lt == 0) mbar_arrive(mb_turn + (wg ^ 1));
-        if (k_tiles >= 2) { wg_wait<1>(); rel(st_m2); }
-        wg_wait<0>(); rel(st_m1);
+        pp_wgmma_tile(sH, sW, mb_f, mb_e, mb_turn, wg, lt, k_tiles, my_gstep_base, turn_ph, d0, d1, d2, d3);
 
-        int r0 = m0 + wg * 64 + warp * 16 + (lane >> 2), r1 = r0 + 8;
-        int lr0 = warp * 16 + (lane >> 2), lr1 = lr0 + 8;
-        int64_t tgt0 = (r0 < N) ? targets[r0] : -1, tgt1 = (r1 < N) ? targets[r1] : -1;
-        float lz0 = (r0 < N) ? log_z[r0] : 0.0f, lz1 = (r1 < N) ? log_z[r1] : 0.0f;
-        float gs0 = (r0 < N) ? (grad_lp[r0] * inv_t) : 0.0f, gs1 = (r1 < N) ? (grad_lp[r1] * inv_t) : 0.0f;
+        int r0 = m0 + wg * 64 + warp * 16 + (lane >> 2), r1 = r0 + 8, lc = (lane & 3) * 2;
+        bool r0_ok = (r0 < N), r1_ok = (r1 < N), full_tile = (n0 + 256 <= VW);
+        int64_t loc_t0 = (r0_ok ? targets[r0] : -1) - v0, loc_t1 = (r1_ok ? targets[r1] : -1) - v0;
+        bool any_tgt = __any_sync(0xffffffff, (loc_t0 >= n0 && loc_t0 < n0 + 256) || (loc_t1 >= n0 && loc_t1 < n0 + 256));
+        float lz0_l2 = r0_ok ? log_z[r0] * LOG2E : 0.0f, lz1_l2 = r1_ok ? log_z[r1] * LOG2E : 0.0f;
+        float gs0 = r0_ok ? (grad_lp[r0] * inv_t) : 0.0f, gs1 = r1_ok ? (grad_lp[r1] * inv_t) : 0.0f;
+        __nv_bfloat16 *row0_p = gl_out + (int64_t)r0 * gl_stride, *row1_p = gl_out + (int64_t)r1 * gl_stride;
 
-        auto flush64 = [&](float d[32], int col_base) {
-            int lc = (lane & 3) * 2;
-            #pragma unroll
-            for (int j = 0; j < 8; ++j) {
-                int c0 = col_base + j * 8 + lc, c1 = c0 + 1;
-                auto comp = [&](float raw, int c, int64_t tgt, float lz, float gs) -> __nv_bfloat16 {
-                    if (c >= VW) return __float2bfloat16(0.0f);
-                    float z, deriv = 1.0f;
-                    if constexpr (HAS_CAP) {
-                        float t = exact_tanh_f32(raw * inv_cap);
-                        z = t * softcap * inv_t;
-                        deriv = 1.0f - t * t;
-                    } else { z = raw * inv_t; }
-                    float p = exp2f((z - lz) * LOG2E);
-                    return __float2bfloat16(gs * (((v0 + c) == tgt ? 1.0f : 0.0f) - p) * deriv);
-                };
-                int s_col = j * 8 + lc;
-                my_sOut[lr0 * 64 + s_col + 0] = comp(d[4*j+0], c0, tgt0, lz0, gs0);
-                my_sOut[lr0 * 64 + s_col + 1] = comp(d[4*j+1], c1, tgt0, lz0, gs0);
-                my_sOut[lr1 * 64 + s_col + 0] = comp(d[4*j+2], c0, tgt1, lz1, gs1);
-                my_sOut[lr1 * 64 + s_col + 1] = comp(d[4*j+3], c1, tgt1, lz1, gs1);
+        auto comp_g = [&](float raw, float one_hot, float lz_l2, float gs) -> float {
+            if constexpr (HAS_CAP) {
+                float t = exact_tanh_fast_f32(raw, c_exp);
+                return gs * (one_hot - exp2f(t * cap_inv_t_l2 - lz_l2)) * (1.0f - t * t);
+            } else {
+                return gs * (one_hot - exp2f(raw * inv_t_l2 - lz_l2));
             }
-            wg_bar(wg);
-            #pragma unroll
-            for (int s = 0; s < 4; ++s) {
-                int idx8 = lt + s * 128, rr = idx8 >> 3, cc = (idx8 & 7) << 3;
-                int gr = m0 + wg * 64 + rr, gc = col_base + cc;
-                if (gr < N && gc + 8 <= VW) {
-                    st_cs_u4(gl_out + (int64_t)gr * gl_stride + gc, *reinterpret_cast<const uint4*>(my_sOut + rr * 64 + cc));
-                } else if (gr < N) {
-                    for (int x = 0; x < 8 && gc + x < VW; ++x) gl_out[(int64_t)gr * gl_stride + gc + x] = my_sOut[rr * 64 + cc + x];
+        };
+        auto flush64 = [&](float d[32], int col_base) {
+            if (full_tile && !any_tgt) {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    int c0 = col_base + j * 8 + lc;
+                    if (r0_ok) *reinterpret_cast<__nv_bfloat162*>(row0_p + c0) = __floats2bfloat162_rn(comp_g(d[4*j+0], 0.0f, lz0_l2, gs0), comp_g(d[4*j+1], 0.0f, lz0_l2, gs0));
+                    if (r1_ok) *reinterpret_cast<__nv_bfloat162*>(row1_p + c0) = __floats2bfloat162_rn(comp_g(d[4*j+2], 0.0f, lz1_l2, gs1), comp_g(d[4*j+3], 0.0f, lz1_l2, gs1));
+                }
+            } else {
+                #pragma unroll
+                for (int j = 0; j < 8; ++j) {
+                    int c0 = col_base + j * 8 + lc, c1 = c0 + 1;
+                    float o00 = (c0 == loc_t0 ? 1.0f : 0.0f), o01 = (c1 == loc_t0 ? 1.0f : 0.0f);
+                    float o10 = (c0 == loc_t1 ? 1.0f : 0.0f), o11 = (c1 == loc_t1 ? 1.0f : 0.0f);
+                    if (c1 < VW) {
+                        if (r0_ok) *reinterpret_cast<__nv_bfloat162*>(row0_p + c0) = __floats2bfloat162_rn(comp_g(d[4*j+0], o00, lz0_l2, gs0), comp_g(d[4*j+1], o01, lz0_l2, gs0));
+                        if (r1_ok) *reinterpret_cast<__nv_bfloat162*>(row1_p + c0) = __floats2bfloat162_rn(comp_g(d[4*j+2], o10, lz1_l2, gs1), comp_g(d[4*j+3], o11, lz1_l2, gs1));
+                    } else if (c0 < VW) {
+                        if (r0_ok) row0_p[c0] = __float2bfloat16_rn(comp_g(d[4*j+0], o00, lz0_l2, gs0));
+                        if (r1_ok) row1_p[c0] = __float2bfloat16_rn(comp_g(d[4*j+2], o10, lz1_l2, gs1));
+                    }
                 }
             }
-            wg_bar(wg);
         };
         flush64(d0, n0 + 0);
         if (n0 + 64 < VW) flush64(d1, n0 + 64);
@@ -426,16 +405,15 @@ __global__ void head_fwd_reduce_chunks_kernel(
     if (do_ent) out_ent[r] = lz - sz / s;
 }
 
-constexpr int _FWD_SM = 202 * 1024;
-constexpr int _BWD_SM = 218 * 1024;
+constexpr int _PP_SM = 202 * 1024;
 
 void init_smem() {
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _FWD_SM);
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _FWD_SM);
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _FWD_SM);
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _FWD_SM);
-    cudaFuncSetAttribute(head_bwd_pp256_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _BWD_SM);
-    cudaFuncSetAttribute(head_bwd_pp256_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _BWD_SM);
+    cudaFuncSetAttribute(head_fwd_pp256_kernel<true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
+    cudaFuncSetAttribute(head_fwd_pp256_kernel<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
+    cudaFuncSetAttribute(head_fwd_pp256_kernel<false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
+    cudaFuncSetAttribute(head_fwd_pp256_kernel<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
+    cudaFuncSetAttribute(head_bwd_pp256_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
+    cudaFuncSetAttribute(head_bwd_pp256_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -457,13 +435,13 @@ std::vector<torch::Tensor> head_fwd_pp(
     CUtensorMap tmH64 = make_tma_3d(H.data_ptr(), N, K, K, 64);
     CUtensorMap tmW128 = make_tma_3d(W.data_ptr(), V, K, K, 128);
     if (has_cap && do_ent)
-        head_fwd_pp256_kernel<true, true><<<grid, 384, _FWD_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
+        head_fwd_pp256_kernel<true, true><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
     else if (has_cap)
-        head_fwd_pp256_kernel<true, false><<<grid, 384, _FWD_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
+        head_fwd_pp256_kernel<true, false><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
     else if (do_ent)
-        head_fwd_pp256_kernel<false, true><<<grid, 384, _FWD_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
+        head_fwd_pp256_kernel<false, true><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
     else
-        head_fwd_pp256_kernel<false, false><<<grid, 384, _FWD_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
+        head_fwd_pp256_kernel<false, false><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
     head_fwd_reduce_chunks_kernel<<<(N + 255) / 256, 256, 0, stream>>>(
         c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(),
         out_lp.data_ptr<float>(), out_lz.data_ptr<float>(), out_ent.data_ptr<float>(), N, n_vchunks, do_ent);
@@ -483,9 +461,9 @@ void head_bwd_pp(
     CUtensorMap tmH64 = make_tma_3d(H.data_ptr(), N, K, K, 64);
     CUtensorMap tmW128 = make_tma_3d(W_tile.data_ptr(), VW, K, K, 128);
     if (has_cap)
-        head_bwd_pp256_kernel<true><<<grid, 384, _BWD_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(gl_out.data_ptr()), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
+        head_bwd_pp256_kernel<true><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(gl_out.data_ptr()), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
     else
-        head_bwd_pp256_kernel<false><<<grid, 384, _BWD_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(gl_out.data_ptr()), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
+        head_bwd_pp256_kernel<false><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(gl_out.data_ptr()), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -507,7 +485,7 @@ def _get_head_hopper_ext():
         _head_hopper_ext_failed = True
         return None
     try:
-        build_dir = Path(tempfile.gettempdir()) / "halo_head_logprobs_hopper_v1"
+        build_dir = Path(tempfile.gettempdir()) / "halo_head_logprobs_hopper_v2"
         build_dir.mkdir(parents=True, exist_ok=True)
         prev = os.environ.get("TORCH_CUDA_ARCH_LIST")
         with open(build_dir / ".build.lock", "w") as lf:
@@ -516,7 +494,7 @@ def _get_head_hopper_ext():
             try:
                 os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
                 ext = cpp_extension.load_inline(
-                    name="halo_head_logprobs_hopper_v1",
+                    name="halo_head_logprobs_hopper_v2",
                     cpp_sources="",
                     cuda_sources=_HEAD_HOPPER_CUDA_SRC,
                     build_directory=str(build_dir),
@@ -538,130 +516,8 @@ def _get_head_hopper_ext():
         return None
 
 
-def _hopper_head_ext_if_supported(hidden: torch.Tensor, weight: torch.Tensor):
-    if hidden.shape[1] >= 64 and hidden.shape[1] % 64 == 0 and not torch.are_deterministic_algorithms_enabled():
-        return _get_head_hopper_ext()
-    return None
-
-
-@triton.jit
-def _tanh_exp2_f32(x):
-    a = tl.abs(x)
-    e = tl.math.exp2((-2.0 * _LOG2E) * a)
-    t_pos = tl.where(a < 0.02, a * (1.0 - a * a * (1.0 / 3.0)), (1.0 - e) / (1.0 + e))
-    return tl.where(x >= 0.0, t_pos, -t_pos)
-
-
-@triton.jit(do_not_specialize=["n_rows", "width", "vocab_start", "stride_r0"])
-def _vocab_outer_fwd_tile_kernel(
-    raw_ptr,
-    targets_ptr,
-    max_ptr,
-    sum_ptr,
-    sumz_ptr,
-    tlogit_ptr,
-    n_rows,
-    width,
-    vocab_start,
-    stride_r0,
-    inv_t,
-    inv_cap,
-    softcap,
-    HAS_SOFTCAP: tl.constexpr,
-    COMPUTE_ENTROPY: tl.constexpr,
-    BLOCK_W: tl.constexpr,
-    UNMASKED: tl.constexpr,
-):
-    row = tl.program_id(0).to(tl.int64)
-    if row >= n_rows:
-        return
-    row_base, local_t = raw_ptr + row * stride_r0, tl.load(targets_ptr + row).to(tl.int64) - vocab_start
-    m_cur, s_cur = tl.load(max_ptr + row), tl.load(sum_ptr + row)
-    sz_cur = tl.load(sumz_ptr + row) if COMPUTE_ENTROPY else 0.0
-    offs_base = tl.arange(0, BLOCK_W)
-    for w0 in range(0, width, BLOCK_W):
-        offs = w0 + offs_base
-        mask = offs < width
-        z = (
-            tl.load(row_base + offs, eviction_policy="evict_first")
-            if UNMASKED
-            else tl.load(row_base + offs, mask=mask, other=-float("inf"), eviction_policy="evict_first")
-        )
-        if HAS_SOFTCAP:
-            z = _tanh_exp2_f32(z * inv_cap) * softcap
-        z = z * inv_t if UNMASKED else tl.where(mask, z * inv_t, -float("inf"))
-        m_new = tl.maximum(m_cur, tl.max(z, axis=0))
-        rescale = tl.math.exp2((m_cur - m_new) * _LOG2E)
-        exps = tl.math.exp2((z - m_new) * _LOG2E)
-        if not UNMASKED:
-            exps = tl.where(mask, exps, 0.0)
-        s_cur = s_cur * rescale + tl.sum(exps, axis=0)
-        if COMPUTE_ENTROPY:
-            sz_cur = sz_cur * rescale + tl.sum(exps * (z if UNMASKED else tl.where(mask, z, 0.0)), axis=0)
-        m_cur = m_new
-    tl.store(max_ptr + row, m_cur)
-    tl.store(sum_ptr + row, s_cur)
-    if COMPUTE_ENTROPY:
-        tl.store(sumz_ptr + row, sz_cur)
-    if (local_t >= 0) & (local_t < width):
-        tz = tl.load(row_base + local_t, eviction_policy="evict_first")
-        if HAS_SOFTCAP:
-            tz = _tanh_exp2_f32(tz * inv_cap) * softcap
-        tl.store(tlogit_ptr + row, tz * inv_t)
-
-
-@triton.jit(do_not_specialize=["n_rows", "width", "vocab_start", "stride_r0", "stride_o0"])
-def _vocab_outer_bwd_tile_kernel(
-    raw_ptr,
-    targets_ptr,
-    logz_ptr,
-    grad_ptr,
-    out_ptr,
-    n_rows,
-    width,
-    vocab_start,
-    stride_r0,
-    stride_o0,
-    inv_t,
-    inv_cap,
-    softcap,
-    HAS_SOFTCAP: tl.constexpr,
-    BLOCK_W: tl.constexpr,
-    ROWS: tl.constexpr,
-    UNMASKED: tl.constexpr,
-):
-    row0, offs = tl.program_id(0).to(tl.int64) * ROWS, tl.program_id(1).to(tl.int64) * BLOCK_W + tl.arange(0, BLOCK_W)
-    mask = offs < width
-    for r in tl.static_range(ROWS):
-        row = row0 + r
-        if row < n_rows:
-            z = (
-                tl.load(raw_ptr + row * stride_r0 + offs, eviction_policy="evict_first")
-                if UNMASKED
-                else tl.load(raw_ptr + row * stride_r0 + offs, mask=mask, other=0.0, eviction_policy="evict_first")
-            )
-            grad, lz, local_t = (
-                tl.load(grad_ptr + row),
-                tl.load(logz_ptr + row),
-                tl.load(targets_ptr + row).to(tl.int64) - vocab_start,
-            )
-            if HAS_SOFTCAP:
-                th = _tanh_exp2_f32(z * inv_cap)
-                logits = th * softcap
-            else:
-                logits = z
-            probs = tl.math.exp2((logits * inv_t - lz) * _LOG2E)
-            gl = (tl.where(offs == local_t, grad, 0.0) - grad * probs) * inv_t
-            if HAS_SOFTCAP:
-                gl = gl * (1.0 - th * th)
-            if UNMASKED:
-                tl.store(out_ptr + row * stride_o0 + offs, gl.to(tl.bfloat16), eviction_policy="evict_last")
-            else:
-                tl.store(out_ptr + row * stride_o0 + offs, gl.to(tl.bfloat16), mask=mask, eviction_policy="evict_last")
-
-
-def _use_triton_vocab_outer(hidden, weight, targets, bias, logit_scale, low_rank) -> bool:
-    return (
+def _hopper_head_ext_for(hidden, weight, targets, bias, logit_scale, low_rank):
+    if not (
         hidden.is_cuda
         and weight.is_cuda
         and hidden.dtype == torch.bfloat16
@@ -671,73 +527,37 @@ def _use_triton_vocab_outer(hidden, weight, targets, bias, logit_scale, low_rank
         and logit_scale is None
         and not low_rank
         and hidden.shape[0] > 0
-        and weight.shape[0] >= _TRITON_VOCAB_TILE
-    )
+        and weight.shape[0] >= 8192
+        and hidden.shape[1] >= 64
+        and hidden.shape[1] % 64 == 0
+        and not torch.are_deterministic_algorithms_enabled()
+    ):
+        return None
+    return _get_head_hopper_ext()
 
 
 @torch.no_grad()
-def _triton_vocab_outer_forward(
-    hidden, weight, targets, temperature: float, softcap: float | None, compute_entropy: bool
+def _hopper_head_forward(
+    ext, hidden, weight, targets, temperature: float, softcap: float | None, compute_entropy: bool
 ):
-    n_rows, vocab_size, device = hidden.shape[0], weight.shape[0], hidden.device
-    inv_t, has_cap = 1.0 / temperature, softcap is not None
-    cap_val = float(softcap) if has_cap else 1.0
-    ext = _hopper_head_ext_if_supported(hidden, weight)
-    if ext is not None:
-        vchunk = _HOPPER_FWD_VCHUNK if vocab_size >= _HOPPER_FWD_VCHUNK else vocab_size
-        lp, lz, ent = ext.head_fwd_pp(
-            hidden.contiguous(),
-            weight.contiguous(),
-            targets.to(torch.int64).contiguous(),
-            vchunk,
-            inv_t,
-            has_cap,
-            cap_val,
-            compute_entropy,
-        )
-        return lp, lz, ent
-    inv_cap = 1.0 / cap_val
-    hidden_c, targets_c = hidden.contiguous(), targets.contiguous()
-    max_all = torch.full((n_rows,), float("-inf"), device=device, dtype=torch.float32)
-    sum_all = torch.zeros((n_rows,), device=device, dtype=torch.float32)
-    sumz_all = torch.zeros((n_rows,), device=device, dtype=torch.float32) if compute_entropy else max_all
-    target_logit = torch.zeros((n_rows,), device=device, dtype=torch.float32)
-    raw_buf = torch.empty((min(n_rows, _TRITON_SEQ_TILE), _TRITON_VOCAB_TILE), device=device, dtype=torch.float32)
-    for v0 in range(0, vocab_size, _TRITON_VOCAB_TILE):
-        v1 = min(v0 + _TRITON_VOCAB_TILE, vocab_size)
-        vw, w_chunk = v1 - v0, weight[v0:v1]
-        for s0 in range(0, n_rows, _TRITON_SEQ_TILE):
-            s1 = min(s0 + _TRITON_SEQ_TILE, n_rows)
-            sn, raw = s1 - s0, raw_buf[: s1 - s0, :vw]
-            torch.mm(hidden_c[s0:s1], w_chunk.t(), out_dtype=torch.float32, out=raw)
-            _vocab_outer_fwd_tile_kernel[(sn,)](
-                raw,
-                targets_c[s0:s1],
-                max_all[s0:s1],
-                sum_all[s0:s1],
-                sumz_all[s0:s1] if compute_entropy else max_all[s0:s1],
-                target_logit[s0:s1],
-                sn,
-                vw,
-                v0,
-                raw.stride(0),
-                inv_t,
-                inv_cap,
-                cap_val,
-                HAS_SOFTCAP=has_cap,
-                COMPUTE_ENTROPY=compute_entropy,
-                BLOCK_W=_TRITON_FWD_BLOCK_W,
-                UNMASKED=(vw % _TRITON_FWD_BLOCK_W == 0),
-                num_warps=4,
-            )
-    log_z = max_all + torch.log(sum_all)
-    entropy = (
-        (log_z - sumz_all / sum_all) if compute_entropy else torch.zeros((n_rows,), device=device, dtype=torch.float32)
+    vocab_size = weight.shape[0]
+    vchunk = _HOPPER_FWD_VCHUNK if vocab_size >= _HOPPER_FWD_VCHUNK else vocab_size
+    has_cap = softcap is not None
+    lp, lz, ent = ext.head_fwd_pp(
+        hidden.contiguous(),
+        weight.contiguous(),
+        targets.to(torch.int64).contiguous(),
+        vchunk,
+        1.0 / temperature,
+        has_cap,
+        float(softcap) if has_cap else 1.0,
+        compute_entropy,
     )
-    return target_logit - log_z, log_z, entropy
+    return lp, lz, ent
 
 
-def _triton_vocab_outer_backward(
+def _hopper_head_backward(
+    ext,
     hidden,
     weight,
     targets,
@@ -748,100 +568,34 @@ def _triton_vocab_outer_backward(
     needs_hidden: bool,
     needs_weight: bool,
 ):
-    n_rows, hidden_dim, vocab_size, device = hidden.shape[0], hidden.shape[1], weight.shape[0], hidden.device
     if not needs_hidden and not needs_weight:
         return None, None
+    n_rows, hidden_dim, vocab_size, device = hidden.shape[0], hidden.shape[1], weight.shape[0], hidden.device
     inv_t, has_cap = 1.0 / temperature, softcap is not None
     cap_val = float(softcap) if has_cap else 1.0
-    inv_cap = 1.0 / cap_val
-    ext = _hopper_head_ext_if_supported(hidden, weight)
-    if ext is not None:
-        h_c, w_c = hidden.contiguous(), weight.contiguous()
-        t_c, lz_c = targets.to(torch.int64).contiguous(), log_z.contiguous()
-        g_c = grad_logprobs.to(torch.float32).contiguous()
-        direct_dw = needs_weight and n_rows <= _TRITON_BWD_DIRECT_SEQ
-        seq_tile = _TRITON_BWD_DIRECT_SEQ if direct_dw else _TRITON_BWD_SEQ_TILE
-        vtile = _HOPPER_BWD_VTILE if direct_dw else _TRITON_VOCAB_TILE
-        grad_hidden = torch.empty((n_rows, hidden_dim), device=device, dtype=torch.float32) if needs_hidden else None
-        grad_weight = torch.empty(weight.shape, device=device, dtype=weight.dtype) if needs_weight else None
-        dw_tile = (
-            torch.empty((vtile, hidden_dim), device=device, dtype=torch.float32)
-            if (needs_weight and not direct_dw)
-            else None
-        )
-        gl_buf = torch.empty((min(n_rows, seq_tile), min(vocab_size, vtile)), device=device, dtype=torch.bfloat16)
-        for v0 in range(0, vocab_size, vtile):
-            v1 = min(v0 + vtile, vocab_size)
-            vw, w_chunk = v1 - v0, w_c[v0:v1]
-            for s0 in range(0, n_rows, seq_tile):
-                s1 = min(s0 + seq_tile, n_rows)
-                h_chunk, gl = h_c[s0:s1], gl_buf[: s1 - s0, :vw]
-                ext.head_bwd_pp(h_chunk, w_chunk, t_c[s0:s1], lz_c[s0:s1], g_c[s0:s1], gl, v0, inv_t, has_cap, cap_val)
-                if grad_hidden is not None:
-                    if v0 == 0:
-                        torch.mm(gl, w_chunk, out_dtype=torch.float32, out=grad_hidden[s0:s1])
-                    else:
-                        torch.addmm(grad_hidden[s0:s1], gl, w_chunk, out_dtype=torch.float32, out=grad_hidden[s0:s1])
-                if direct_dw:
-                    torch.mm(gl.t(), h_chunk, out=grad_weight[v0:v1])
-                elif dw_tile is not None:
-                    if s0 == 0:
-                        torch.mm(gl.t(), h_chunk, out_dtype=torch.float32, out=dw_tile[:vw])
-                    else:
-                        torch.addmm(dw_tile[:vw], gl.t(), h_chunk, out_dtype=torch.float32, out=dw_tile[:vw])
-            if grad_weight is not None and dw_tile is not None:
-                grad_weight[v0:v1].copy_(dw_tile[:vw])
-        return grad_hidden, grad_weight
-    hidden_c, targets_c, log_z_c, grad_c = (
-        hidden.contiguous(),
-        targets.contiguous(),
-        log_z.contiguous(),
-        grad_logprobs.to(torch.float32).contiguous(),
-    )
-    direct_dw = needs_weight and n_rows <= _TRITON_BWD_DIRECT_SEQ
-    seq_tile = _TRITON_BWD_DIRECT_SEQ if direct_dw else _TRITON_BWD_SEQ_TILE
+    h_c, w_c = hidden.contiguous(), weight.contiguous()
+    t_c, lz_c = targets.to(torch.int64).contiguous(), log_z.contiguous()
+    g_c = grad_logprobs.to(torch.float32).contiguous()
+    direct_dw = needs_weight and n_rows <= _HOPPER_BWD_DIRECT_SEQ
+    seq_tile = _HOPPER_BWD_DIRECT_SEQ if direct_dw else _HOPPER_BWD_SEQ_TILE
+    vtile = (65536 if n_rows <= 8192 else 32768) if direct_dw else 32768
     grad_hidden = torch.empty((n_rows, hidden_dim), device=device, dtype=torch.float32) if needs_hidden else None
     grad_weight = torch.empty(weight.shape, device=device, dtype=weight.dtype) if needs_weight else None
-    dw_tile_buf = (
-        torch.empty((_TRITON_VOCAB_TILE, hidden_dim), device=device, dtype=torch.float32)
+    dw_tile = (
+        torch.empty((min(vocab_size, vtile), hidden_dim), device=device, dtype=torch.float32)
         if (needs_weight and not direct_dw)
         else None
     )
-    raw_buf = torch.empty((min(n_rows, _TRITON_SEQ_TILE), _TRITON_VOCAB_TILE), device=device, dtype=torch.float32)
-    gl_buf = torch.empty((min(n_rows, seq_tile), _TRITON_VOCAB_TILE), device=device, dtype=torch.bfloat16)
-
-    for v0 in range(0, vocab_size, _TRITON_VOCAB_TILE):
-        v1 = min(v0 + _TRITON_VOCAB_TILE, vocab_size)
-        vw, w_chunk = v1 - v0, weight[v0:v1]
+    gl_buf = torch.empty(
+        (min(n_rows, seq_tile), (min(vocab_size, vtile) + 7) & ~7), device=device, dtype=torch.bfloat16
+    )
+    for v0 in range(0, vocab_size, vtile):
+        v1 = min(v0 + vtile, vocab_size)
+        vw, w_chunk = v1 - v0, w_c[v0:v1]
         for s0 in range(0, n_rows, seq_tile):
             s1 = min(s0 + seq_tile, n_rows)
-            sn, h_chunk, gl = s1 - s0, hidden_c[s0:s1], gl_buf[: s1 - s0, :vw]
-            for r0 in range(0, sn, _TRITON_SEQ_TILE):
-                r1 = min(r0 + _TRITON_SEQ_TILE, sn)
-                rn, raw, gl_sub = r1 - r0, raw_buf[: r1 - r0, :vw], gl[r0:r1]
-                torch.mm(h_chunk[r0:r1], w_chunk.t(), out_dtype=torch.float32, out=raw)
-                _vocab_outer_bwd_tile_kernel[
-                    (triton.cdiv(rn, _TRITON_BWD_ROWS), triton.cdiv(vw, _TRITON_BWD_BLOCK_W))
-                ](
-                    raw,
-                    targets_c[s0 + r0 : s0 + r1],
-                    log_z_c[s0 + r0 : s0 + r1],
-                    grad_c[s0 + r0 : s0 + r1],
-                    gl_sub,
-                    rn,
-                    vw,
-                    v0,
-                    raw.stride(0),
-                    gl_sub.stride(0),
-                    inv_t,
-                    inv_cap,
-                    cap_val,
-                    HAS_SOFTCAP=has_cap,
-                    BLOCK_W=_TRITON_BWD_BLOCK_W,
-                    ROWS=_TRITON_BWD_ROWS,
-                    UNMASKED=(vw % _TRITON_BWD_BLOCK_W == 0),
-                    num_warps=4,
-                )
+            h_chunk, gl = h_c[s0:s1], gl_buf[: s1 - s0, :vw]
+            ext.head_bwd_pp(h_chunk, w_chunk, t_c[s0:s1], lz_c[s0:s1], g_c[s0:s1], gl, v0, inv_t, has_cap, cap_val)
             if grad_hidden is not None:
                 if v0 == 0:
                     torch.mm(gl, w_chunk, out_dtype=torch.float32, out=grad_hidden[s0:s1])
@@ -849,13 +603,13 @@ def _triton_vocab_outer_backward(
                     torch.addmm(grad_hidden[s0:s1], gl, w_chunk, out_dtype=torch.float32, out=grad_hidden[s0:s1])
             if direct_dw:
                 torch.mm(gl.t(), h_chunk, out=grad_weight[v0:v1])
-            elif dw_tile_buf is not None:
+            elif dw_tile is not None:
                 if s0 == 0:
-                    torch.mm(gl.t(), h_chunk, out_dtype=torch.float32, out=dw_tile_buf[:vw])
+                    torch.mm(gl.t(), h_chunk, out_dtype=torch.float32, out=dw_tile[:vw])
                 else:
-                    torch.addmm(dw_tile_buf[:vw], gl.t(), h_chunk, out_dtype=torch.float32, out=dw_tile_buf[:vw])
-        if grad_weight is not None and dw_tile_buf is not None:
-            grad_weight[v0:v1].copy_(dw_tile_buf[:vw])
+                    torch.addmm(dw_tile[:vw], gl.t(), h_chunk, out_dtype=torch.float32, out=dw_tile[:vw])
+        if grad_weight is not None and dw_tile is not None:
+            grad_weight[v0:v1].copy_(dw_tile[:vw])
     return grad_hidden, grad_weight
 
 
@@ -1045,8 +799,9 @@ def _online_softmax_tile(
 def _logprobs_forward(
     hidden, weight, targets, bias, temperature, logit_scale, softcap, compute_entropy, low_rank
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    if _use_triton_vocab_outer(hidden, weight, targets, bias, logit_scale, low_rank):
-        return _triton_vocab_outer_forward(hidden, weight, targets, temperature, softcap, compute_entropy)
+    ext = _hopper_head_ext_for(hidden, weight, targets, bias, logit_scale, low_rank)
+    if ext is not None:
+        return _hopper_head_forward(ext, hidden, weight, targets, temperature, softcap, compute_entropy)
     n_rows = hidden.shape[0]
     inv_t = 1.0 / temperature
     bias = _tile_bias(bias)
@@ -1089,9 +844,10 @@ def _logprobs_backward(
     vocab_size = weight.shape[0]
     grad_dtype = gemm_dtype(hidden)
     needs_hidden, needs_weight, needs_bias, needs_low_rank = needs_grad
-    if _use_triton_vocab_outer(hidden, weight, targets, bias, logit_scale, low_rank):
-        grad_hidden, grad_weight = _triton_vocab_outer_backward(
-            hidden, weight, targets, log_z, grad_logprobs, temperature, softcap, needs_hidden, needs_weight
+    ext = _hopper_head_ext_for(hidden, weight, targets, bias, logit_scale, low_rank)
+    if ext is not None:
+        grad_hidden, grad_weight = _hopper_head_backward(
+            ext, hidden, weight, targets, log_z, grad_logprobs, temperature, softcap, needs_hidden, needs_weight
         )
         return grad_hidden, grad_weight, None, []
 

@@ -28,6 +28,7 @@ _GPU_LPT_MAX_BLOCKS = 2048
 
 _wgmma_ext = None
 _wgmma_ext_failed = False
+_bwd_streams: dict[int, torch.cuda.Stream] = {}
 
 _WGMMA_CUDA_SRC = r"""
 #include <torch/extension.h>
@@ -402,8 +403,8 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_fwd_kernel(
     }
 }
 
-// 2-WG (255 regs) + TMA box_rows=32 + 50/50 split exp2f + mma_rs_64x64 + mma_rs_64x192 BWD_DQ (0 spills).
-__global__ __launch_bounds__(256, 1) void d512_keqv_bwd_dq_kernel(
+// 3-WG Warp-Specialized (WG2 TMA producer, WG0/WG1 math) + BN=32 ST2 + mma_rs_64x64/192 BWD_DQ (0 spills).
+__global__ __launch_bounds__(384, 1) void d512_keqv_bwd_dq_kernel(
     const __grid_constant__ CUtensorMap tmQ, const __grid_constant__ CUtensorMap tmDO,
     const __grid_constant__ CUtensorMap tmK32, const __grid_constant__ CUtensorMap tmV32,
     __nv_bfloat16* __restrict__ dQ, const float* __restrict__ LSE, const float* __restrict__ Dp,
@@ -414,9 +415,7 @@ __global__ __launch_bounds__(256, 1) void d512_keqv_bwd_dq_kernel(
     int blk = blockIdx.x, hq = blockIdx.y, doc = qd[blk];
     if (doc < 0) return;
     int hk = hq / group, q0 = ql[blk], ds = cu[doc], dl = cu[doc + 1] - ds;
-    int tid = threadIdx.x, wg = tid >> 7, lt = tid & 127, warp = lt >> 5, lane = lt & 31;
-    int r0 = warp * 16 + (lane >> 2), r1 = r0 + 8, gm0 = q0 + r0, gm1 = q0 + r1;
-    int my_gm = (wg == 0) ? gm0 : gm1;
+    int tid = threadIdx.x, wg = tid >> 7, lt = tid & 127;
 
     extern __shared__ __align__(1024) uint8_t smem[];
     auto *sQ = reinterpret_cast<__nv_bfloat16*>(smem), *sDO = sQ + 8 * 4096;
@@ -424,44 +423,55 @@ __global__ __launch_bounds__(256, 1) void d512_keqv_bwd_dq_kernel(
     auto *sTmpF = reinterpret_cast<float*>(sKV1 + 10 * 2048);
     auto *sDS = reinterpret_cast<uint32_t*>(sTmpF + 2048);
     auto *mb = reinterpret_cast<uint64_t*>(sDS + 1024);
-    uint64_t *mb_q = mb + 0, *mb_kv = mb + 1;
+    uint64_t *mb_q = mb + 0, *mb_kvf = mb + 1, *mb_kve = mb + 3;
 
     if (tid == 0) {
-        mbar_init(mb_q, 1); mbar_init(mb_kv + 0, 1); mbar_init(mb_kv + 1, 1);
+        mbar_init(mb_q, 1); mbar_init(mb_kvf + 0, 1); mbar_init(mb_kvf + 1, 1);
+        mbar_init(mb_kve + 0, 2); mbar_init(mb_kve + 1, 2);
         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
     }
     __syncthreads();
 
     int kv_end = min(dl, q0 + 64), n_iters = (kv_end + 31) >> 5;
-    auto issue_kv = [&](__nv_bfloat16* dst, uint64_t* m, int n0) {
-        mbar_expect_tx(m, 40 * 1024);
-        tma_4d(dst + 0 * 2048, &tmK32, m, 0, ds + n0, 0, hk);
-        tma_4d(dst + 1 * 2048, &tmK32, m, 0, ds + n0, 1, hk);
-        #pragma unroll
-        for (int t = 0; t < 8; ++t) tma_4d(dst + (2 + t) * 2048, &tmV32, m, 0, ds + n0, t, hk);
-    };
-    if (tid == 0) {
-        mbar_expect_tx(mb_q, 128 * 1024);
-        #pragma unroll
-        for (int t = 0; t < 8; ++t) {
-            tma_4d(sQ + t * 4096, &tmQ, mb_q, 0, ds + q0, t, hq);
-            tma_4d(sDO + t * 4096, &tmDO, mb_q, 0, ds + q0, (t == 1 ? 4 : (t == 4 ? 1 : t)), hq);
+    if (wg == 2) {
+        reg_dec<40>();
+        if (lt == 0) {
+            mbar_expect_tx(mb_q, 128 * 1024);
+            #pragma unroll
+            for (int t = 0; t < 8; ++t) {
+                tma_4d(sQ + t * 4096, &tmQ, mb_q, 0, ds + q0, t, hq);
+                tma_4d(sDO + t * 4096, &tmDO, mb_q, 0, ds + q0, (t == 1 ? 4 : (t == 4 ? 1 : t)), hq);
+            }
+            int kve_ph[2] = {0, 0};
+            for (int it = 0; it < n_iters; ++it) {
+                int st = it & 1, n0 = it * 32;
+                if (it >= 2) { mbar_wait(mb_kve + st, kve_ph[st]); kve_ph[st] ^= 1; }
+                auto *dst = st ? sKV1 : sKV0;
+                uint64_t *m = mb_kvf + st;
+                mbar_expect_tx(m, 40 * 1024);
+                tma_4d(dst + 0 * 2048, &tmK32, m, 0, ds + n0, 0, hk);
+                tma_4d(dst + 1 * 2048, &tmK32, m, 0, ds + n0, 1, hk);
+                #pragma unroll
+                for (int t = 0; t < 8; ++t) tma_4d(dst + (2 + t) * 2048, &tmV32, m, 0, ds + n0, t, hk);
+            }
         }
-        if (n_iters > 0) issue_kv(sKV0, mb_kv + 0, 0);
+        return;
     }
 
+    reg_inc<232>();
+    int warp = lt >> 5, lane = lt & 31, r0 = warp * 16 + (lane >> 2), r1 = r0 + 8;
+    int gm0 = q0 + r0, gm1 = q0 + r1, my_gm = (wg == 0) ? gm0 : gm1;
     float my_lse = (my_gm < dl) ? LSE[(int64_t)hq * T + ds + my_gm] * LOG2E : 0.0f;
     float Di0 = (gm0 < dl) ? Dp[(int64_t)hq * T + ds + gm0] : 0.0f;
     float Di1 = (gm1 < dl) ? Dp[(int64_t)hq * T + ds + gm1] : 0.0f;
     float dq0[32] = {0}, dq1[32] = {0}, dq2[32] = {0}, dq3[32] = {0}, sl2 = scale * LOG2E;
-    int kv_ph[2] = {0, 0};
+    int kvf_ph[2] = {0, 0};
 
     mbar_wait(mb_q, 0);
     for (int it = 0; it < n_iters; ++it) {
         int st = it & 1, n0 = it * 32;
-        auto *sKc = st ? sKV1 : sKV0, *sKn = st ? sKV0 : sKV1;
-        mbar_wait(mb_kv + st, kv_ph[st]); kv_ph[st] ^= 1;
-        if (tid == 0 && it + 1 < n_iters) issue_kv(sKn, mb_kv + (st ^ 1), n0 + 32);
+        auto *sKc = st ? sKV1 : sKV0;
+        mbar_wait(mb_kvf + st, kvf_ph[st]); kvf_ph[st] ^= 1;
 
         float acc[16] = {0};
         if (wg == 0) {
@@ -479,7 +489,7 @@ __global__ __launch_bounds__(256, 1) void d512_keqv_bwd_dq_kernel(
                 sTmpF[1024 + (lt << 3) + 2*j + 1] = acc[4*j + 1] - Di0;
             }
         }
-        __syncthreads();
+        math_sync();
 
         bool ca = (n0 + 32 > q0);
         uint32_t my_ds[4];
@@ -494,17 +504,14 @@ __global__ __launch_bounds__(256, 1) void d512_keqv_bwd_dq_kernel(
             my_ds[j] = pbf2(p0 * dp0, p1 * dp1);
             sDS[wg * 512 + (lt << 2) + j] = my_ds[j];
         }
-        __syncthreads();
+        math_sync();
 
-        uint32_t oth[4], dsr[8];
+        uint32_t dsr[8];
         #pragma unroll
-        for (int j = 0; j < 4; ++j) oth[j] = sDS[(wg ^ 1) * 512 + (lt << 2) + j];
-        if (wg == 0) {
-            dsr[0] = my_ds[0]; dsr[1] = oth[0]; dsr[2] = my_ds[1]; dsr[3] = oth[1];
-            dsr[4] = my_ds[2]; dsr[5] = oth[2]; dsr[6] = my_ds[3]; dsr[7] = oth[3];
-        } else {
-            dsr[0] = oth[0]; dsr[1] = my_ds[0]; dsr[2] = oth[1]; dsr[3] = my_ds[1];
-            dsr[4] = oth[2]; dsr[5] = my_ds[2]; dsr[6] = oth[3]; dsr[7] = my_ds[3];
+        for (int j = 0; j < 4; ++j) {
+            uint32_t oth = sDS[(wg ^ 1) * 512 + (lt << 2) + j];
+            dsr[2 * j + 0] = (wg == 0) ? my_ds[j] : oth;
+            dsr[2 * j + 1] = (wg == 0) ? oth : my_ds[j];
         }
         uint64_t b0 = desc128<8>(sKc + wg * 2048), b3 = desc128<256>(sKc + (wg == 0 ? 4 : 7) * 2048);
         wg_fence();
@@ -515,7 +522,7 @@ __global__ __launch_bounds__(256, 1) void d512_keqv_bwd_dq_kernel(
             mma_rs_64x192(dq1, dq2, dq3, a0, a1, a2, a3, b3 + 128 * k);
         }
         wg_commit(); wg_wait<0>();
-        __syncthreads();
+        if (lt == 0) mbar_arrive(mb_kve + st);
     }
     int off_k = wg * 64, base_v = (wg == 0 ? 128 : 320);
     int64_t row0 = ((int64_t)(ds + gm0) * Hq + hq) * 512, row1 = ((int64_t)(ds + gm1) * Hq + hq) * 512;
@@ -727,7 +734,7 @@ void bwd_dq_keqv(torch::Tensor Q, torch::Tensor K, torch::Tensor V, torch::Tenso
     auto tmDO = make_tma_4d(dO.data_ptr(), T, Hq, 8, dO.stride(0), dO.stride(1), 64);
     auto tmK32 = make_tma_4d(K.data_ptr(), T, Hk, 2, K.stride(0), K.stride(1), 32);
     auto tmV32 = make_tma_4d(V.data_ptr(), T, Hk, 8, V.stride(0), V.stride(1), 32);
-    d512_keqv_bwd_dq_kernel<<<dim3(qd.size(0), Hq), 256, _DQ_SM, _STRM>>>(tmQ, tmDO, tmK32, tmV32, reinterpret_cast<__nv_bfloat16*>(dQ.data_ptr()), LSE.data_ptr<float>(), Dp.data_ptr<float>(), _I32(cu), _I32(qd), _I32(ql), T, Hq, Hq / Hk, (float)scale);
+    d512_keqv_bwd_dq_kernel<<<dim3(qd.size(0), Hq), 384, _DQ_SM, _STRM>>>(tmQ, tmDO, tmK32, tmV32, reinterpret_cast<__nv_bfloat16*>(dQ.data_ptr()), LSE.data_ptr<float>(), Dp.data_ptr<float>(), _I32(cu), _I32(qd), _I32(ql), T, Hq, Hq / Hk, (float)scale);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 void bwd_dkv_keqv(torch::Tensor Q, torch::Tensor K, torch::Tensor V, torch::Tensor dO, torch::Tensor dK, torch::Tensor dV, torch::Tensor LSE, torch::Tensor Dp, torch::Tensor cu, torch::Tensor kd, torch::Tensor kl, int splits, double scale) {
@@ -765,7 +772,7 @@ def _get_wgmma_ext():
         _wgmma_ext_failed = True
         return None
     try:
-        build_dir = Path(tempfile.gettempdir()) / "halo_hopper_d512_wgmma_v5"
+        build_dir = Path(tempfile.gettempdir()) / "halo_hopper_d512_wgmma_v6"
         build_dir.mkdir(parents=True, exist_ok=True)
         prev = os.environ.get("TORCH_CUDA_ARCH_LIST")
         with open(build_dir / ".build.lock", "w") as lf:
@@ -774,7 +781,7 @@ def _get_wgmma_ext():
             try:
                 os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
                 ext = cpp_extension.load_inline(
-                    name="halo_hopper_d512_wgmma_v5",
+                    name="halo_hopper_d512_wgmma_v6",
                     cpp_sources="",
                     cuda_sources=_WGMMA_CUDA_SRC,
                     build_directory=str(build_dir),
@@ -887,19 +894,35 @@ class _HopperD512KeqvAttention(torch.autograd.Function):
         delta = torch.empty((h, total), device=q3.device, dtype=torch.float32)
         ext.preproc_d(out3, do3, delta)
         gq = gk = gv = None
-        if need_q:
-            dq3 = torch.empty((total, h, 512), device=q3.device, dtype=torch.bfloat16)
-            qd, ql = _cached_lpt_table(cu, is_key=False, cache=lpt_cache, total=total, ext=ext)
-            ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd, ql, scale)
-            gq = dq3.view(b, s, h, 512).transpose(1, 2)
-        if need_k or need_v:
+        need_kv = need_k or need_v
+        qd_ql = _cached_lpt_table(cu, is_key=False, cache=lpt_cache, total=total, ext=ext) if need_q else None
+        kd_kl = _cached_lpt_table(cu, is_key=True, cache=lpt_cache, total=total, ext=ext) if need_kv else None
+        dev = q3.device
+        overlap = need_q and need_kv and not torch.cuda.is_current_stream_capturing()
+        aux_stream = None
+        dq3 = None
+        if overlap:
+            cur_stream = torch.cuda.current_stream(dev)
+            aux_stream = _bwd_streams.get(dev.index)
+            if aux_stream is None:
+                aux_stream = torch.cuda.Stream(device=dev)
+                _bwd_streams[dev.index] = aux_stream
+            aux_stream.wait_stream(cur_stream)
+            with torch.cuda.stream(aux_stream):
+                dq3 = torch.empty((total, h, 512), device=dev, dtype=torch.bfloat16)
+                ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd_ql[0], qd_ql[1], scale)
+            for t in (q3, k3, v3, do3, lse, delta, cu, qd_ql[0], qd_ql[1], dq3):
+                t.record_stream(aux_stream)
+        elif need_q:
+            dq3 = torch.empty((total, h, 512), device=dev, dtype=torch.bfloat16)
+            ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd_ql[0], qd_ql[1], scale)
+        if need_kv:
             grp = h // hk
             sp = 4 if grp % 4 == 0 else (2 if grp % 2 == 0 else 1)
-            kd, kl = _cached_lpt_table(cu, is_key=True, cache=lpt_cache, total=total, ext=ext)
             bdt = torch.bfloat16 if sp == 1 else torch.float32
             dk_b = torch.empty((sp, total, hk, 128), device=k3.device, dtype=bdt)
             dv_b = torch.empty((sp, total, hk, 512), device=v3.device, dtype=bdt)
-            ext.bwd_dkv_keqv(q3, k3, v3, do3, dk_b, dv_b, lse, delta, cu, kd, kl, sp, scale)
+            ext.bwd_dkv_keqv(q3, k3, v3, do3, dk_b, dv_b, lse, delta, cu, kd_kl[0], kd_kl[1], sp, scale)
             if sp == 1:
                 dk3, dv3 = dk_b[0], dv_b[0]
             else:
@@ -908,6 +931,11 @@ class _HopperD512KeqvAttention(torch.autograd.Function):
                 ext.reduce_splits(dk_b, dv_b, dk3, dv3)
             gk = dk3.view(b, s, hk, 128).transpose(1, 2) if need_k else None
             gv = dv3.view(b, s, hk, 512).transpose(1, 2) if need_v else None
+        if overlap:
+            cur_stream.wait_stream(aux_stream)
+            dq3.record_stream(cur_stream)
+        if dq3 is not None:
+            gq = dq3.view(b, s, h, 512).transpose(1, 2)
         return gq, gk, gv, None, None, None
 
 

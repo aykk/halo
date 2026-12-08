@@ -21,8 +21,7 @@ try:
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
 
-_QKV_BWD_CTAS, _ROUTER_BWD_CTAS, _RMS_CTAS, _RMS_WARPS = 2048, 2048, 264, 8
-_SANDWICH_FWD_WARPS, _PA_BWD_CTAS, _PA_BWD_WARPS, _PF_BWD_CTAS, _PF_BWD_WARPS = 4, 264, 16, 264, 4
+_QKV_BWD_CTAS, _RMS_WARPS, _SANDWICH_FWD_WARPS, _PF_BWD_CTAS, _PF_BWD_WARPS = 2048, 8, 4, 264, 4
 
 MAX_SANDWICH_HIDDEN_SIZE = 8192
 MAX_ROUTER_EXPERTS = 256
@@ -55,11 +54,8 @@ __device__ __forceinline__ uint32_t f2_to_u1(float a, float b) {
     return *reinterpret_cast<const uint32_t*>(&v);
 }
 __device__ __forceinline__ float exact_tanh_f32(float x) {
-    constexpr float NEG2_LOG2E = -2.8853900817779268f;
-    float a = fabsf(x);
-    float e = exp2f(NEG2_LOG2E * a);
-    float t_pos = (a < 0.02f) ? (a * (1.0f - a * a * (1.0f / 3.0f))) : __fdividef(1.0f - e, 1.0f + e);
-    return (x >= 0.0f) ? t_pos : -t_pos;
+    float e = exp2f(fminf(2.8853900817779268f * x, 80.0f));
+    return 1.0f - __fdividef(2.0f, 1.0f + e);
 }
 __device__ __forceinline__ float warp_sum(float v) {
     v += __shfl_xor_sync(0xffffffff, v, 16);
@@ -85,20 +81,15 @@ __device__ __forceinline__ float block_sum_1bar(float v, float* s_red, int slot)
     return wv;
 }
 
-__global__ void reduce_dw_bf16_kernel(const float* __restrict__ dw_p, __nv_bfloat16* __restrict__ out, int nc, int D) {
+template <bool BF16>
+__global__ void reduce_dw_kernel(const float* __restrict__ dw_p, void* __restrict__ out, int nc, int D) {
     int k = blockIdx.y, col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= D) return;
     const float* base = dw_p + (int64_t)k * nc * D + col;
     float acc = 0.0f;
     for (int i = 0; i < nc; ++i) acc += base[(int64_t)i * D];
-    out[(int64_t)k * D + col] = __float2bfloat16_rn(acc);
-}
-__global__ void reduce_dw_f32_kernel(const float* __restrict__ dw_p, float* __restrict__ out, int nc, int D) {
-    int col = blockIdx.x * blockDim.x + threadIdx.x;
-    if (col >= D) return;
-    float acc = 0.0f;
-    for (int i = 0; i < nc; ++i) acc += dw_p[(int64_t)i * D + col];
-    out[col] = acc;
+    if constexpr (BF16) reinterpret_cast<__nv_bfloat16*>(out)[(int64_t)k * D + col] = __float2bfloat16_rn(acc);
+    else                reinterpret_cast<float*>(out)[(int64_t)k * D + col] = acc;
 }
 
 // 1. RMSNorm BWD (D=2816, 352t = 11 warps, 16B uint4 loads/stores, 4 blks/SM, 0 spills -> ~90us!)
@@ -428,7 +419,7 @@ void rmsnorm_bwd_2816(torch::Tensor X, torch::Tensor W, torch::Tensor R, torch::
     else
         rmsnorm_bwd_2816_kernel<false, false><<<nc, 352, 0, _STRM>>>(_BF(X), nullptr, R.data_ptr<float>(), _BF(DY), _BFM(DX), nullptr, T);
     if (need_dw)
-        reduce_dw_bf16_kernel<<<dim3(2816 / 32, 1), 32, 0, _STRM>>>(dw_p.data_ptr<float>(), _BFM(DW), nc, 2816);
+        reduce_dw_kernel<true><<<dim3(2816 / 32, 1), 32, 0, _STRM>>>(dw_p.data_ptr<float>(), DW.data_ptr(), nc, 2816);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -444,7 +435,7 @@ torch::Tensor post_attn_bwd_2816(
         post_attn_bwd_2816_kernel<true><<<nc, 352, 0, _STRM>>>(_BF(X), _BF(H), _BF(WP), _BF(W1), _BF(W2), _BF(WR), R.data_ptr<float>(), _BF(DH), _BF(DH1), _BF(DH2), _BF(DHR), _BFM(DRES), _BFM(DX), dw_p.data_ptr<float>(), T, (float)root);
     else
         post_attn_bwd_2816_kernel<false><<<nc, 352, 0, _STRM>>>(_BF(X), _BF(H), _BF(WP), _BF(W1), _BF(W2), _BF(W1), R.data_ptr<float>(), _BF(DH), _BF(DH1), _BF(DH2), _BF(DH2), _BFM(DRES), _BFM(DX), dw_p.data_ptr<float>(), T, (float)root);
-    reduce_dw_bf16_kernel<<<dim3(2816 / 32, kw), 32, 0, _STRM>>>(dw_p.data_ptr<float>(), _BFM(dw), nc, 2816);
+    reduce_dw_kernel<true><<<dim3(2816 / 32, kw), 32, 0, _STRM>>>(dw_p.data_ptr<float>(), dw.data_ptr(), nc, 2816);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return dw;
 }
@@ -468,8 +459,8 @@ torch::Tensor router_bwd_cuda(
     else if (hgw && ngsc)   launch(std::false_type{}, std::true_type{}, std::true_type{});
     else if (hgw)           launch(std::false_type{}, std::true_type{}, std::false_type{});
     if (ngsc) {
-        if (sc_bf16) reduce_dw_bf16_kernel<<<dim3((E + 31) / 32, 1), 32, 0, _STRM>>>(gsc_p.data_ptr<float>(), _BFM(gsc_o), nc, E);
-        else         reduce_dw_f32_kernel<<<(E + 31) / 32, 32, 0, _STRM>>>(gsc_p.data_ptr<float>(), gsc_o.data_ptr<float>(), nc, E);
+        if (sc_bf16) reduce_dw_kernel<true><<<dim3((E + 31) / 32, 1), 32, 0, _STRM>>>(gsc_p.data_ptr<float>(), gsc_o.data_ptr(), nc, E);
+        else         reduce_dw_kernel<false><<<dim3((E + 31) / 32, 1), 32, 0, _STRM>>>(gsc_p.data_ptr<float>(), gsc_o.data_ptr(), nc, E);
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return gsc_o;
@@ -525,7 +516,7 @@ def _get_norms_cuda_ext():
         _norms_cuda_ext_failed = True
         return None
     try:
-        build_dir = Path(tempfile.gettempdir()) / "halo_gemma4_norms_cuda_v1"
+        build_dir = Path(tempfile.gettempdir()) / "halo_gemma4_norms_cuda_v2"
         build_dir.mkdir(parents=True, exist_ok=True)
         prev = os.environ.get("TORCH_CUDA_ARCH_LIST")
         maj, mn = torch.cuda.get_device_capability()
@@ -535,7 +526,7 @@ def _get_norms_cuda_ext():
             try:
                 os.environ["TORCH_CUDA_ARCH_LIST"] = f"{maj}.{mn}"
                 _norms_cuda_ext = cpp_extension.load_inline(
-                    name="halo_gemma4_norms_cuda_v1",
+                    name="halo_gemma4_norms_cuda_v2",
                     cpp_sources="",
                     cuda_sources=_NORMS_CUDA_SRC,
                     build_directory=str(build_dir),
@@ -557,11 +548,6 @@ def _get_norms_cuda_ext():
 @triton.jit
 def _ld(p, o, m):
     return tl.load(p + o, mask=m, other=0.0).to(tl.float32)
-
-
-@triton.jit
-def _ldf(p, o, m):
-    return tl.load(p + o, mask=m, other=0.0, eviction_policy="evict_first").to(tl.float32)
 
 
 @triton.jit
@@ -602,29 +588,6 @@ def _rmsnorm_fwd(X, W, Y, R, T, EPS: tl.constexpr, D: tl.constexpr, BD: tl.const
     tl.store(Y + row * D + o, y.to(tl.bfloat16), mask=m)
 
 
-@triton.jit
-def _rmsnorm_bwd(
-    X, W, R, DY, DX, DW, T, D: tl.constexpr, BD: tl.constexpr, HAS_W: tl.constexpr, NEED_DW: tl.constexpr
-):
-    pid, nc = tl.program_id(0).to(tl.int64), tl.num_programs(0)
-    o = tl.arange(0, BD)
-    m = o < D
-    if HAS_W:
-        w = _ldw(W, o, m)
-    if NEED_DW:
-        dw = tl.zeros([BD], dtype=tl.float32)
-    for row in range(pid, T, nc):
-        x, dy, r = _ldf(X + row * D, o, m), _ldf(DY + row * D, o, m), tl.load(R + row)
-        xn = x * r
-        if NEED_DW:
-            dw += dy * xn
-        dyw = dy * w if HAS_W else dy
-        dx = (dyw - xn * (tl.sum(dyw * xn, axis=0) / D)) * r
-        tl.store(DX + row * D + o, dx.to(tl.bfloat16), mask=m, eviction_policy="evict_first")
-    if NEED_DW:
-        tl.store(DW + pid * D + o, dw, mask=m)
-
-
 class _FusedGemma4RMSNorm(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor | None, eps: float) -> torch.Tensor:
@@ -661,7 +624,7 @@ class _FusedGemma4RMSNorm(torch.autograd.Function):
         need_dx, need_dw = ctx.needs_input_grad[0], has_w and ctx.needs_input_grad[1]
         if total == 0:
             return _empty_grads(ctx.needs_input_grad, ((sh, x2),), (w,), 1)
-        dy2, dx = grad_output.reshape(total, dim).contiguous(), torch.empty_like(x2)
+        dy2 = grad_output.reshape(total, dim).contiguous()
         if (
             dim == 2816
             and (not has_w or (w.dtype == torch.bfloat16 and w.is_contiguous()))
@@ -669,26 +632,15 @@ class _FusedGemma4RMSNorm(torch.autograd.Function):
         ):
             ext = _get_norms_cuda_ext()
             if ext is not None:
+                dx = torch.empty_like(x2)
                 dw_out = torch.empty((dim,), device=x2.device, dtype=torch.bfloat16) if need_dw else dx
                 ext.rmsnorm_bwd_2816(x2, w if has_w else x2, r, dy2, dx, dw_out, has_w, need_dw)
                 return dx.view(sh) if need_dx else None, dw_out if need_dw else None, None
-        nc = min(total, _RMS_CTAS)
-        dw_p = torch.empty((nc, dim), device=x2.device, dtype=torch.float32) if need_dw else dx
-        _rmsnorm_bwd[(nc,)](
-            x2,
-            w if has_w else x2,
-            r,
-            dy2,
-            dx,
-            dw_p,
-            total,
-            dim,
-            triton.next_power_of_2(dim),
-            has_w,
-            need_dw,
-            num_warps=_RMS_WARPS,
-        )
-        return dx.view(sh) if need_dx else None, dw_p.sum(dim=0).to(w.dtype) if need_dw else None, None
+        xn, dy_f = x2.float() * r.unsqueeze(-1), dy2.float()
+        dyw = dy_f * w.float() if has_w else dy_f
+        dx = ((dyw - xn * (dyw * xn).mean(dim=-1, keepdim=True)) * r.unsqueeze(-1)).to(x2.dtype) if need_dx else None
+        dw = (dy_f * xn).sum(dim=0).to(w.dtype) if need_dw else None
+        return dx.view(sh) if dx is not None else None, dw, None
 
 
 @triton.jit
@@ -1129,53 +1081,6 @@ def _router_fwd(SC, SCALE, PR, WT, IDX, SUMP, T, E: tl.constexpr, EP: tl.constex
     tl.store(WT + t * K + ko, ov * (1.0 / sump))
 
 
-@triton.jit
-def _router_bwd(
-    PR,
-    SCALE,
-    IDX,
-    SUMP,
-    GP,
-    GW,
-    GSC,
-    GSCALE,
-    T,
-    HGP: tl.constexpr,
-    HGW: tl.constexpr,
-    NGSC: tl.constexpr,
-    E: tl.constexpr,
-    EP: tl.constexpr,
-    K: tl.constexpr,
-):
-    pid, nc = tl.program_id(0).to(tl.int64), tl.num_programs(0)
-    o = tl.arange(0, EP)
-    m = o < E
-    if HGW:
-        scale = _ldw(SCALE, o, m)
-    if NGSC:
-        gsc_acc = tl.zeros([EP], dtype=tl.float32)
-    for t in range(pid, T, nc):
-        p = tl.load(PR + t * E + o, mask=m, other=0.0)
-        gp = tl.load(GP + t * E + o, mask=m, other=0.0) if HGP else tl.zeros([EP], dtype=tl.float32)
-        if HGW:
-            inv_s, gw_sel, in_k = (
-                1.0 / tl.load(SUMP + t),
-                tl.zeros([EP], dtype=tl.float32),
-                tl.zeros([EP], dtype=tl.int32),
-            )
-            for k in tl.static_range(K):
-                hit = o == tl.load(IDX + t * K + k)
-                in_k, gw_sel = tl.where(hit, 1, in_k), tl.where(hit, tl.load(GW + t * K + k), gw_sel)
-            pn, sel = p * inv_s, in_k != 0
-            if NGSC:
-                gsc_acc += tl.where(sel, gw_sel * pn, 0.0)
-            gs = tl.where(sel, gw_sel * scale, 0.0)
-            gp = gp + tl.where(sel, (gs - tl.sum(gs * pn, axis=0)) * inv_s, 0.0)
-        tl.store(GSC + t * E + o, (p * (gp - tl.sum(gp * p, axis=0))).to(tl.bfloat16), mask=m)
-    if NGSC:
-        tl.store(GSCALE + pid * E + o, gsc_acc, mask=m)
-
-
 class _FusedGemma4RouterTopKScale(torch.autograd.Function):
     @staticmethod
     def forward(ctx, scores: torch.Tensor, per_expert_scale: torch.Tensor, top_k: int):
@@ -1223,35 +1128,25 @@ class _FusedGemma4RouterTopKScale(torch.autograd.Function):
             )
         gp2 = grad_probs.reshape(total, n_exp).to(torch.float32).contiguous() if has_gp else probs
         gw2 = grad_weights.reshape(total, top_k).to(torch.float32).contiguous() if has_gw else probs
-        gsc = torch.empty((total, n_exp), device=probs.device, dtype=torch.bfloat16)
         if scale.dtype in (torch.bfloat16, torch.float32) and not torch.are_deterministic_algorithms_enabled():
             ext = _get_norms_cuda_ext()
             if ext is not None:
+                gsc = torch.empty((total, n_exp), device=probs.device, dtype=torch.bfloat16)
                 gsc_o = ext.router_bwd_cuda(
                     probs, scale.contiguous(), indices, sump, gp2, gw2, gsc, has_gp, has_gw, need_gsc, top_k
                 )
                 return gsc.view(sh) if need_gs else None, gsc_o if need_gsc else None, None
-        nc = min(total, _ROUTER_BWD_CTAS)
-        gsc_p = torch.empty((nc, n_exp), device=probs.device, dtype=torch.float32) if need_gsc else gsc
-        _router_bwd[(nc,)](
-            probs,
-            scale,
-            indices,
-            sump,
-            gp2,
-            gw2,
-            gsc,
-            gsc_p,
-            total,
-            has_gp,
-            has_gw,
-            need_gsc,
-            n_exp,
-            triton.next_power_of_2(n_exp),
-            top_k,
-            num_warps=1,
-        )
-        return gsc.view(sh) if need_gs else None, gsc_p.sum(dim=0).to(scale.dtype) if need_gsc else None, None
+        gp = gp2 if has_gp else torch.zeros_like(probs)
+        gsc_o = None
+        if has_gw:
+            oh = torch.nn.functional.one_hot(indices, n_exp).float()
+            pn = probs.gather(-1, indices) / sump.unsqueeze(-1)
+            if need_gsc:
+                gsc_o = ((gw2 * pn).unsqueeze(-1) * oh).sum(dim=(0, 1)).to(scale.dtype)
+            gs = gw2 * scale.float()[indices]
+            gp = gp + (((gs - (gs * pn).sum(dim=-1, keepdim=True)) / sump.unsqueeze(-1)).unsqueeze(-1) * oh).sum(dim=1)
+        gsc = (probs * (gp - (gp * probs).sum(dim=-1, keepdim=True))).to(torch.bfloat16) if need_gs else None
+        return gsc.view(sh) if gsc is not None else None, gsc_o, None
 
 
 @triton.jit
@@ -1292,60 +1187,6 @@ def _post_attn_fwd(
     tl.store(H2 + row * D + o, (hn * _ldw(W2, o, m)).to(tl.bfloat16), mask=m)
     if HAS_R:
         tl.store(HR + row * D + o, (hn.to(tl.bfloat16).to(tl.float32) * _ldw(WR, o, m) * ROOT).to(tl.bfloat16), mask=m)
-
-
-@triton.jit
-def _post_attn_bwd(
-    X,
-    H,
-    WP,
-    W1,
-    W2,
-    WR,
-    R,
-    DH,
-    DH1,
-    DH2,
-    DHR,
-    DRES,
-    DX,
-    DW,
-    T,
-    ROOT,
-    D: tl.constexpr,
-    BD: tl.constexpr,
-    HAS_R: tl.constexpr,
-):
-    pid, nc = tl.program_id(0).to(tl.int64), tl.num_programs(0)
-    o = tl.arange(0, BD)
-    m = o < D
-    wp, w1, w2 = _ldw(WP, o, m), _ldw(W1, o, m), _ldw(W2, o, m)
-    dwp, dw1, dw2 = (
-        tl.zeros([BD], dtype=tl.float32),
-        tl.zeros([BD], dtype=tl.float32),
-        tl.zeros([BD], dtype=tl.float32),
-    )
-    if HAS_R:
-        wr_eff, dwr = _ldw(WR, o, m) * ROOT, tl.zeros([BD], dtype=tl.float32)
-    for t in range(pid, T, nc):
-        rh = tl.load(R + T + t)
-        hn, dh1, dh2 = _ldf(H + t * D, o, m) * rh, _ldf(DH1 + t * D, o, m), _ldf(DH2 + t * D, o, m)
-        dw1, dw2, dyw = dw1 + dh1 * hn, dw2 + dh2 * hn, dh1 * w1 + dh2 * w2
-        if HAS_R:
-            dhr = _ldf(DHR + t * D, o, m)
-            dwr, dyw = dwr + dhr * (hn * ROOT), dyw + dhr * wr_eff
-        dh_tot = _ldf(DH + t * D, o, m) + (dyw - hn * (tl.sum(dyw * hn, axis=0) / D)) * rh
-        tl.store(DRES + t * D + o, dh_tot.to(tl.bfloat16), mask=m, eviction_policy="evict_first")
-        rx = tl.load(R + t)
-        xn = _ldf(X + t * D, o, m) * rx
-        dwp, dyw_x = dwp + dh_tot * xn, dh_tot * wp
-        dx = (dyw_x - xn * (tl.sum(dyw_x * xn, axis=0) / D)) * rx
-        tl.store(DX + t * D + o, dx.to(tl.bfloat16), mask=m, eviction_policy="evict_first")
-    tl.store(DW + pid * D + o, dwp, mask=m)
-    tl.store(DW + (nc + pid) * D + o, dw1, mask=m)
-    tl.store(DW + (2 * nc + pid) * D + o, dw2, mask=m)
-    if HAS_R:
-        tl.store(DW + (3 * nc + pid) * D + o, dwr, mask=m)
 
 
 @triton.jit
@@ -1469,7 +1310,6 @@ class _FusedPostAttnPrenorm(torch.autograd.Function):
             if has_r
             else dh2
         )
-        dres, dx = torch.empty_like(x2), torch.empty_like(x2)
         ws = (w_post, w_pre1, w_pre2, w_router) if has_r else (w_post, w_pre1, w_pre2)
         if (
             dim == 2816
@@ -1478,6 +1318,7 @@ class _FusedPostAttnPrenorm(torch.autograd.Function):
         ):
             ext = _get_norms_cuda_ext()
             if ext is not None:
+                dres, dx = torch.empty_like(x2), torch.empty_like(x2)
                 dw_all = ext.post_attn_bwd_2816(
                     x2,
                     h,
@@ -1504,35 +1345,25 @@ class _FusedPostAttnPrenorm(torch.autograd.Function):
                     None,
                     None,
                 )
-        nc = min(total, _PA_BWD_CTAS)
-        dw_p = torch.empty((4 if has_r else 3, nc, dim), device=x2.device, dtype=torch.float32)
-        _post_attn_bwd[(nc,)](
-            x2,
-            h,
-            w_post,
-            w_pre1,
-            w_pre2,
-            w_router if has_r else w_pre1,
-            r_all,
-            dh,
-            dh1,
-            dh2,
-            dhr,
-            dres,
-            dx,
-            dw_p,
-            total,
-            root_size,
-            dim,
-            triton.next_power_of_2(dim),
-            has_r,
-            num_warps=_PA_BWD_WARPS,
-        )
-        ws = (w_post, w_pre1, w_pre2, w_router) if has_r else (w_post, w_pre1, w_pre2)
-        dws = _reduce_dw(dw_p, ws, need[2 : 2 + len(ws)])
+        hn, dh1_f, dh2_f = h.float() * r_all[1].unsqueeze(-1), dh1.float(), dh2.float()
+        dyw = dh1_f * w_pre1.float() + dh2_f * w_pre2.float()
+        dws = [
+            None,
+            (dh1_f * hn).sum(0).to(w_pre1.dtype) if need[3] else None,
+            (dh2_f * hn).sum(0).to(w_pre2.dtype) if need[4] else None,
+        ]
+        if has_r:
+            dhr_f = dhr.float()
+            dyw = dyw + dhr_f * (w_router.float() * root_size)
+            dws.append((dhr_f * (hn * root_size)).sum(0).to(w_router.dtype) if need[5] else None)
+        dh_tot = dh.float() + (dyw - hn * (dyw * hn).mean(dim=-1, keepdim=True)) * r_all[1].unsqueeze(-1)
+        xn = x2.float() * r_all[0].unsqueeze(-1)
+        dws[0] = (dh_tot * xn).sum(0).to(w_post.dtype) if need[2] else None
+        dyw_x = dh_tot * w_post.float()
+        dx_f = (dyw_x - xn * (dyw_x * xn).mean(dim=-1, keepdim=True)) * r_all[0].unsqueeze(-1)
         return (
-            dres.view(sh) if need[0] else None,
-            dx.view(sh) if need[1] else None,
+            dh_tot.to(x2.dtype).view(sh) if need[0] else None,
+            dx_f.to(x2.dtype).view(sh) if need[1] else None,
             *dws,
             *((None,) if not has_r else ()),
             None,
