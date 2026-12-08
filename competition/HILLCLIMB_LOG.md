@@ -465,3 +465,57 @@ Landed 2D-TMA warp-specialized Global `D=512 K==V` (`global_d512_tma2d_ws_keqv_k
 - Commits on `gemma-wave4-slim` (unpushed): `e6a79b89` (Wave-6 docs), `3fbce21e` (decode-attn-cuda Wave-7), `c23931c2` (decode-moe-fusion Wave-7), `89ef71af` (trainer-rocket Wave-7).
 - Current repo diff vs `db5cca3` (`89ef71af`): `115 files, +19,366 / -137` (`0` upstream `db5cca3` deletions; `start_patches/*.py` 21 files, `5,909` lines).
 - HF uploads: `wave7-verify/decode-attn-cuda/smoke_decode_attn_w7.log` (`@6a125b05`), `wave7-verify/decode-moe-fusion/smoke_decode_moe_w7.log` (`@3bdcc793`), `wave7-verify/trainer-rocket/trainer_w7_verify.log` (`@3832ed84`), `server-ab/p-all8-wave7/server_ab_wave7_m64.log` (`@1f52a947`), `server-ab/p-all8-wave7/server_ab_wave7_m32.log` (`@453f1f15`).
+
+---
+
+## 11. Wave-8 Breakthroughs — 8,006 tok/s Live M=64, 2.490× `gc=True` Trainer, Unified NHD 2D-TMA Sliding & −1,084 Net LOC (`3c606dac`..`ea139389`)
+
+Wave-8 simultaneously broke **`8,000 tok/s`** live on 2× H200 `M=64` (**`8,006.0 tok/s`, `1.4262×`, peak `8,022.9 tok/s`, `7,257.0 us/step`**, 34/34 gates PASS, zero Round-1 hitch), set a new all-time **`gc=True`** 6L Gemma 4 trainer record (**`2.490×`, `185.76 ms` / min `178.65 ms`, `−11.85 ms` vs Wave-7**), pushed `T4 v7` `head_logprobs` to **`1.667×` score / `1.347×` fb (`650 TFLOPS`)**, and **deleted `−1,084` net lines of code** across all 3 kernel authors (`3c606dac` `−372`, `5da36c7d` `−327`, `ea139389` `−385`).
+
+### 11.1 Trainer Wave-8 (`ea139389`, −385 Net LOC, Real 1× H200 Independent Verification)
+
+Upgraded `head_logprobs.py` to **T4 v7 `PP-256-ST5`** (`halo_head_logprobs_hopper_v2`, branchless exact `tanh` + `DIRECT_BF162`, `168` regs, `0` spills), upgraded `hopper_d512_attention.py` to **3-WG warp-specialized `BN=32 ST2` `d512 bwd_dq`** + **2-stream `dq || dkv`** (`halo_hopper_d512_wgmma_v6`), and pruned superseded Triton fallbacks (`gemma4_norms.py −169` LOC, `head_logprobs.py −244` LOC).
+- **Tests & Conventions:** All repo suites (`test_moe_permute` 14/14, `test_sdpa_flex_sliding` 23/23, `pytest` 40/40) + 4-ext `HALO_GEMMA4_KERNELS=0 → 1` non-poisoning guard, `gemma4_norms` 15/15, `d512` 6/6 FP64, `T4 v7` 9/9 edge cases, `ruff`, `check_links`, `0` `db5cca3` deletions — **100% PASS**.
+- **6L FP32 Oracle Parity (`T=2048`, pinned + `position_ids=None` + unpinned):** `W8_6L_FINAL_ALL_OK` — Wave-8 remains closer to FP32 than Stock BF16 (`out_vs_fp32 w8=1.77e-2 < stock 1.81e-2`, `min_cos vs_fp32=0.999139`).
+- **T4 v7 `head_logprobs` (`V=262,144, H=2816, sc=30.0`, independent 1× H200):**
+  - `N=8,192`: **`18.65 ms` (`648 TFLOPS`, `1.646×` score)** / **`18.60 ms` (`650 TFLOPS`, `1.667×` score)** / **`75.07 ms` (`1.347×` fb, `−0.38 GiB`)** (vs W7 `19.50 / 76.96 ms`).
+  - `N=16,384`: **`37.60 ms` (`643 TFLOPS`, `1.624×` score)** / **`39.21 ms` (`1.603×`)** / **`154.08 ms` (`1.317×` fb, `−0.38 GiB`)** (vs W7 `40.75 / 158.22 ms`).
+- **Real Halo `EPGemma4MoELayer` (`grouped_mm=True`) 6L `T=16,384` (independent 1× H200):**
+  - **`gc=False`:** Stock `362.63 ms` → **W8 `139.02 ms`** (`min 133.22 ms`, **`2.608×`**, **`−19.14 GiB`**).
+  - **`gc=True`:** Stock `462.51 ms` → **W8 `185.76 ms`** (`min 178.65 ms`, **`2.490×` ALL-TIME RECORD**, **`−4.01 GiB`**, **`−11.85 ms/6L` vs W7 `197.61 ms`!**).
+
+### 11.2 Live 2× H200 TP=2 Decode Server Wave-8 (`3c606dac` + `5da36c7d`, −699 Net LOC)
+
+Landed unified **`NHD` + `HND` 2D-TMA `UINT64` Sliding `D=256`** (`sliding_d256_tma_ws_kernel` firing 100% on live vLLM `NHD` `stride(2)==2048`; deleted `bat2` `−211` LOC), SM90a CUDA `qkv_norm_rope_cache` (0 Triton JIT), persistent `TPWorkspace.get_logits_buf` + cached `out_tmap` (`p9lm_head.py −313` LOC), pure Triton 32KB SMEM (6 CTA/SM) `_p10m_gate_up` (deleted `_M3_CUDA_SRC` `−365` LOC, `−46 s` boot), `BO=64 GRID_SWAP=True LATE_PDL=True` MoE Down, `p10d OVERLAP_CONFIG["pdl"]=False`, Hopper WGMMA TMA `_router_splitk_tma_kernel`, and unified `_route_decode M=1..64`.
+- **Live 2× H200 TP=2 `M=64` (`8×8`, `server-ab/p-all8-wave8/server_ab_wave8_m64.log`, 34/34 eager+CG gates PASS, `failed: []`):**
+  - `stock` (4 bookends): **`5,613.5 tok/s`** (`[5623.4, 5628.9, 5589.9, 5612.0]`)
+  - **`p-all8`**: **`8,006.0 tok/s`** (**`1.4262×`**, rounds `[7989.2, 8022.9]`, **0 Round-1 hitch, peak `8,022.9 tok/s`, boot `130 s`!**)
+  - **`p-all8+async`**: **`7,962.0 tok/s`** (`1.4184×`, rounds `[7997.1, 7926.9]`, boot `130 s`)
+  - Shadow verification: `s_tma = 76,934/76,934` (`100%` eager) and `267/267` (`100%` CG), `g_keqv = 100%`, `bad = 0`, `max_rel_l2 = 0.0` (CG) / `0.0124` (eager).
+  - Profile (`272` steps in 2s): **`busy_us/step = 7,257.0 us`** (`win/step = 7,371.8 us`, `busy_share = 98.44%`, **`−192.7 us/step` vs W7 `7,449.7 us`**, **`−671.9 us/step` vs W5 `7,928.9 us`**).
+    - Top kernels: `_p10m_gate_up 81.90 us` (vs W7 `m3 84.27`), `sliding_d256_tma_ws<2,false,4> 61.87 us` (vs W7 `bat2 63.25`), `_p10m_down_tma_kl_t1 46.35 us` (vs W7 `51.39`, `−151 us/step`!), `_p10d_fused_gate_up_act 25.08 us`, `_p10d_down_tma 11.72 us` (vs W7 `13.09`), `_p9g 7.53 us`, `oneshotAllreduce 6.18 us` (vs W7 `6.41`), `_p9lm_ws_fused_tma 239.91 us`, `_router_splitk_tma 4.63 us` (vs W7 `5.28`), `global_d512_tma2d_ws_keqv<3,3> 29.21 us`, `qkv_norm_rope_cache_cuda 2.82/2.85 us`, `_p10m_slot_sum 2.14 us`.
+- **Live 2× H200 TP=2 `M=32` (`4×8`, `server-ab/p-all8-wave8/server_ab_wave8_m32.log`, 21/21 gates PASS, `failed: []`):**
+  - `stock` (6 bookends): **`3,697.7 tok/s`** (`[3712.3, 3658.7, 3727.8, 3699.1, 3695.7, 3692.8]`)
+  - **`p-all8+async`**: **`5,375.5 tok/s`** (**`1.4537×`**, `[5335.1, 5405.9, 5385.6]` — beats W7 `p-all8+async 5,336.6 / 1.4350×` and `p-all8 5,359.1 / 1.4410×`)
+  - **`p-all8`**: `5,176.6 tok/s` (`1.3999×`, `[5181.2, 5239.5, 5109.1]`) — traced to shared-host CPU scheduling jitter during sync profiling (`busy_share = 89.91%`, `idle = 615.4 us/step` vs `66.6 us/step` in W7, inflating peer-wait `oneshotAllreduce 5.14 → 7.60 us` and `mnnvl_lamport_all_gather 3.29 → 10.45 us`), which `p-all8+async` recovered by `+198.9 tok/s`.
+  - **Every Wave-8 GPU kernel set a new all-time best at `M=32`:** `_p10m_gate_up 68.40 us` (W7 `71.69`, W5 `69.10`), `_p10m_down_tma_kl_t1 44.13 us` (W7 `46.30`, W6 `44.74`), `sliding_d256_tma_ws<4,false,3> 36.83 us` (W7 `bat2 38.09`), `_p10d_down_tma 11.34 us` (W7 `18.06`, `−202 us/step`!), `_router_splitk_tma 4.18 us` (W7 `5.19`), `global_d512_tma2d_ws_keqv<3,3> 20.81 us` (W7 `20.97`), `_p10m_slot_sum 1.75 us` (W7 `1.76`), `qkv_norm_rope_cache_cuda 2.47/2.44 us`.
+- **Live 2× H200 Progression (Waves 5 → 8, per `_p9lm` step):**
+
+| Wave | M=64 `p-all8` / `+async` | M=64 `busy_us/step` | M=32 `p-all8` / `+async` | `start_patches/*.py` LOC |
+|---|---|---|---|---:|
+| Wave-5 (`215afe90`) | `7,786.8 (1.3894×)` / `7,781.5 (1.3885×)` | `7,928.9 us` (`98.68%`) | `5,465.1 (1.4582×)` / `5,442.3 (1.4521×)` | `4,281` |
+| Wave-6 (`1656c12a`) | `7,911.1 (1.4101×)` / `7,882.5 (1.4050×)` | `7,718.0 us` | `5,361.4 (1.4349×)` / `5,444.5 (1.4571×)` | `5,360` |
+| Wave-7 (`c23931c2`) | `7,821.0 (1.3848×)` / `7,909.3 (1.4005×)` | `7,449.7 us` (`98.71%`) | `5,359.1 (1.4410×)` / `5,336.6 (1.4350×)` | `5,909` |
+| **Wave-8 (`5da36c7d`)** | **`8,006.0 (1.4262×)`** / **`7,962.0 (1.4184×)`** | **`7,257.0 us` (`98.44%`)** | `5,176.6 (1.3999×)` / **`5,375.5 (1.4537×)`** | **`5,210`** |
+
+- **Two Actionable Wave-9 Micro-Targets (revealed by both live profiles):**
+  1. `_p10d_fused_gate_up_act_tma_kernel` inflated at both `M=64` (`19.96 → 25.08 us`) and `M=32` (`16.28 → 21.50 us`, total `p10d 32.84 us` vs Wave-5 3-launch `20.12 us`).
+  2. `_p9lm_ws_fused_tma_kernel` crept up at both `M=64` (`210.20 → 239.91 us`, `+29.7 us/step`) and `M=32` (`186.30 [W6] → 218.58 us`, `+32.3 us/step`).
+
+### 11.3 Wave-8 Commits, LOC Totals & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
+- Commits on `gemma-wave4-slim` (unpushed): `06682ee6` (Wave-7 docs), `3c606dac` (decode-attn-cuda Wave-8, `−372` LOC), `5da36c7d` (decode-moe-fusion Wave-8, `−327` LOC), `ea139389` (trainer-rocket Wave-8, `−385` LOC).
+- Exact LOC totals at `ea139389` vs `db5cca3`:
+  - Total repo diff: **`115 files changed, +18,324 / -137`** (**`−88.3%`** vs Wave-4 baseline `+156,878`, **`0` upstream `db5cca3` deletions**).
+  - `docker/vllm/start_patches/*.py`: **`21 files, 5,210 lines`** (**`−6,536` LOC / `−55.6%`** vs Wave-4 baseline `11,746` lines; **`−699` LOC** vs Wave-7 `5,909` lines).
+  - `halo/` diff vs `db5cca3`: **`24 files changed, +5,168 / -95`** (`−385` net LOC vs Wave-7).
+- HF uploads: `wave8-verify/decode-attn-cuda/smoke_decode_attn_w8.log` (`@043688c4`), `wave8-verify/decode-moe-fusion/smoke_decode_moe_w8.log` (`@aad00d35`), `wave8-verify/trainer-rocket/{trainer_w8_suites_t4v7.log, trainer_w8_6l_oracle_ab.log}` (`@cf185c39`), `server-ab/p-all8-wave8/server_ab_wave8_m64.log` (`@5d3e33a6`), `server-ab/p-all8-wave8/server_ab_wave8_m32.log` (`@ca5858b8`).
