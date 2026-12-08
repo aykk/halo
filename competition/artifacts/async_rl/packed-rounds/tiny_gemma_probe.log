@@ -1,7 +1,0 @@
-PROBE attn sdpa | sliding_window 16 | layer_types ['sliding_attention', 'full_attention']
-PROBE reject_unpackable_model REFUSED sdpa | ValueError | packed_microbatch_tokens needs an attention backend that reads the row's documents off its position_ids, but this model resolved to attn_implementation='sdpa': a dense kernel builds an [N, N] mask over the flattened micro-batch and, for several families, attends across its rows. Use one of ['flash_attention_2', 'flash_attention_3', 'flash_attention_4', 'inkling2_relative_flex'] or unset packed_microbatch_tokens.
-PROBE reject_unpackable_model REFUSED sdpa_flex_sliding | ValueError | packed_microbatch_tokens needs an attention backend that reads the row's documents off its position_ids, but this model resolved to attn_implementation='sdpa_flex_sliding': a dense kernel builds an [N, N] mask over the flattened micro-batch and, for several families, attends across its rows. Use one of ['flash_attention_2', 'flash_attention_3', 'flash_attention_4', 'inkling2_relative_flex'] or unset packed_microbatch_tokens.
-PROBE backbone Gemma4TextModel
-PROBE restart: |packed A - alone A| 1.431e-06 | |packed B - alone B| 2.623e-06 | B moved when A changed 0.000e+00
-PROBE no-restart: |packed A - alone A| 1.669e-06 | |packed B - alone B| 3.891e+00 | B moved when A changed 3.594e+00
-PROBE_DONE

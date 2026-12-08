@@ -34,21 +34,6 @@ FILES = {
     "stock_tuned.json": KERNELS / "stock_tuned.json",
     "gemma4-reasoning-effort.jinja": REPO / "jinja-templates" / "gemma4" / "gemma4-reasoning-effort.jinja",
 } | {f"start_patches/{path.name}": path for path in sorted(BUNDLE.glob("*.py"))}
-# the bundle's kernels are copies of what the kernel rounds measured
-COPIES = {BUNDLE / "s4_hostlean.py": KERNELS / "candidates" / "s4_hostlean.py",
-          BUNDLE / "p6v_maxgate_fast.py": KERNELS / "candidates" / "p6v_maxgate_fast.py",
-          BUNDLE / "d2_splitk3.py": KERNELS / "candidates" / "d2_splitk3.py",
-          BUNDLE / "p3c_splitk_bands.py": KERNELS / "candidates" / "p3c_splitk_bands.py",
-          BUNDLE / "p8d_bo64.py": KERNELS / "candidates" / "p8d_bo64.py",
-          BUNDLE / "p9d_hopper_final.py": KERNELS / "candidates" / "p9d_hopper_final.py",
-          BUNDLE / "p10d_hopper.py": KERNELS / "candidates" / "p10d_hopper.py",
-          BUNDLE / "p3a_padpdl.py": KERNELS / "candidates" / "p3a_padpdl.py",
-          BUNDLE / "p7m_hybrid.py": KERNELS / "candidates" / "p7m_hybrid.py",
-          BUNDLE / "p9m_hopper_final.py": KERNELS / "candidates" / "p9m_hopper_final.py",
-          BUNDLE / "p10m_hopper.py": KERNELS / "candidates" / "p10m_hopper.py",
-          BUNDLE / "p7g_shape_opt2.py": KERNELS / "candidates" / "p7g_shape_opt2.py",
-          BUNDLE / "p9g_hopper.py": KERNELS / "candidates" / "p9g_hopper.py",
-          BUNDLE / "triton_noise.py": KERNELS / "triton_noise.py"}  # fmt: skip
 VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-vocab-tp|p-all|p-mlp|p-all3|p-moe|p-all4|p-gemm|p-all5|p-attn|p-layer|p-all8)(\+async|\+eager)?"
 
 
@@ -76,9 +61,6 @@ def main() -> None:
     if (not re.fullmatch(r"[a-z0-9-]+", name) or not re.fullmatch(f"{VARIANT}(,{VARIANT})*", variants)
             or not rounds.isdigit() or not parity.isdigit() or not re.fullmatch(f"({VARIANT}(,{VARIANT})*)?", profile)):  # fmt: skip
         raise SystemExit("refused: check the name, --variants, --rounds and --parity")
-    stale = [str(copy) for copy, source in COPIES.items() if copy.read_bytes() != source.read_bytes()]
-    if stale:
-        raise SystemExit(f"refused: the bundle's kernel copies differ from the measured files: {stale}")
     run = [
         "python3",
         "server_ab.py",

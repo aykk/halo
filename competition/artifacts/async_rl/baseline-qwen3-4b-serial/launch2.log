@@ -1,841 +1,0 @@
-BASELINE halo from /tmp/halo/halo/__init__.py
-BASELINE commit db5cca3f2f529557a50dc9c76d116469dfbbdb32
-BASELINE limits nproc_ulimit=unlimited/unlimited stack=10240 pids.max=629145 cpu.max=4600000 100000 overcommit=1 cpus_seen=8 uid=0
-BASELINE tasks t=1796271218 pids.current=5 threads=6
-BASELINE tasks t=1796271223 pids.current=30 threads=31
-BASELINE tasks t=1796271228 pids.current=46 threads=47
-BASELINE tasks t=1796271233 pids.current=48 threads=49
-BASELINE tasks t=1796271238 pids.current=48 threads=49
-NCCL version 2.31.2+cuda13.3
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:733:733 [0] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):278 NCCL WARN NET/OFI Failed to initialize rdma protocol
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:733:733 [0] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):418 NCCL WARN NET/OFI aws-ofi-nccl initialization failed
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:733:733 [0] ncclResult_t nccl_net_ofi_init(ncclDebugLogger_t):79 NCCL WARN NET/OFI Initializing plugin failed
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:734:734 [1] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):278 NCCL WARN NET/OFI Failed to initialize rdma protocol
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:734:734 [1] int nccl_net_ofi_create_plugin(nccl_net_ofi_plugin_t**):418 NCCL WARN NET/OFI aws-ofi-nccl initialization failed
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:734:734 [1] ncclResult_t nccl_net_ofi_init(ncclDebugLogger_t):79 NCCL WARN NET/OFI Initializing plugin failed
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:733:733 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:733:733 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:733:733 [0] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:734:734 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:734:734 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
-
-[2026-12-03 04:13:59] j-4yk-6b10ebff219d723235d5bbb3-io9rzmpq-18bb8-ppsf8:734:734 [1] ncclResult_t nccl_ofi_gin_init(void**, uint64_t, ncclDebugLogger_t):45 NCCL WARN NET/OFI gin: OFI NET plugin has not been initialized. GIN requires the OFI NET plugin to be active.
-12/03/2026 04:14:00 - INFO - halo.runtime.process_group - World process group already has a >= timeout (0:30:00); not shortening to 0:30:00.
-12/03/2026 04:14:00 - INFO - halo.runtime.filesystem - Shared-filesystem scope: {'DIST_SHARED_FILESYSTEM': 'shared', 'DIST_INPUT_SHARED_FILESYSTEM': 'shared', 'DIST_OUTPUT_SHARED_FILESYSTEM': 'shared'} (set DIST_SHARED_FILESYSTEM=0 for per-node local storage).
-12/03/2026 04:14:00 - INFO - halo.runtime.process_group - Initialized distributed: backend=nccl timeout=0:30:00 world_size=2
-/usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing` is deprecated and will be removed in v6. Use `activation_checkpointing` instead.
-  warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
-/usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing_kwargs` is deprecated and will be removed in v6. Use `activation_checkpointing_kwargs` instead.
-  warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
-[INFO|training_args.py:1845] 2026-12-03 04:14:00,397 >> PyTorch: setting up devices
-/usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing` is deprecated and will be removed in v6. Use `activation_checkpointing` instead.
-  warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
-/usr/local/lib/python3.12/dist-packages/transformers/training_args.py:1541: FutureWarning: `gradient_checkpointing_kwargs` is deprecated and will be removed in v6. Use `activation_checkpointing_kwargs` instead.
-  warnings.warn(f"`{old}` is deprecated and will be removed in v6. Use `{new}` instead.", FutureWarning)
-[INFO|training_args.py:1845] 2026-12-03 04:14:00,421 >> PyTorch: setting up devices
-12/03/2026 04:14:00 - INFO - halo.distributed.parallelism_config - ============================================================
-PARALLELISM: DATA PARALLEL
-  World: 2 (1 nodes × 2 GPUs)
-  Data parallel: 2 distinct batches
-  Gradient sync: 2 ranks
-============================================================
-Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
-12/03/2026 04:14:00 - WARNING - huggingface_hub.utils._http - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
-
-config.json:   0%|          | 0.00/727 [00:00<?, ?B/s][Aconfig.json: 100%|██████████| 727/727 [00:00<00:00, 4.95MB/s]
-[INFO|configuration_utils.py:1037] 2026-12-03 04:14:01,033 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-03 04:14:01,034 >> Model config Qwen3Config {
-  "architectures": [
-    "Qwen3ForCausalLM"
-  ],
-  "attention_bias": false,
-  "attention_dropout": 0.0,
-  "bos_token_id": 151643,
-  "dtype": "bfloat16",
-  "eos_token_id": 151645,
-  "head_dim": 128,
-  "hidden_act": "silu",
-  "hidden_size": 2560,
-  "initializer_range": 0.02,
-  "intermediate_size": 9728,
-  "layer_types": [
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention"
-  ],
-  "max_position_embeddings": 262144,
-  "max_window_layers": 36,
-  "model_type": "qwen3",
-  "num_attention_heads": 32,
-  "num_hidden_layers": 36,
-  "num_key_value_heads": 8,
-  "pad_token_id": null,
-  "rms_norm_eps": 1e-06,
-  "rope_parameters": {
-    "rope_theta": 5000000,
-    "rope_type": "default"
-  },
-  "sliding_window": null,
-  "tie_word_embeddings": true,
-  "transformers_version": "5.24.1",
-  "use_cache": true,
-  "use_sliding_window": false,
-  "vocab_size": 151936
-}
-
-12/03/2026 04:14:01 - INFO - halo.data.pipeline.coordinated_map - [loading dataset open-r1/DAPO-Math-17k-Processed:en] Main (rank 0)...
-12/03/2026 04:14:01 - INFO - halo.data.sources.loading - Loading dataset from HuggingFace Hub: open-r1/DAPO-Math-17k-Processed (config=en)
-
-README.md:   0%|          | 0.00/3.46k [00:00<?, ?B/s][AREADME.md: 100%|██████████| 3.46k/3.46k [00:00<00:00, 28.2MB/s]
-
-en/train-00000-of-00001.parquet: reconstructing file:   0%|          |  0.00B / 5.23MB            [Aen/train-00000-of-00001.parquet: downloading bytes:           |  0.00B            BASELINE tasks t=1796271243 pids.current=93 threads=94
-en/train-00000-of-00001.parquet: downloading bytes: ▍         |  208kB, 5.05kB/s  
-en/train-00000-of-00001.parquet: reconstructing file: 100%|██████████| 5.23MB / 5.23MB            [Aen/train-00000-of-00001.parquet: downloading bytes: ██████████| 5.20MB,  501kB/s  en/train-00000-of-00001.parquet: downloading bytes: ██████████| 5.20MB,  501kB/s  
-en/train-00000-of-00001.parquet: reconstructing file: 100%|██████████| 5.23MB / 5.23MB,  506kB/s  
-
-Generating train split:   0%|          | 0/14116 [00:00<?, ? examples/s][AGenerating train split: 100%|██████████| 14116/14116 [00:00<00:00, 504996.46 examples/s]
-12/03/2026 04:14:03 - INFO - halo.data.pipeline.coordinated_map - [loading dataset open-r1/DAPO-Math-17k-Processed:en] Main (rank 0) completed
-12/03/2026 04:14:03 - INFO - halo.data.pipeline.coordinated_map - [loading dataset open-r1/DAPO-Math-17k-Processed:en] Rank 1 from the main rank's output...
-12/03/2026 04:14:03 - INFO - halo.data.pipeline.coordinated_map - [loading dataset open-r1/DAPO-Math-17k-Processed:en] Rank 1 from the main rank's output completed
-12/03/2026 04:14:03 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (train))] Main (rank 0)...
-
-filtering empty prompt (train):   0%|          | 0/13974 [00:00<?, ? examples/s][Afiltering empty prompt (train): 100%|██████████| 13974/13974 [00:00<00:00, 17325.73 examples/s]
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (train))] Main (rank 0) completed
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (train))] Rank 1 from the main rank's output...
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (train))] Rank 1 from the main rank's output completed
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (test))] Main (rank 0)...
-
-filtering empty prompt (test):   0%|          | 0/142 [00:00<?, ? examples/s][Afiltering empty prompt (test): 100%|██████████| 142/142 [00:00<00:00, 23958.77 examples/s]
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (test))] Main (rank 0) completed
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (test))] Rank 1 from the main rank's output...
-12/03/2026 04:14:04 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering empty prompt (test))] Rank 1 from the main rank's output completed
-12/03/2026 04:14:04 - INFO - halo.data.sources.corpus - Normalizing dataset schemas before concatenation...
-12/03/2026 04:14:04 - INFO - halo.data.sources.corpus - Concatenating 1 training datasets
-12/03/2026 04:14:04 - INFO - halo.data.sources.corpus - Concatenating 1 test datasets
-12/03/2026 04:14:04 - INFO - halo.data.sources.loading - Training data after schema normalization: 13974
-12/03/2026 04:14:04 - INFO - halo.data.sources.loading - Columns in training dataset: ['prompt', 'solution', 'data_source', 'source_prompt', 'ability', 'reward_model', 'extra_info']
-12/03/2026 04:14:04 - INFO - halo.data.sources.loading - Test data after schema normalization: 142
-12/03/2026 04:14:04 - INFO - halo.data.sources.loading - Columns in test dataset: ['prompt', 'solution', 'data_source', 'source_prompt', 'ability', 'reward_model', 'extra_info']
-
-Downloading bytes:           |  0.00B            [A
-Reconstructing (incomplete total...): |          |  0.00B /  0.00B            [A
-Fetching 13 files:   0%|          | 0/13 [00:00<?, ?it/s][A
-Reconstructing (incomplete total...):   0%|          |  0.00B / 4.09GB            [A
-Reconstructing (incomplete total...):   0%|          |  0.00B / 8.04GB            [A
-Reconstructing (incomplete total...):   0%|          |  0.00B / 8.04GB            [A
-Reconstructing (incomplete total...):   0%|          |  0.00B / 8.04GB            [A
-Reconstructing (incomplete total...):   0%|          | 1.57kB / 8.04GB            [A
-Reconstructing (incomplete total...):   0%|          | 9.74kB / 8.06GB            [A
-Reconstructing (incomplete total...):   0%|          | 9.74kB / 8.06GB            [A
-Reconstructing (incomplete total...):   0%|          | 9.74kB / 8.06GB            [A
-Reconstructing (incomplete total...):   0%|          | 9.98kB / 8.06GB            [A
-Reconstructing (incomplete total...):   0%|          | 21.3kB / 8.06GB            [A
-Reconstructing (incomplete total...):   0%|          | 54.1kB / 8.06GB            [A
-Reconstructing (incomplete total...):   0%|          | 63.5kB / 8.06GB            [A
-Downloading bytes:           | 6.50MB,   ???B/s  [A
-Downloading bytes: ▊         |  649MB, 5.92MB/s  [A
-Reconstructing (incomplete total...):   1%|▏         |  104MB / 8.06GB            [A
-Fetching 13 files:  77%|███████▋  | 10/13 [00:02<00:00,  4.47it/s][A
-Downloading bytes: █▉        | 1.60GB,  366MB/s  [A
-Downloading bytes: █▉        | 1.60GB,  754MB/s  [A
-Reconstructing (incomplete total...):  17%|█▋        | 1.38GB / 8.06GB, 46.6MB/s  [A
-Reconstructing (incomplete total...):  17%|█▋        | 1.38GB / 8.06GB,  589MB/s  [ABASELINE tasks t=1796271248 pids.current=113 threads=114
-
-Downloading bytes: ███▏      | 2.61GB,  754MB/s  [A
-Reconstructing (incomplete total...):  28%|██▊       | 2.26GB / 8.06GB,  589MB/s  [A
-Downloading bytes: ████▌     | 3.65GB,  841MB/s  [A
-Reconstructing (incomplete total...):  46%|████▌     | 3.67GB / 8.06GB,  682MB/s  [A
-Downloading bytes: ██████    | 4.92GB,  909MB/s  [A
-Reconstructing (incomplete total...):  67%|██████▋   | 5.40GB / 8.06GB,  860MB/s  [A
-Downloading bytes: ███████▋  | 6.17GB, 1.02GB/s  [A
-Reconstructing (incomplete total...):  81%|████████▏ | 6.55GB / 8.06GB, 1.08GB/s  [AFetching 13 files: 100%|██████████| 13/13 [00:08<00:00,  1.59it/s]
-
-Downloading bytes: ██████████| 7.01GB, 1.09GB/s  [A
-Download complete: ██████████| 7.01GB, 1.09GB/s  [A
-Reconstruction complete: 100%|██████████| 8.06GB / 8.06GB, 1.10GB/s               [A[INFO|configuration_utils.py:1037] 2026-12-03 04:14:12,722 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-03 04:14:12,723 >> Model config Qwen3Config {
-  "architectures": [
-    "Qwen3ForCausalLM"
-  ],
-  "attention_bias": false,
-  "attention_dropout": 0.0,
-  "bos_token_id": 151643,
-  "dtype": "bfloat16",
-  "eos_token_id": 151645,
-  "head_dim": 128,
-  "hidden_act": "silu",
-  "hidden_size": 2560,
-  "initializer_range": 0.02,
-  "intermediate_size": 9728,
-  "layer_types": [
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention"
-  ],
-  "max_position_embeddings": 262144,
-  "max_window_layers": 36,
-  "model_type": "qwen3",
-  "num_attention_heads": 32,
-  "num_hidden_layers": 36,
-  "num_key_value_heads": 8,
-  "pad_token_id": null,
-  "rms_norm_eps": 1e-06,
-  "rope_parameters": {
-    "rope_theta": 5000000,
-    "rope_type": "default"
-  },
-  "sliding_window": null,
-  "tie_word_embeddings": true,
-  "transformers_version": "5.24.1",
-  "use_cache": true,
-  "use_sliding_window": false,
-  "vocab_size": 151936
-}
-
-12/03/2026 04:14:12 - WARNING - halo.models.attention.backend_setup - cuDNN SDPA is off on this SM 9.0 GPU: cuDNN 9.19.0 returns NaN in the query gradient of a masked call at a key length 64 mod 128 (pytorch/pytorch#196678), which a padded batch hits as a skipped optimizer step. Masked SDPA calls run the mem-efficient kernel instead. cuDNN 9.26.0 lifts this.
-12/03/2026 04:14:12 - INFO - halo.model_loading.liger.dispatch - Applying Liger Kernel for qwen3: {'rope': True, 'cross_entropy': True, 'fused_linear_cross_entropy': False, 'rms_norm': True, 'swiglu': True}
-12/03/2026 04:14:12 - INFO - halo.model_loading.liger.dispatch - ✓ Liger Kernel applied for qwen3
-[INFO|configuration_utils.py:1037] 2026-12-03 04:14:12,753 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-03 04:14:12,754 >> Model config Qwen3Config {
-  "architectures": [
-    "Qwen3ForCausalLM"
-  ],
-  "attention_bias": false,
-  "attention_dropout": 0.0,
-  "bos_token_id": 151643,
-  "dtype": "bfloat16",
-  "eos_token_id": 151645,
-  "head_dim": 128,
-  "hidden_act": "silu",
-  "hidden_size": 2560,
-  "initializer_range": 0.02,
-  "intermediate_size": 9728,
-  "layer_types": [
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention"
-  ],
-  "max_position_embeddings": 262144,
-  "max_window_layers": 36,
-  "model_type": "qwen3",
-  "num_attention_heads": 32,
-  "num_hidden_layers": 36,
-  "num_key_value_heads": 8,
-  "pad_token_id": null,
-  "rms_norm_eps": 1e-06,
-  "rope_parameters": {
-    "rope_theta": 5000000,
-    "rope_type": "default"
-  },
-  "sliding_window": null,
-  "tie_word_embeddings": true,
-  "transformers_version": "5.24.1",
-  "use_cache": true,
-  "use_sliding_window": false,
-  "vocab_size": 151936
-}
-
-Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
-12/03/2026 04:14:13 - WARNING - huggingface_hub.utils._http - Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
-BASELINE tasks t=1796271253 pids.current=99 threads=100
-[INFO|modeling_utils.py:764] 2026-12-03 04:14:13,698 >> loading weights file model.safetensors from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/model.safetensors.index.json
-[INFO|configuration_utils.py:1154] 2026-12-03 04:14:13,701 >> Generate config GenerationConfig {
-  "bos_token_id": 151643,
-  "eos_token_id": 151645,
-  "output_attentions": false,
-  "output_hidden_states": false,
-  "use_cache": true
-}
-
-
-Loading weights:   0%|          | 0/398 [00:00<?, ?it/s][A
-Loading weights:  99%|█████████▊| 393/398 [00:01<00:00, 392.89it/s][ALoading weights: 100%|██████████| 398/398 [00:01<00:00, 395.46it/s]
-[INFO|configuration_utils.py:1110] 2026-12-03 04:14:14,855 >> loading configuration file generation_config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/generation_config.json
-[INFO|configuration_utils.py:1154] 2026-12-03 04:14:14,856 >> Generate config GenerationConfig {
-  "bos_token_id": 151643,
-  "do_sample": true,
-  "eos_token_id": [
-    151645,
-    151643
-  ],
-  "pad_token_id": 151643,
-  "temperature": 0.7,
-  "top_k": 20,
-  "top_p": 0.8
-}
-
-
-Loading weights:   0%|          | 0/398 [00:00<?, ?it/s][A
-Loading weights:  98%|█████████▊| 389/398 [00:01<00:00, 386.58it/s][ALoading weights: 100%|██████████| 398/398 [00:01<00:00, 390.32it/s]
-12/03/2026 04:14:16 - INFO - halo.model_loading.buffer_repair - Fixed 1 rotary embedding inv_freq buffer(s) to float32
-12/03/2026 04:14:16 - INFO - halo.model_loading.buffer_repair - Fixed 1 rotary embedding inv_freq buffer(s) to float32
-12/03/2026 04:14:16 - INFO - halo.model_loading.parallel.loader - Model loaded with standard DDP
-12/03/2026 04:14:16 - INFO - halo.entrypoints.model_setup - Tokenizer: Qwen2Tokenizer(name_or_path='Qwen/Qwen3-4B-Instruct-2507', vocab_size=151643, model_max_length=262144, padding_side='right', truncation_side='right', special_tokens={'eos_token': '<|im_end|>', 'pad_token': '<|endoftext|>'}, added_tokens_decoder={
-	151643: AddedToken("<|endoftext|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151644: AddedToken("<|im_start|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151645: AddedToken("<|im_end|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151646: AddedToken("<|object_ref_start|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151647: AddedToken("<|object_ref_end|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151648: AddedToken("<|box_start|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151649: AddedToken("<|box_end|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151650: AddedToken("<|quad_start|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151651: AddedToken("<|quad_end|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151652: AddedToken("<|vision_start|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151653: AddedToken("<|vision_end|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151654: AddedToken("<|vision_pad|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151655: AddedToken("<|image_pad|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151656: AddedToken("<|video_pad|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=True),
-	151657: AddedToken("<tool_call>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151658: AddedToken("</tool_call>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151659: AddedToken("<|fim_prefix|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151660: AddedToken("<|fim_middle|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151661: AddedToken("<|fim_suffix|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151662: AddedToken("<|fim_pad|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151663: AddedToken("<|repo_name|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151664: AddedToken("<|file_sep|>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151665: AddedToken("<tool_response>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151666: AddedToken("</tool_response>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151667: AddedToken("<think>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-	151668: AddedToken("</think>", rstrip=False, lstrip=False, single_word=False, normalized=False, special=False),
-})
-12/03/2026 04:14:16 - INFO - halo.entrypoints.model_setup - Model config: Qwen3Config {
-  "_halo_liger_applied_config": {
-    "cross_entropy": true,
-    "fused_linear_cross_entropy": false,
-    "rms_norm": true,
-    "rope": true,
-    "swiglu": true
-  },
-  "_halo_sinks_reset": true,
-  "architectures": [
-    "Qwen3ForCausalLM"
-  ],
-  "attention_bias": false,
-  "attention_dropout": 0.0,
-  "bos_token_id": 151643,
-  "dtype": "bfloat16",
-  "eos_token_id": 151645,
-  "head_dim": 128,
-  "hidden_act": "silu",
-  "hidden_size": 2560,
-  "initializer_range": 0.02,
-  "intermediate_size": 9728,
-  "layer_types": [
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention"
-  ],
-  "max_position_embeddings": 262144,
-  "max_window_layers": 36,
-  "model_type": "qwen3",
-  "num_attention_heads": 32,
-  "num_hidden_layers": 36,
-  "num_key_value_heads": 8,
-  "pad_token_id": 151643,
-  "rms_norm_eps": 1e-06,
-  "rope_parameters": {
-    "rope_theta": 5000000,
-    "rope_type": "default"
-  },
-  "sliding_window": null,
-  "tie_word_embeddings": true,
-  "transformers_version": "5.24.1",
-  "use_cache": true,
-  "use_sliding_window": false,
-  "vocab_size": 151936
-}
-
-12/03/2026 04:14:16 - WARNING - halo.data.pipeline.map_cache_key - Dataset-map cache fingerprint for process_dataset.<locals>.process_for_grpo skips a value of type EnvironmentalGRPOScriptArguments it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
-12/03/2026 04:14:16 - WARNING - halo.data.pipeline.map_cache_key - Dataset-map cache fingerprint for process_dataset.<locals>.process_for_grpo skips a value of type EnvironmentalGRPOScriptArguments it cannot fingerprint — changes to that value will NOT invalidate the cache. If it affects the map output, thread it through cache_key_extras.
-12/03/2026 04:14:16 - INFO - halo.data.pipeline.coordinated_map - [map operation (Processing dataset for Distributed Environmental GRPO)] Main (rank 0)...
-
-Processing dataset for Distributed Environmental GRPO (num_proc=18):   0%|          | 0/13974 [00:00<?, ? examples/s][ABASELINE tasks t=1796271258 pids.current=98 threads=99
-
-Processing dataset for Distributed Environmental GRPO (num_proc=18):   7%|▋         | 1035/13974 [00:01<00:12, 1011.91 examples/s][AProcessing dataset for Distributed Environmental GRPO (num_proc=18): 100%|██████████| 13974/13974 [00:01<00:00, 8290.69 examples/s]
-
-Processing dataset for Distributed Environmental GRPO (num_proc=18):   0%|          | 0/142 [00:00<?, ? examples/s][A
-Processing dataset for Distributed Environmental GRPO (num_proc=18):  17%|█▋        | 24/142 [00:01<00:04, 23.89 examples/s][AProcessing dataset for Distributed Environmental GRPO (num_proc=18): 100%|██████████| 142/142 [00:01<00:00, 90.06 examples/s]
-12/03/2026 04:14:21 - INFO - halo.data.pipeline.coordinated_map - [map operation (Processing dataset for Distributed Environmental GRPO)] Main (rank 0) completed
-12/03/2026 04:14:21 - INFO - halo.data.pipeline.coordinated_map - [map operation (Processing dataset for Distributed Environmental GRPO)] Rank 1 from the main rank's output...
-
-Download complete: ██████████| 7.01GB, 1.09GB/s  [A12/03/2026 04:14:22 - INFO - halo.data.pipeline.coordinated_map - [map operation (Processing dataset for Distributed Environmental GRPO)] Rank 1 from the main rank's output completed
-12/03/2026 04:14:22 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering rejected prompt)] Main (rank 0)...
-
-filtering rejected prompt (num_proc=18):   0%|          | 0/13974 [00:00<?, ? examples/s][ABASELINE tasks t=1796271263 pids.current=102 threads=103
-filtering rejected prompt (num_proc=18): 100%|██████████| 13974/13974 [00:00<00:00, 18502.52 examples/s]
-
-filtering rejected prompt (num_proc=18):   0%|          | 0/142 [00:00<?, ? examples/s][A
-Reconstruction complete: 100%|██████████| 8.06GB / 8.06GB, 1.10GB/s  [Afiltering rejected prompt (num_proc=18): 100%|██████████| 142/142 [00:00<00:00, 208.09 examples/s]
-12/03/2026 04:14:24 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering rejected prompt)] Main (rank 0) completed
-12/03/2026 04:14:24 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering rejected prompt)] Rank 1 from the main rank's output...
-12/03/2026 04:14:24 - INFO - halo.data.pipeline.coordinated_map - [filter operation (filtering rejected prompt)] Rank 1 from the main rank's output completed
-12/03/2026 04:14:24 - INFO - halo.data.pipeline.rejected_rows - Filtered out 0/14116 examples (0.0%) rejected during processing (checked via prompt)
-12/03/2026 04:14:24 - INFO - halo.entrypoints.data_setup - Example(s) from train dataset:
-12/03/2026 04:14:24 - INFO - halo.entrypoints.data_setup - {'prompt': [{'role': 'user', 'content': 'Let $N$ be the number of functions $f:\\{1,2,3,4,5,6,7,8,9,10\\} \\rightarrow \\{1,2,3,4,5\\}$ that have the property that for $1\\leq x\\leq 5$ it is true that $f(f(x))=x$. Given that $N$ can be written in the form $5^a\\cdot b$ for positive integers $a$ and $b$ with $b$ not divisible by $5$, find $a+b$.'}], 'answer': '31'}
-12/03/2026 04:14:24 - INFO - halo.entrypoints.data_setup - Example(s) from test dataset:
-12/03/2026 04:14:24 - INFO - halo.entrypoints.data_setup - {'prompt': [{'role': 'user', 'content': 'Triangle $ABC$ has sides $AB = 4$, $AC = 5$, and $BC = 6$. An angle bisector is drawn from angle $A$ and meets $BC$ at point $M$. Find the nearest integer to $100 \\frac{AM}{CM}$.'}], 'answer': '100'}
-12/03/2026 04:14:24 - INFO - __main__ - Environment prompt overhead (system prompt + tool schema): 104 tokens
-12/03/2026 04:14:24 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:24 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:24 - INFO - halo.trainers.grpo.rollout.engine_preflight - Rollout server http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000: max_model_len=262144
-12/03/2026 04:14:24 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:24 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:24 - INFO - halo.trainers.grpo.rollout.engine_preflight - Rollout server http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000: 295 tokens/s on one idle sequence, so a 8192-token turn takes ~28s of the 120s request_timeout
-12/03/2026 04:14:24 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:24 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:25 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:26 - INFO - halo.trainers.grpo.rollout.engine_preflight - Rollout server http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000: launch flags ServerFlags(toolkit_image=True, engine_build='0.32.0', moe_backend='auto', reasoning_parser='', tool_call_parser=None, strict_tool_calling=False, captures_routing=False, torch_compile=None, dtype='torch.bfloat16', quantization='', instance_id='1796271123009856235', pipeline_stages=1, patches=frozenset(), queued_request_cap=None, disaggregation_mode=None, scales_llama_4_queries=False, extras={'tensor_parallel_size': 1, 'data_parallel_size': 1, 'pipeline_parallel_size': 1, 'expert_parallel': False, 'max_num_seqs': 1024, 'max_num_batched_tokens': 8192, 'attention_backend': None, 'compilation_mode': 3, 'cudagraph_mode': [2, 1], 'enable_lora': False, 'runtime_adapter_routes': False})
-12/03/2026 04:14:26 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:26 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:26 - INFO - halo.weight_sync.clients.base - vLLM server is up
-[INFO|configuration_utils.py:1037] 2026-12-03 04:14:26,620 >> loading configuration file config.json from cache at /root/.cache/huggingface/hub/models--Qwen--Qwen3-4B-Instruct-2507/snapshots/cdbee75f17c01a7cc42f958dc650907174af0554/config.json
-[INFO|configuration_utils.py:1109] 2026-12-03 04:14:26,622 >> Model config Qwen3Config {
-  "architectures": [
-    "Qwen3ForCausalLM"
-  ],
-  "attention_bias": false,
-  "attention_dropout": 0.0,
-  "bos_token_id": 151643,
-  "dtype": "bfloat16",
-  "eos_token_id": 151645,
-  "head_dim": 128,
-  "hidden_act": "silu",
-  "hidden_size": 2560,
-  "initializer_range": 0.02,
-  "intermediate_size": 9728,
-  "layer_types": [
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention",
-    "full_attention"
-  ],
-  "max_position_embeddings": 262144,
-  "max_window_layers": 36,
-  "model_type": "qwen3",
-  "num_attention_heads": 32,
-  "num_hidden_layers": 36,
-  "num_key_value_heads": 8,
-  "pad_token_id": null,
-  "rms_norm_eps": 1e-06,
-  "rope_parameters": {
-    "rope_theta": 5000000,
-    "rope_type": "default"
-  },
-  "sliding_window": null,
-  "tie_word_embeddings": true,
-  "transformers_version": "5.24.1",
-  "use_cache": true,
-  "use_sliding_window": false,
-  "vocab_size": 151936
-}
-
-12/03/2026 04:14:26 - INFO - halo.trainers.construction.accelerator - Created Accelerator with distributed_type: DistributedType.MULTI_GPU
-12/03/2026 04:14:26 - INFO - halo.trainers.construction.accelerator - Disabled native_amp to prevent fp32 output conversion (avoids OOM for long sequences)
-[INFO|trainer.py:727] 2026-12-03 04:14:26,642 >> max_steps is given, it will override any value given in num_train_epochs
-12/03/2026 04:14:26 - INFO - halo.trainers.grpo.environmental.async_rollouts - Prefetch off: 1 rollout server, so each round rolls out and then trains on-policy. enable_prefetch: true rolls the next round out while this one trains, one step stale (IS-corrected), as two or more servers do by default.
-12/03/2026 04:14:26 - INFO - halo.trainers.distributed_trainer -   Optimizer: AdamWBF16 (stochastic rounding, 6B/param)
-12/03/2026 04:14:26 - INFO - halo.distributed.fsdp -   Applying FSDP2 for data parallelism (SHARD_GRAD_OP, 1D full-shard):
-12/03/2026 04:14:26 - INFO - halo.distributed.fsdp -     - DP group size: 2
-12/03/2026 04:14:26 - INFO - halo.distributed.fsdp -     - Mixed precision: torch.bfloat16
-12/03/2026 04:14:26 - INFO - halo.distributed.fsdp -     - reshard_after_forward: False
-12/03/2026 04:14:26 - INFO - halo.distributed.fsdp -     - Decoder layers per shard group: 2
-12/03/2026 04:14:26 - INFO - halo.distributed.fsdp -   ✓ FSDP2 (SHARD_GRAD_OP) applied for data parallelism (20 shard groups)
-12/03/2026 04:14:26 - INFO - halo.trainers.parallelism.mode_setup -   Registered output capturing for FSDPQwen3Model (keys: ['hidden_states', 'attentions'])
-[INFO|configuration_utils.py:1154] 2026-12-03 04:14:26,919 >> Generate config GenerationConfig {
-  "bos_token_id": 151643,
-  "eos_token_id": 151645,
-  "output_attentions": false,
-  "output_hidden_states": false,
-  "pad_token_id": 151643,
-  "use_cache": false
-}
-
-12/03/2026 04:14:26 - INFO - halo.trainers.grpo.on_policy - On-policy RL: disabling dropout for importance-sampling / vLLM consistency.
-12/03/2026 04:14:26 - INFO - halo.trainers.grpo.environmental.row_order - Training rows are dealt by length across micro-batches.
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script - Starting Environmental GRPO (react_math) training (mode: gmm)...
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   DP size: 2
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   Attention: flash_attention_2
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   reward_terms: [{'source': 'environment'}]
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   max_turns: 10
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   rollout_backend: vllm
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   rollout_actor_budget: 16
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   max_concurrent: auto
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   rollout_server: http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   weight_sync: every 1 steps
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   prefetch: disabled
-12/03/2026 04:14:26 - INFO - halo.entrypoints.script -   model: Qwen/Qwen3-4B-Instruct-2507
-BASELINE tasks t=1796271268 pids.current=289 threads=290
-BASELINE tasks t=1796271273 pids.current=713 threads=714
-2026-12-03 04:14:33,978	INFO worker.py:2024 -- Started a local Ray instance.
-12/03/2026 04:14:33 - INFO - halo.environments.rollouts.ray_actors - RolloutManager: 8 workers, 1 rollout servers, max_concurrent=24
-[2026-12-03 04:14:34,113 E 734 734] core_worker.cc:2330: Actor with class name: 'EnvironmentActor' and ID: 'ba085491266c7d613bef61d601000000' has constructor arguments in the object store and max_restarts > 0. If the arguments in the object store go out of scope or are lost, the actor restart will fail. See https://github.com/ray-project/ray/issues/53727 for more details.
-2026-12-03 04:14:37,990	INFO worker.py:2024 -- Started a local Ray instance.
-12/03/2026 04:14:38 - INFO - halo.trainers.grpo.environmental.async_rollouts - Rollout pool: 8 actors per rank from rollout_actor_budget 16, 24 rollouts in flight per rank.
-12/03/2026 04:14:38 - INFO - halo.environments.rollouts.ray_actors - RolloutManager: 8 workers, 1 rollout servers, max_concurrent=24
-[2026-12-03 04:14:38,120 E 733 733] core_worker.cc:2330: Actor with class name: 'EnvironmentActor' and ID: '29eb1fa77bda85aefe1084ac01000000' has constructor arguments in the object store and max_restarts > 0. If the arguments in the object store go out of scope or are lost, the actor restart will fail. See https://github.com/ray-project/ray/issues/53727 for more details.
-BASELINE tasks t=1796271278 pids.current=1352 threads=1353
-12/03/2026 04:14:42 - INFO - halo.environments.rollouts.ray_actors - Started 8 environment actors
-BASELINE tasks t=1796271283 pids.current=1909 threads=1910
-12/03/2026 04:14:46 - INFO - halo.environments.rollouts.ray_actors - Started 8 environment actors
-12/03/2026 04:14:46 - INFO - halo.weight_sync.pool - WeightSyncPool created for 1 servers: ['http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000']
-12/03/2026 04:14:46 - INFO - halo.weight_sync.pool - Initializing vLLM weight-sync client 1/1: http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000 (port 51216, device cuda:0)
-12/03/2026 04:14:46 - INFO - halo.weight_sync.clients.base - vLLM server is up
-12/03/2026 04:14:46 - INFO - halo.weight_sync.clients.base - NCCL init: inference_ws=1, master=10.119.63.62:51216, listening on 10.119.63.62
-12/03/2026 04:14:46 - INFO - halo.weight_sync.transport.pynccl - NCCL version: 2.31.2
-12/03/2026 04:14:47 - INFO - halo.weight_sync.clients.base - NCCL weight transfer initialized
-12/03/2026 04:14:47 - INFO - halo.weight_sync.pool -   Connected to http://nwa-6b10ebfe68a1d1e143a62025-vllm:8000 in 0.8 s
-12/03/2026 04:14:47 - INFO - halo.weight_sync.pool - WeightSyncPool initialized: 1 clients connected
-Download complete: ██████████| 7.01GB, 1.09GB/s  
-Reconstruction complete: 100%|██████████| 8.06GB / 8.06GB, 1.10GB/s  
-12/03/2026 04:14:47 - INFO - halo.optimizers.adamw_bf16 - ✓ AdamWBF16 optimizer: 4022.5M bf16 params (SR, fused Triton step, up to 1 per launch), 0.0M fp32 params (standard)
-[INFO|trainer.py:1618] 2026-12-03 04:14:47,691 >> ***** Running training *****
-[INFO|trainer.py:1619] 2026-12-03 04:14:47,691 >>   Num examples = 13,974
-[INFO|trainer.py:1620] 2026-12-03 04:14:47,691 >>   Num Epochs = 1
-[INFO|trainer.py:1621] 2026-12-03 04:14:47,692 >>   Num update steps per epoch = 2,329
-[INFO|trainer.py:1622] 2026-12-03 04:14:47,692 >>   Instantaneous batch size per device = 1
-[INFO|trainer.py:1625] 2026-12-03 04:14:47,692 >>   Total train batch size (w. parallel, distributed & accumulation) = 48
-[INFO|trainer.py:1626] 2026-12-03 04:14:47,692 >>   Gradient Accumulation steps = 24
-[INFO|trainer.py:1627] 2026-12-03 04:14:47,692 >>   Total optimization steps = 12
-[INFO|trainer.py:1628] 2026-12-03 04:14:47,693 >>   Number of trainable parameters = 4,022,468,096
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - 
-===== Model view inside Trainer =====
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - FSDPQwen3ForCausalLM(
-  (model): FSDPQwen3Model(
-    (embed_tokens): Embedding(151936, 2560)
-    (layers): ModuleList(
-      (0-35): 36 x FSDPQwen3DecoderLayer(
-        (self_attn): Qwen3Attention(
-          (q_proj): Linear(in_features=2560, out_features=4096, bias=False)
-          (k_proj): Linear(in_features=2560, out_features=1024, bias=False)
-          (v_proj): Linear(in_features=2560, out_features=1024, bias=False)
-          (o_proj): Linear(in_features=4096, out_features=2560, bias=False)
-          (q_norm): LigerRMSNorm(weight_shape=(128,), eps=1e-06, offset=0.0, in_place=True, row_mode=None)
-          (k_norm): LigerRMSNorm(weight_shape=(128,), eps=1e-06, offset=0.0, in_place=True, row_mode=None)
-        )
-        (mlp): LigerSwiGLUMLP(
-          (gate_proj): Linear(in_features=2560, out_features=9728, bias=False)
-          (up_proj): Linear(in_features=2560, out_features=9728, bias=False)
-          (down_proj): Linear(in_features=9728, out_features=2560, bias=False)
-        )
-        (input_layernorm): LigerRMSNorm(weight_shape=(2560,), eps=1e-06, offset=0.0, in_place=True, row_mode=None)
-        (post_attention_layernorm): LigerRMSNorm(weight_shape=(2560,), eps=1e-06, offset=0.0, in_place=True, row_mode=None)
-      )
-    )
-    (norm): LigerRMSNorm(weight_shape=(2560,), eps=1e-06, offset=0.0, in_place=True, row_mode=None)
-    (rotary_emb): Qwen3RotaryEmbedding()
-  )
-  (lm_head): Linear(in_features=2560, out_features=151936, bias=False)
-)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - Total number of parameters (this rank): 2,011,234,048
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - Number of trainable parameters (this rank): 2,011,234,048
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - Percentage of trainable parameters: 100.00%
-
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - 
-===== Model parameter statistics (per rank) =====
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - List of module groups with normalized names:
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.embed_tokens.weight      - trainable: 194,478,080 / 194,478,080 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.self_attn.q_proj.weight - trainable: 188,743,680 / 188,743,680 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.self_attn.k_proj.weight - trainable: 47,185,920 / 47,185,920 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.self_attn.v_proj.weight - trainable: 47,185,920 / 47,185,920 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.self_attn.o_proj.weight - trainable: 188,743,680 / 188,743,680 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.self_attn.q_norm.weight - trainable: 2,304 / 2,304 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.self_attn.k_norm.weight - trainable: 2,304 / 2,304 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.mlp.gate_proj.weight - trainable: 448,266,240 / 448,266,240 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.mlp.up_proj.weight - trainable: 448,266,240 / 448,266,240 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.mlp.down_proj.weight - trainable: 448,266,240 / 448,266,240 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.input_layernorm.weight - trainable: 46,080 / 46,080 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.layers.X.post_attention_layernorm.weight - trainable: 46,080 / 46,080 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   model.norm.weight              - trainable: 1,280 / 1,280 (100.00%)
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - 
-===== Model parameter dtypes =====
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - Parameter dtypes breakdown:
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats -   torch.bfloat16  - total: 2,011,234,048 params, trainable: 2,011,234,048 (100.00%), memory: 3.75 GB
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - Total parameter memory: 3.75 GB
-12/03/2026 04:14:47 - INFO - halo.callbacks.parameter_stats - ========================================
-
-
-  0%|          | 0/12 [00:00<?, ?it/s][ABASELINE tasks t=1796271288 pids.current=1977 threads=1978
-12/03/2026 04:14:53 - WARNING - liger_kernel.backends.registry - Backend impl 'liger_kernel.ops.backends._ascend.rope' for op 'rope' could not be imported: ImportError: cannot import name 'tanh' from 'triton.language.math' (/usr/local/lib/python3.12/dist-packages/triton/language/math.py)
-12/03/2026 04:14:53 - WARNING - liger_kernel.backends.registry - Backend impl 'liger_kernel.ops.backends._ascend.rope' for op 'rope' could not be imported: ImportError: cannot import name 'tanh' from 'triton.language.math' (/usr/local/lib/python3.12/dist-packages/triton/language/math.py)
-BASELINE tasks t=1796271293 pids.current=1976 threads=1977
-12/03/2026 04:14:54 - INFO - halo.trainers.grpo.rollout.push_parity - Weight-sync parity probe: the engine's log-probs sit 0.000 nats from the trainer's
-BASELINE tasks t=1796271298 pids.current=2008 threads=2009
-BASELINE tasks t=1796271303 pids.current=2008 threads=2009
-BASELINE tasks t=1796271308 pids.current=2008 threads=2009
-BASELINE tasks t=1796271313 pids.current=2008 threads=2009
-BASELINE tasks t=1796271318 pids.current=2008 threads=2009
-BASELINE tasks t=1796271323 pids.current=2008 threads=2009
-BASELINE tasks t=1796271328 pids.current=2008 threads=2009
-BASELINE tasks t=1796271333 pids.current=2008 threads=2009
-BASELINE tasks t=1796271338 pids.current=2008 threads=2009
-BASELINE tasks t=1796271343 pids.current=2008 threads=2009
-BASELINE tasks t=1796271348 pids.current=2010 threads=2011
-BASELINE tasks t=1796271353 pids.current=2012 threads=2013
-BASELINE tasks t=1796271358 pids.current=2012 threads=2013
-BASELINE tasks t=1796271363 pids.current=2012 threads=2013
-BASELINE tasks t=1796271368 pids.current=2012 threads=2013
-BASELINE tasks t=1796271373 pids.current=2012 threads=2013
-BASELINE tasks t=1796271378 pids.current=2012 threads=2013
-BASELINE tasks t=1796271383 pids.current=2012 threads=2013
-BASELINE tasks t=1796271388 pids.current=2012 threads=2013
-BASELINE tasks t=1796271393 pids.current=2012 threads=2013
-BASELINE tasks t=1796271398 pids.current=2012 threads=2013
-BASELINE tasks t=1796271403 pids.current=2012 threads=2013
-BASELINE tasks t=1796271408 pids.current=2012 threads=2013
-BASELINE tasks t=1796271413 pids.current=2012 threads=2013
-
-  8%|▊         | 1/12 [03:02<33:23, 182.16s/it][A
-                                               [A{'loss': '-8.382e-09', 'grad_norm': '0.375', 'learning_rate': '5e-06', 'async/total_rollouts': '48', 'async/cumulative_mean_rollout_latency': '31.68', 'async/total_generation_tokens': '2.348e+05', 'phase_time/build_max_s': '56.05', 'phase_time/build_s': '28.09', 'phase_time/loss_forward_max_s': '9.156', 'phase_time/loss_forward_s': '9.152', 'phase_time/micro_step_max_s': '24.88', 'phase_time/micro_step_s': '24.88', 'phase_time/no_grad_max_s': '10.42', 'phase_time/no_grad_ref_max_s': '2.557e-05', 'phase_time/no_grad_ref_s': '2.523e-05', 'phase_time/no_grad_s': '8.989', 'phase_time/optimizer_max_s': '0.2812', 'phase_time/optimizer_s': '0.281', 'phase_time/post_backward_finish_max_s': '0.001996', 'phase_time/post_backward_finish_s': '0.001038', 'phase_time/reduce_max_s': '0.2173', 'phase_time/reduce_s': '0.2136', 'phase_time/rollout_max_s': '133.3', 'phase_time/rollout_s': '106.8', 'phase_time/sync_max_s': '3.72', 'phase_time/sync_s': '3.672', 'phase_time/unaccounted_max_s': '0.0925', 'phase_time/unaccounted_s': '0.07904', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '0.1204', 'advantage/negative_only_mass': '0.2923', 'advantage/token_mass_scale': '0.529', 'reward': '0.2492', 'reward_std': '0.4247', 'reward/within_group_std': '0.3205', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.003055', 'sampling/degenerate_group_frac': '0.3333', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.5127', 'sampling/is_ess_frac': '0.9986', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '2.404e-05', 'sampling/is_ratio_max': '1.875', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.0007617', 'sampling/sampler_certain_frac': '0.4687', 'sampling/untrainable_rows_frac': '0.2258', 'sampling/untrainable_rows_trained_frac': '0.4286', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '31.68', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '4893', 'episode/generation_tokens_max': '2.522e+04', 'episode/generation_tokens_p90': '1.024e+04', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0.2917', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.292', 'logps/sampling_mean': '-0.1676', 'reward/composition_residue': '0', 'reward/objective': '0.2292', 'reward/turn_shaping': '0.02', 'entropy': '0.1658', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '174.9', 'epoch': '0.0004294'}
-
-  8%|▊         | 1/12 [03:02<33:23, 182.16s/it][A
- 17%|█▋        | 2/12 [04:14<19:33, 117.40s/it][A
-                                               [A{'loss': '-5.122e-09', 'grad_norm': '0.4668', 'learning_rate': '5e-06', 'async/total_rollouts': '96', 'async/cumulative_mean_rollout_latency': '22.65', 'async/total_generation_tokens': '3.58e+05', 'phase_time/build_max_s': '4.544', 'phase_time/build_s': '2.286', 'phase_time/log_emit_max_s': '0.01754', 'phase_time/log_emit_s': '0.01753', 'phase_time/loss_forward_max_s': '6.684', 'phase_time/loss_forward_s': '6.676', 'phase_time/micro_step_max_s': '10.78', 'phase_time/micro_step_s': '10.78', 'phase_time/no_grad_max_s': '3.929', 'phase_time/no_grad_ref_max_s': '2.166e-05', 'phase_time/no_grad_ref_s': '2.059e-05', 'phase_time/no_grad_s': '3.811', 'phase_time/optimizer_max_s': '0.04929', 'phase_time/optimizer_s': '0.04746', 'phase_time/post_backward_finish_max_s': '0.003826', 'phase_time/post_backward_finish_s': '0.002307', 'phase_time/reduce_max_s': '0.0113', 'phase_time/reduce_s': '0.01108', 'phase_time/rollout_max_s': '46.93', 'phase_time/rollout_s': '44.79', 'phase_time/sync_max_s': '3.614', 'phase_time/sync_s': '3.614', 'phase_time/unaccounted_max_s': '0.03526', 'phase_time/unaccounted_s': '0.03149', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.06352', 'advantage/negative_only_mass': '0.1038', 'advantage/token_mass_scale': '0.6977', 'reward': '0.6867', 'reward_std': '0.4764', 'reward/within_group_std': '0.2995', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.009214', 'sampling/degenerate_group_frac': '0.3333', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.6306', 'sampling/is_ess_frac': '0.9987', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '1.23e-05', 'sampling/is_ratio_max': '2.139', 'sampling/is_ratio_mean': '0.9999', 'sampling/logratio_mean': '-0.0007105', 'sampling/sampler_certain_frac': '0.3397', 'sampling/untrainable_rows_frac': '0.04', 'sampling/untrainable_rows_trained_frac': '0.5', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '13.62', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '2566', 'episode/generation_tokens_max': '9660', 'episode/generation_tokens_p90': '5208', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0.04167', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.042', 'logps/sampling_mean': '-0.2909', 'reward/composition_residue': '0', 'reward/objective': '0.6667', 'reward/turn_shaping': '0.02', 'entropy': '0.2232', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '68.31', 'epoch': '0.0008587'}
-
- 17%|█▋        | 2/12 [04:14<19:33, 117.40s/it][A
- 25%|██▌       | 3/12 [05:30<14:48, 98.77s/it] [A
-                                              [A{'loss': '-9.313e-10', 'grad_norm': '0.4199', 'learning_rate': '5e-06', 'async/total_rollouts': '144', 'async/cumulative_mean_rollout_latency': '21.3', 'async/total_generation_tokens': '5.132e+05', 'phase_time/build_max_s': '3.986', 'phase_time/build_s': '2.007', 'phase_time/log_emit_max_s': '0.01212', 'phase_time/log_emit_s': '0.01209', 'phase_time/loss_forward_max_s': '6.961', 'phase_time/loss_forward_s': '6.959', 'phase_time/micro_step_max_s': '11', 'phase_time/micro_step_s': '11', 'phase_time/no_grad_max_s': '4.041', 'phase_time/no_grad_ref_max_s': '2.032e-05', 'phase_time/no_grad_ref_s': '1.882e-05', 'phase_time/no_grad_s': '4.003', 'phase_time/optimizer_max_s': '0.04591', 'phase_time/optimizer_s': '0.04523', 'phase_time/post_backward_finish_max_s': '0.003978', 'phase_time/post_backward_finish_s': '0.00315', 'phase_time/reduce_max_s': '0.01148', 'phase_time/reduce_s': '0.01139', 'phase_time/rollout_max_s': '50.78', 'phase_time/rollout_s': '48.84', 'phase_time/sync_max_s': '3.701', 'phase_time/sync_s': '3.7', 'phase_time/unaccounted_max_s': '0.0292', 'phase_time/unaccounted_s': '0.02703', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.1742', 'advantage/negative_only_mass': '0.0226', 'advantage/token_mass_scale': '0.6716', 'reward': '0.8102', 'reward_std': '0.4098', 'reward/within_group_std': '0.08128', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '-0.01078', 'sampling/degenerate_group_frac': '0.6667', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.626', 'sampling/is_ess_frac': '0.9988', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '1.04e-05', 'sampling/is_ratio_max': '1.447', 'sampling/is_ratio_mean': '0.9999', 'sampling/logratio_mean': '-0.0007094', 'sampling/sampler_certain_frac': '0.3805', 'sampling/untrainable_rows_frac': '0.04', 'sampling/untrainable_rows_trained_frac': '0.5', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '18.61', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '3234', 'episode/generation_tokens_max': '9099', 'episode/generation_tokens_p90': '7175', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0.04167', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.042', 'logps/sampling_mean': '-0.2407', 'reward/composition_residue': '0', 'reward/objective': '0.7917', 'reward/turn_shaping': '0.01854', 'entropy': '0.096', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '72.78', 'epoch': '0.001288'}
-
- 25%|██▌       | 3/12 [05:30<14:48, 98.77s/it][A
- 33%|███▎      | 4/12 [07:45<15:03, 112.91s/it][A
-                                               [A{'loss': '-2.328e-08', 'grad_norm': '0.2852', 'learning_rate': '5e-06', 'async/total_rollouts': '192', 'async/cumulative_mean_rollout_latency': '26.43', 'async/total_generation_tokens': '7.814e+05', 'phase_time/build_max_s': '31.39', 'phase_time/build_s': '15.72', 'phase_time/log_emit_max_s': '0.01278', 'phase_time/log_emit_s': '0.01276', 'phase_time/loss_forward_max_s': '7.734', 'phase_time/loss_forward_s': '7.733', 'phase_time/micro_step_max_s': '18.74', 'phase_time/micro_step_s': '18.74', 'phase_time/no_grad_max_s': '5.868', 'phase_time/no_grad_ref_max_s': '2.278e-05', 'phase_time/no_grad_ref_s': '1.902e-05', 'phase_time/no_grad_s': '5.258', 'phase_time/optimizer_max_s': '0.04572', 'phase_time/optimizer_s': '0.04339', 'phase_time/post_backward_finish_max_s': '8.32e-05', 'phase_time/post_backward_finish_s': '8.155e-05', 'phase_time/reduce_max_s': '0.01278', 'phase_time/reduce_s': '0.01269', 'phase_time/rollout_max_s': '98.43', 'phase_time/rollout_s': '83.37', 'phase_time/sync_max_s': '3.688', 'phase_time/sync_s': '3.687', 'phase_time/unaccounted_max_s': '0.02689', 'phase_time/unaccounted_s': '0.02514', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '0.1739', 'advantage/negative_only_mass': '0.1617', 'advantage/token_mass_scale': '0.9614', 'reward': '0.4963', 'reward_std': '0.5049', 'reward/within_group_std': '0.3843', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.003229', 'sampling/degenerate_group_frac': '0', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.7212', 'sampling/is_ess_frac': '0.9987', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '5.471e-06', 'sampling/is_ratio_max': '2.076', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.0006544', 'sampling/sampler_certain_frac': '0.3184', 'sampling/untrainable_rows_frac': '0.15', 'sampling/untrainable_rows_trained_frac': '0.7778', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '41.81', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '5587', 'episode/generation_tokens_max': '1.649e+04', 'episode/generation_tokens_p90': '8772', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0.1875', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.25', 'logps/sampling_mean': '-0.3232', 'reward/composition_residue': '0', 'reward/objective': '0.4792', 'reward/turn_shaping': '0.01708', 'entropy': '0.3391', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '130.8', 'epoch': '0.001717'}
-
- 33%|███▎      | 4/12 [07:45<15:03, 112.91s/it][A
- 42%|████▏     | 5/12 [09:15<12:13, 104.80s/it][A
-                                               [A{'loss': '2.049e-08', 'grad_norm': '0.3105', 'learning_rate': '5e-06', 'async/total_rollouts': '240', 'async/cumulative_mean_rollout_latency': '28.06', 'async/total_generation_tokens': '1.013e+06', 'phase_time/build_max_s': '1.332', 'phase_time/build_s': '0.6834', 'phase_time/log_emit_max_s': '0.0142', 'phase_time/log_emit_s': '0.01419', 'phase_time/loss_forward_max_s': '6.254', 'phase_time/loss_forward_s': '6.253', 'phase_time/micro_step_max_s': '13.59', 'phase_time/micro_step_s': '13.59', 'phase_time/no_grad_max_s': '4.525', 'phase_time/no_grad_ref_max_s': '2.368e-05', 'phase_time/no_grad_ref_s': '1.992e-05', 'phase_time/no_grad_s': '4.238', 'phase_time/optimizer_max_s': '0.03988', 'phase_time/optimizer_s': '0.03894', 'phase_time/post_backward_finish_max_s': '8.186e-05', 'phase_time/post_backward_finish_s': '8.061e-05', 'phase_time/reduce_max_s': '0.01121', 'phase_time/reduce_s': '0.01086', 'phase_time/rollout_max_s': '62.26', 'phase_time/rollout_s': '61.89', 'phase_time/sync_max_s': '3.674', 'phase_time/sync_s': '3.674', 'phase_time/unaccounted_max_s': '0.02887', 'phase_time/unaccounted_s': '0.02679', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '0.08306', 'advantage/negative_only_mass': '0.1592', 'advantage/token_mass_scale': '0.805', 'reward': '0.5781', 'reward_std': '0.5066', 'reward/within_group_std': '0.1425', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '-0.003009', 'sampling/degenerate_group_frac': '0.5', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.8027', 'sampling/is_ess_frac': '0.9987', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '0', 'sampling/is_ratio_max': '2.369', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.0005497', 'sampling/sampler_certain_frac': '0.2287', 'sampling/untrainable_rows_frac': '0.07407', 'sampling/untrainable_rows_trained_frac': '1', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '34.58', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '4823', 'episode/generation_tokens_max': '8906', 'episode/generation_tokens_p90': '7729', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0.08333', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.125', 'logps/sampling_mean': '-0.3375', 'reward/composition_residue': '0', 'reward/objective': '0.5625', 'reward/turn_shaping': '0.01562', 'entropy': '0.3369', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '86.64', 'epoch': '0.002147'}
-
- 42%|████▏     | 5/12 [09:15<12:13, 104.80s/it][A
- 50%|█████     | 6/12 [10:34<09:36, 96.06s/it] [A
-                                              [A{'loss': '-1.863e-08', 'grad_norm': '0.3906', 'learning_rate': '5e-06', 'async/total_rollouts': '288', 'async/cumulative_mean_rollout_latency': '26.7', 'async/total_generation_tokens': '1.176e+06', 'phase_time/build_max_s': '19.58', 'phase_time/build_s': '9.807', 'phase_time/log_emit_max_s': '0.01233', 'phase_time/log_emit_s': '0.01231', 'phase_time/loss_forward_max_s': '6.15', 'phase_time/loss_forward_s': '6.149', 'phase_time/micro_step_max_s': '13.03', 'phase_time/micro_step_s': '13.03', 'phase_time/no_grad_max_s': '4.436', 'phase_time/no_grad_ref_max_s': '1.747e-05', 'phase_time/no_grad_ref_s': '1.666e-05', 'phase_time/no_grad_s': '3.786', 'phase_time/optimizer_max_s': '0.03938', 'phase_time/optimizer_s': '0.03883', 'phase_time/post_backward_finish_max_s': '8.243e-05', 'phase_time/post_backward_finish_s': '8.07e-05', 'phase_time/reduce_max_s': '0.01061', 'phase_time/reduce_s': '0.01029', 'phase_time/rollout_max_s': '51.73', 'phase_time/rollout_s': '42.61', 'phase_time/sync_max_s': '3.624', 'phase_time/sync_s': '3.624', 'phase_time/unaccounted_max_s': '0.02418', 'phase_time/unaccounted_s': '0.02291', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '0.3023', 'advantage/negative_only_mass': '0.1835', 'advantage/token_mass_scale': '0.8464', 'reward': '0.7994', 'reward_std': '0.4255', 'reward/within_group_std': '0.2318', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.006051', 'sampling/degenerate_group_frac': '0.3333', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.7386', 'sampling/is_ess_frac': '0.9988', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '0', 'sampling/is_ratio_max': '2.579', 'sampling/is_ratio_mean': '0.9999', 'sampling/logratio_mean': '-0.0006358', 'sampling/sampler_certain_frac': '0.2573', 'sampling/untrainable_rows_frac': '0.05333', 'sampling/untrainable_rows_trained_frac': '1', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '19.92', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '3408', 'episode/generation_tokens_max': '9058', 'episode/generation_tokens_p90': '7668', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0.08333', 'episode/natural_termination_rate': '0.9792', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0.02083', 'episode/turns': '1.562', 'logps/sampling_mean': '-0.3246', 'reward/composition_residue': '0', 'reward/objective': '0.7917', 'reward/turn_shaping': '0.007708', 'entropy': '0.2338', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '75.36', 'epoch': '0.002576'}
-
- 50%|█████     | 6/12 [10:34<09:36, 96.06s/it][A
- 58%|█████▊    | 7/12 [11:45<07:18, 87.67s/it][A
-                                              [A{'loss': '-1.725e-08', 'grad_norm': '0.6875', 'learning_rate': '5e-06', 'async/total_rollouts': '336', 'async/cumulative_mean_rollout_latency': '25.3', 'async/total_generation_tokens': '1.315e+06', 'phase_time/build_max_s': '16.81', 'phase_time/build_s': '8.42', 'phase_time/log_emit_max_s': '0.01203', 'phase_time/log_emit_s': '0.01202', 'phase_time/loss_forward_max_s': '5.294', 'phase_time/loss_forward_s': '5.292', 'phase_time/micro_step_max_s': '12.47', 'phase_time/micro_step_s': '12.47', 'phase_time/no_grad_max_s': '4.166', 'phase_time/no_grad_ref_max_s': '1.763e-05', 'phase_time/no_grad_ref_s': '1.666e-05', 'phase_time/no_grad_s': '3.86', 'phase_time/optimizer_max_s': '0.04007', 'phase_time/optimizer_s': '0.03913', 'phase_time/post_backward_finish_max_s': '8.23e-05', 'phase_time/post_backward_finish_s': '8.078e-05', 'phase_time/reduce_max_s': '0.01119', 'phase_time/reduce_s': '0.01117', 'phase_time/rollout_max_s': '44.74', 'phase_time/rollout_s': '36.66', 'phase_time/sync_max_s': '3.604', 'phase_time/sync_s': '3.603', 'phase_time/unaccounted_max_s': '0.02323', 'phase_time/unaccounted_s': '0.02234', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.04035', 'advantage/negative_only_mass': '0', 'advantage/token_mass_scale': '0.9224', 'reward': '0.8015', 'reward_std': '0.4238', 'reward/within_group_std': '0.1543', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.008547', 'sampling/degenerate_group_frac': '0.5', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.8237', 'sampling/is_ess_frac': '0.9986', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '9.189e-06', 'sampling/is_ratio_max': '1.802', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.000642', 'sampling/sampler_certain_frac': '0.2138', 'sampling/untrainable_rows_frac': '0', 'sampling/untrainable_rows_trained_frac': '0', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '16.9', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '2884', 'episode/generation_tokens_max': '7682', 'episode/generation_tokens_p90': '6745', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.312', 'logps/sampling_mean': '-0.3035', 'reward/composition_residue': '0', 'reward/objective': '0.7917', 'reward/turn_shaping': '0.009792', 'entropy': '0.379', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '66.68', 'epoch': '0.003006'}
-
- 58%|█████▊    | 7/12 [11:45<07:18, 87.67s/it][A
- 67%|██████▋   | 8/12 [12:45<05:16, 79.05s/it][A
-                                              [A{'loss': '1.083e-08', 'grad_norm': '0.5742', 'learning_rate': '5e-06', 'async/total_rollouts': '384', 'async/cumulative_mean_rollout_latency': '24.29', 'async/total_generation_tokens': '1.457e+06', 'phase_time/build_max_s': '9.429', 'phase_time/build_s': '4.731', 'phase_time/log_emit_max_s': '0.01152', 'phase_time/log_emit_s': '0.01151', 'phase_time/loss_forward_max_s': '5.695', 'phase_time/loss_forward_s': '5.691', 'phase_time/micro_step_max_s': '9.369', 'phase_time/micro_step_s': '9.365', 'phase_time/no_grad_max_s': '3.72', 'phase_time/no_grad_ref_max_s': '1.632e-05', 'phase_time/no_grad_ref_s': '1.608e-05', 'phase_time/no_grad_s': '3.406', 'phase_time/optimizer_max_s': '0.03868', 'phase_time/optimizer_s': '0.03811', 'phase_time/post_backward_finish_max_s': '8.17e-05', 'phase_time/post_backward_finish_s': '8.046e-05', 'phase_time/reduce_max_s': '0.01046', 'phase_time/reduce_s': '0.01045', 'phase_time/rollout_max_s': '38.09', 'phase_time/rollout_s': '33.71', 'phase_time/sync_max_s': '3.621', 'phase_time/sync_s': '3.616', 'phase_time/unaccounted_max_s': '0.0321', 'phase_time/unaccounted_s': '0.02804', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.1257', 'advantage/negative_only_mass': '0', 'advantage/token_mass_scale': '0.7767', 'reward': '0.8102', 'reward_std': '0.4098', 'reward/within_group_std': '0.1174', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.001865', 'sampling/degenerate_group_frac': '0.6667', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.6895', 'sampling/is_ess_frac': '0.9988', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '0', 'sampling/is_ratio_max': '1.607', 'sampling/is_ratio_mean': '0.9999', 'sampling/logratio_mean': '-0.0006803', 'sampling/sampler_certain_frac': '0.2725', 'sampling/untrainable_rows_frac': '0', 'sampling/untrainable_rows_trained_frac': '0', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '17.2', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '2960', 'episode/generation_tokens_max': '6866', 'episode/generation_tokens_p90': '5444', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.583', 'logps/sampling_mean': '-0.3165', 'reward/composition_residue': '0', 'reward/objective': '0.7917', 'reward/turn_shaping': '0.01854', 'entropy': '0.2185', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '56.88', 'epoch': '0.003435'}
-
- 67%|██████▋   | 8/12 [12:45<05:16, 79.05s/it][A
- 75%|███████▌  | 9/12 [13:49<03:42, 74.33s/it][A
-                                              [A{'loss': '-2.98e-08', 'grad_norm': '0.6133', 'learning_rate': '5e-06', 'async/total_rollouts': '432', 'async/cumulative_mean_rollout_latency': '23.47', 'async/total_generation_tokens': '1.596e+06', 'phase_time/build_max_s': '1.348', 'phase_time/build_s': '0.6889', 'phase_time/log_emit_max_s': '0.01182', 'phase_time/log_emit_s': '0.01179', 'phase_time/loss_forward_max_s': '5.434', 'phase_time/loss_forward_s': '5.432', 'phase_time/micro_step_max_s': '10.93', 'phase_time/micro_step_s': '10.93', 'phase_time/no_grad_max_s': '3.586', 'phase_time/no_grad_ref_max_s': '2.413e-05', 'phase_time/no_grad_ref_s': '1.992e-05', 'phase_time/no_grad_s': '3.462', 'phase_time/optimizer_max_s': '0.0391', 'phase_time/optimizer_s': '0.03864', 'phase_time/post_backward_finish_max_s': '8.109e-05', 'phase_time/post_backward_finish_s': '8.018e-05', 'phase_time/reduce_max_s': '0.01156', 'phase_time/reduce_s': '0.01098', 'phase_time/rollout_max_s': '40.28', 'phase_time/rollout_s': '39.75', 'phase_time/sync_max_s': '3.602', 'phase_time/sync_s': '3.602', 'phase_time/unaccounted_max_s': '0.02277', 'phase_time/unaccounted_s': '0.02212', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.03738', 'advantage/negative_only_mass': '0', 'advantage/token_mass_scale': '0.9279', 'reward': '0.7404', 'reward_std': '0.4607', 'reward/within_group_std': '0.2647', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.01001', 'sampling/degenerate_group_frac': '0.5', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.739', 'sampling/is_ess_frac': '0.9987', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '0', 'sampling/is_ratio_max': '1.518', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.0006453', 'sampling/sampler_certain_frac': '0.2787', 'sampling/untrainable_rows_frac': '0', 'sampling/untrainable_rows_trained_frac': '0', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '16.91', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '2904', 'episode/generation_tokens_max': '7096', 'episode/generation_tokens_p90': '5978', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.479', 'logps/sampling_mean': '-0.3298', 'reward/composition_residue': '0', 'reward/objective': '0.7292', 'reward/turn_shaping': '0.01125', 'entropy': '0.3725', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '60.23', 'epoch': '0.003864'}
-
- 75%|███████▌  | 9/12 [13:49<03:42, 74.33s/it][A
- 83%|████████▎ | 10/12 [14:41<02:14, 67.36s/it][A
-                                               [A{'loss': '3.725e-09', 'grad_norm': '0.2637', 'learning_rate': '5e-06', 'async/total_rollouts': '480', 'async/cumulative_mean_rollout_latency': '22.5', 'async/total_generation_tokens': '1.714e+06', 'phase_time/build_max_s': '2.104', 'phase_time/build_s': '1.068', 'phase_time/log_emit_max_s': '0.01212', 'phase_time/log_emit_s': '0.01211', 'phase_time/loss_forward_max_s': '5.941', 'phase_time/loss_forward_s': '5.929', 'phase_time/micro_step_max_s': '10.29', 'phase_time/micro_step_s': '10.28', 'phase_time/no_grad_max_s': '3.55', 'phase_time/no_grad_ref_max_s': '2.202e-05', 'phase_time/no_grad_ref_s': '1.869e-05', 'phase_time/no_grad_s': '3.322', 'phase_time/optimizer_max_s': '0.03915', 'phase_time/optimizer_s': '0.03858', 'phase_time/post_backward_finish_max_s': '0.001008', 'phase_time/post_backward_finish_s': '0.000544', 'phase_time/reduce_max_s': '0.01144', 'phase_time/reduce_s': '0.01119', 'phase_time/rollout_max_s': '28.28', 'phase_time/rollout_s': '27.48', 'phase_time/sync_max_s': '3.6', 'phase_time/sync_s': '3.6', 'phase_time/unaccounted_max_s': '0.0234', 'phase_time/unaccounted_s': '0.02274', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.2434', 'advantage/negative_only_mass': '0', 'advantage/token_mass_scale': '0.6085', 'reward': '0.7404', 'reward_std': '0.4542', 'reward/within_group_std': '0.1646', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '0.0005541', 'sampling/degenerate_group_frac': '0.1667', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.7052', 'sampling/is_ess_frac': '0.9988', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '0', 'sampling/is_ratio_max': '1.891', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.000562', 'sampling/sampler_certain_frac': '0.3087', 'sampling/untrainable_rows_frac': '0', 'sampling/untrainable_rows_trained_frac': '0', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '13.77', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '2453', 'episode/generation_tokens_max': '5127', 'episode/generation_tokens_p90': '4600', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.688', 'logps/sampling_mean': '-0.282', 'reward/composition_residue': '0', 'reward/objective': '0.7292', 'reward/turn_shaping': '0.01125', 'entropy': '0.3141', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '48.05', 'epoch': '0.004294'}
-
- 83%|████████▎ | 10/12 [14:41<02:14, 67.36s/it][A
- 92%|█████████▏| 11/12 [15:48<01:07, 67.15s/it][A
-                                               [A{'loss': '-1.234e-08', 'grad_norm': '0.3262', 'learning_rate': '5e-06', 'async/total_rollouts': '528', 'async/cumulative_mean_rollout_latency': '22.37', 'async/total_generation_tokens': '1.88e+06', 'phase_time/build_max_s': '1.996', 'phase_time/build_s': '1.014', 'phase_time/log_emit_max_s': '0.01309', 'phase_time/log_emit_s': '0.01307', 'phase_time/loss_forward_max_s': '6.188', 'phase_time/loss_forward_s': '6.186', 'phase_time/micro_step_max_s': '11.68', 'phase_time/micro_step_s': '11.68', 'phase_time/no_grad_max_s': '3.862', 'phase_time/no_grad_ref_max_s': '1.715e-05', 'phase_time/no_grad_ref_s': '1.65e-05', 'phase_time/no_grad_s': '3.771', 'phase_time/optimizer_max_s': '0.03873', 'phase_time/optimizer_s': '0.03872', 'phase_time/post_backward_finish_max_s': '8.208e-05', 'phase_time/post_backward_finish_s': '8.072e-05', 'phase_time/reduce_max_s': '0.01095', 'phase_time/reduce_s': '0.0109', 'phase_time/rollout_max_s': '41.24', 'phase_time/rollout_s': '40.35', 'phase_time/sync_max_s': '3.603', 'phase_time/sync_s': '3.603', 'phase_time/unaccounted_max_s': '0.02403', 'phase_time/unaccounted_s': '0.02303', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.01055', 'advantage/negative_only_mass': '0', 'advantage/token_mass_scale': '0.9791', 'reward': '0.7138', 'reward_std': '0.4764', 'reward/within_group_std': '0.08992', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '-0.004433', 'sampling/degenerate_group_frac': '0.5', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.7475', 'sampling/is_ess_frac': '0.9989', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '0', 'sampling/is_ratio_max': '2.128', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.0004078', 'sampling/sampler_certain_frac': '0.2568', 'sampling/untrainable_rows_frac': '0', 'sampling/untrainable_rows_trained_frac': '0', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '21.06', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '3455', 'episode/generation_tokens_max': '6749', 'episode/generation_tokens_p90': '6357', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0', 'episode/natural_termination_rate': '1', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0', 'episode/turns': '1.729', 'logps/sampling_mean': '-0.3339', 'reward/composition_residue': '0', 'reward/objective': '0.7083', 'reward/turn_shaping': '0.005417', 'entropy': '0.2562', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '62.97', 'epoch': '0.004723'}
-
- 92%|█████████▏| 11/12 [15:48<01:07, 67.15s/it][A
-100%|██████████| 12/12 [16:43<00:00, 63.62s/it][A
-                                               [A{'loss': '-9.313e-09', 'grad_norm': '1.117', 'learning_rate': '5e-06', 'async/total_rollouts': '576', 'async/cumulative_mean_rollout_latency': '21.39', 'async/total_generation_tokens': '1.977e+06', 'phase_time/build_max_s': '2.409', 'phase_time/build_s': '1.219', 'phase_time/log_emit_max_s': '0.01245', 'phase_time/log_emit_s': '0.01243', 'phase_time/loss_forward_max_s': '7.248', 'phase_time/loss_forward_s': '7.248', 'phase_time/micro_step_max_s': '12.77', 'phase_time/micro_step_s': '12.77', 'phase_time/no_grad_max_s': '4.629', 'phase_time/no_grad_ref_max_s': '1.984e-05', 'phase_time/no_grad_ref_s': '1.77e-05', 'phase_time/no_grad_s': '4.612', 'phase_time/optimizer_max_s': '0.03883', 'phase_time/optimizer_s': '0.03833', 'phase_time/post_backward_finish_max_s': '0.003467', 'phase_time/post_backward_finish_s': '0.003388', 'phase_time/reduce_max_s': '0.0116', 'phase_time/reduce_s': '0.01149', 'phase_time/rollout_max_s': '27.18', 'phase_time/rollout_s': '26.01', 'phase_time/sync_max_s': '3.608', 'phase_time/sync_s': '3.608', 'phase_time/unaccounted_max_s': '0.02541', 'phase_time/unaccounted_s': '0.02492', 'parallelism/dp_size': 2, 'advantage/net_token_mass': '-0.02703', 'advantage/negative_only_mass': '0', 'advantage/token_mass_scale': '0.9474', 'reward': '0.7235', 'reward_std': '0.4607', 'reward/within_group_std': '0.333', 'sampling/is_correction_active': '1', 'sampling/is_weights_from_loss_forward': '0', 'logps/advantage_cov': '-0.0009844', 'sampling/degenerate_group_frac': '0.1667', 'sampling/invalid_episode_frac': '0', 'sampling/is_correction_coverage': '0.7289', 'sampling/is_ess_frac': '0.9988', 'sampling/is_masked_frac': '0', 'sampling/is_ratio_extreme_frac': '4.396e-05', 'sampling/is_ratio_max': '2.491', 'sampling/is_ratio_mean': '1', 'sampling/logratio_mean': '-0.0004705', 'sampling/sampler_certain_frac': '0.2934', 'sampling/untrainable_rows_frac': '0', 'sampling/untrainable_rows_trained_frac': '0', 'sampling/untrainable_turns_rowless_frac': '0', 'sampling/zero_gradient_round': '0', 'episode/truncation_alarm': '0', 'async/mean_rollout_latency': '10.64', 'async/requests_expired_in_sync': '0', 'episode/context_overflow': '0', 'episode/empty_turns': '0', 'episode/error_rate': '0', 'episode/generation_tokens': '2012', 'episode/generation_tokens_max': '5264', 'episode/generation_tokens_p90': '4485', 'episode/length_cutoff_in_call_turns': '0', 'episode/length_cutoff_turns': '0', 'episode/natural_termination_rate': '0.9792', 'episode/reasoning_cjk_rate': '0', 'episode/sandbox_agent_fault': '0', 'episode/sandbox_infra_fault': '0', 'episode/tool_calls': '0', 'episode/truncation_rate': '0.02083', 'episode/turns': '2.104', 'logps/sampling_mean': '-0.231', 'reward/composition_residue': '0', 'reward/objective': '0.7083', 'reward/turn_shaping': '0.01521', 'entropy': '0.2594', 'clip_ratio/low_mean': '0', 'clip_ratio/high_mean': '0', 'clip_ratio/region_mean': '0', 'clip_ratio/low_min': '0', 'clip_ratio/high_max': '0', 'step_time': '51.84', 'epoch': '0.005152'}
-
-100%|██████████| 12/12 [16:43<00:00, 63.62s/it][A[INFO|trainer.py:2003] 2026-12-03 04:31:31,577 >> 
-
-Training completed. Do not forget to share your model on huggingface.co/models =)
-
-
-
-                                               [A{'train_runtime': '1004', 'train_samples_per_second': '0.574', 'train_steps_per_second': '0.012', 'train_loss': '-7.501e-09', 'async/total_rollouts': '576', 'async/cumulative_mean_rollout_latency': '21.39', 'async/total_generation_tokens': '1.977e+06', 'parallelism/dp_size': 2, 'epoch': '0.005152'}
-
-100%|██████████| 12/12 [16:43<00:00, 63.62s/it][A100%|██████████| 12/12 [16:43<00:00, 83.66s/it]
-12/03/2026 04:31:31 - INFO - halo.environments.rollouts.ray_actors - RolloutManager shutdown complete
-12/03/2026 04:31:31 - INFO - halo.environments.rollouts.ray_actors - RolloutManager shutdown complete
-12/03/2026 04:31:32 - INFO - halo.weight_sync.pool - WeightSyncPool closed all connections
-12/03/2026 04:31:32 - INFO - halo.entrypoints.script - Environmental GRPO (react_math) training completed successfully!
-12/03/2026 04:31:35 - ERROR - asyncio - Unclosed client session
-client_session: <aiohttp.client.ClientSession object at 0x7faf6a3ebfe0>
-12/03/2026 04:31:35 - ERROR - asyncio - Unclosed client session
-client_session: <aiohttp.client.ClientSession object at 0x7f7bdf909670>
-BASELINE train_wall_s 1080
-BASELINE_STEP {"step": 1, "wall_time": 1796271469.8684487, "train/loss": -8.381903171539307e-09, "train/grad_norm": 0.375, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 48.0, "train/async/cumulative_mean_rollout_latency": 31.681232452392578, "train/async/total_generation_tokens": 234849.0, "train/phase_time/build_max_s": 56.04732894897461, "train/phase_time/build_s": 28.093875885009766, "train/phase_time/loss_forward_max_s": 9.155860900878906, "train/phase_time/loss_forward_s": 9.151959419250488, "train/phase_time/micro_step_max_s": 24.87953758239746, "train/phase_time/micro_step_s": 24.875822067260742, "train/phase_time/no_grad_max_s": 10.422677040100098, "train/phase_time/no_grad_ref_max_s": 2.5567998818587512e-05, "train/phase_time/no_grad_ref_s": 2.5231998733943328e-05, "train/phase_time/no_grad_s": 8.988550186157227, "train/phase_time/optimizer_max_s": 0.28118467330932617, "train/phase_time/optimizer_s": 0.28095802664756775, "train/phase_time/post_backward_finish_max_s": 0.0019956480246037245, "train/phase_time/post_backward_finish_s": 0.0010384799679741263, "train/phase_time/reduce_max_s": 0.21726179122924805, "train/phase_time/reduce_s": 0.21355699002742767, "train/phase_time/rollout_max_s": 133.28472900390625, "train/phase_time/rollout_s": 106.7533187866211, "train/phase_time/sync_max_s": 3.719599962234497, "train/phase_time/sync_s": 3.6717801094055176, "train/phase_time/unaccounted_max_s": 0.09249846637248993, "train/phase_time/unaccounted_s": 0.0790436714887619, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": 0.12038182467222214, "train/advantage/negative_only_mass": 0.29232653975486755, "train/advantage/token_mass_scale": 0.5290330648422241, "train/reward": 0.24916665256023407, "train/reward_std": 0.4247443974018097, "train/reward/within_group_std": 0.320529043674469, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.003054980421438813, "train/sampling/degenerate_group_frac": 0.3333333432674408, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.5127295851707458, "train/sampling/is_ess_frac": 0.9986068606376648, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 2.404424230917357e-05, "train/sampling/is_ratio_max": 1.874969720840454, "train/sampling/is_ratio_mean": 0.9999539852142334, "train/sampling/logratio_mean": -0.0007617351948283613, "train/sampling/sampler_certain_frac": 0.46872246265411377, "train/sampling/untrainable_rows_frac": 0.22580644488334656, "train/sampling/untrainable_rows_trained_frac": 0.4285714328289032, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 31.681232452392578, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 4892.6875, "train/episode/generation_tokens_max": 25216.0, "train/episode/generation_tokens_p90": 10245.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.2916666567325592, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.2916666269302368, "train/logps/sampling_mean": -0.16756555438041687, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.2291666716337204, "train/reward/turn_shaping": 0.019999999552965164, "train/entropy": 0.16583740711212158, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 174.8721160888672, "train/epoch": 0.0004293688398320228}
-BASELINE_STEP {"step": 2, "wall_time": 1796271541.9320934, "train/loss": -5.122274160385132e-09, "train/grad_norm": 0.466796875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 96.0, "train/async/cumulative_mean_rollout_latency": 22.65296173095703, "train/async/total_generation_tokens": 357998.0, "train/phase_time/build_max_s": 4.543773174285889, "train/phase_time/build_s": 2.2857916355133057, "train/phase_time/log_emit_max_s": 0.017541510984301567, "train/phase_time/log_emit_s": 0.017533069476485252, "train/phase_time/loss_forward_max_s": 6.683757781982422, "train/phase_time/loss_forward_s": 6.6760077476501465, "train/phase_time/micro_step_max_s": 10.784756660461426, "train/phase_time/micro_step_s": 10.779292106628418, "train/phase_time/no_grad_max_s": 3.929283380508423, "train/phase_time/no_grad_ref_max_s": 2.166400008718483e-05, "train/phase_time/no_grad_ref_s": 2.059199869108852e-05, "train/phase_time/no_grad_s": 3.8114309310913086, "train/phase_time/optimizer_max_s": 0.049290016293525696, "train/phase_time/optimizer_s": 0.04745863750576973, "train/phase_time/post_backward_finish_max_s": 0.0038260798901319504, "train/phase_time/post_backward_finish_s": 0.0023066080175340176, "train/phase_time/reduce_max_s": 0.01130236778408289, "train/phase_time/reduce_s": 0.011081311851739883, "train/phase_time/rollout_max_s": 46.9300651550293, "train/phase_time/rollout_s": 44.78996276855469, "train/phase_time/sync_max_s": 3.6144278049468994, "train/phase_time/sync_s": 3.6136221885681152, "train/phase_time/unaccounted_max_s": 0.03526444360613823, "train/phase_time/unaccounted_s": 0.03148869425058365, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.06352054327726364, "train/advantage/negative_only_mass": 0.10384874045848846, "train/advantage/token_mass_scale": 0.6976593136787415, "train/reward": 0.6866666674613953, "train/reward_std": 0.47639307379722595, "train/reward/within_group_std": 0.2994871139526367, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.009214088320732117, "train/sampling/degenerate_group_frac": 0.3333333432674408, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.6306405067443848, "train/sampling/is_ess_frac": 0.9987087249755859, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 1.229830741067417e-05, "train/sampling/is_ratio_max": 2.1391441822052, "train/sampling/is_ratio_mean": 0.9999383687973022, "train/sampling/logratio_mean": -0.0007104843389242887, "train/sampling/sampler_certain_frac": 0.33972668647766113, "train/sampling/untrainable_rows_frac": 0.03999999910593033, "train/sampling/untrainable_rows_trained_frac": 0.5, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 13.624691009521484, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 2565.604248046875, "train/episode/generation_tokens_max": 9660.0, "train/episode/generation_tokens_p90": 5208.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0416666679084301, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.0416666269302368, "train/logps/sampling_mean": -0.2909465432167053, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.6666666865348816, "train/reward/turn_shaping": 0.019999999552965164, "train/entropy": 0.22323033213615417, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 68.3134994506836, "train/epoch": 0.0008587376796640456}
-BASELINE_STEP {"step": 3, "wall_time": 1796271618.5305815, "train/loss": -9.313225746154785e-10, "train/grad_norm": 0.419921875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 144.0, "train/async/cumulative_mean_rollout_latency": 21.304506301879883, "train/async/total_generation_tokens": 513213.0, "train/phase_time/build_max_s": 3.9864251613616943, "train/phase_time/build_s": 2.0074570178985596, "train/phase_time/log_emit_max_s": 0.012124501168727875, "train/phase_time/log_emit_s": 0.012093895114958286, "train/phase_time/loss_forward_max_s": 6.961123943328857, "train/phase_time/loss_forward_s": 6.959461688995361, "train/phase_time/micro_step_max_s": 10.998858451843262, "train/phase_time/micro_step_s": 10.995896339416504, "train/phase_time/no_grad_max_s": 4.041049480438232, "train/phase_time/no_grad_ref_max_s": 2.0319999748608097e-05, "train/phase_time/no_grad_ref_s": 1.8815999283106066e-05, "train/phase_time/no_grad_s": 4.003459453582764, "train/phase_time/optimizer_max_s": 0.04591074958443642, "train/phase_time/optimizer_s": 0.04522831737995148, "train/phase_time/post_backward_finish_max_s": 0.003978271968662739, "train/phase_time/post_backward_finish_s": 0.0031501599587500095, "train/phase_time/reduce_max_s": 0.011482368223369122, "train/phase_time/reduce_s": 0.011385648511350155, "train/phase_time/rollout_max_s": 50.7763786315918, "train/phase_time/rollout_s": 48.83504104614258, "train/phase_time/sync_max_s": 3.7006866931915283, "train/phase_time/sync_s": 3.700472116470337, "train/phase_time/unaccounted_max_s": 0.02920038066804409, "train/phase_time/unaccounted_s": 0.0270277950912714, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.17415961623191833, "train/advantage/negative_only_mass": 0.02259697951376438, "train/advantage/token_mass_scale": 0.6715589165687561, "train/reward": 0.8102083206176758, "train/reward_std": 0.40978193283081055, "train/reward/within_group_std": 0.08127646893262863, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": -0.010777623392641544, "train/sampling/degenerate_group_frac": 0.6666666865348816, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.6260206699371338, "train/sampling/is_ess_frac": 0.9987737536430359, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 1.0399875463917851e-05, "train/sampling/is_ratio_max": 1.446967601776123, "train/sampling/is_ratio_mean": 0.9999192953109741, "train/sampling/logratio_mean": -0.0007094230968505144, "train/sampling/sampler_certain_frac": 0.38050445914268494, "train/sampling/untrainable_rows_frac": 0.03999999910593033, "train/sampling/untrainable_rows_trained_frac": 0.5, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 18.607593536376953, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 3233.645751953125, "train/episode/generation_tokens_max": 9099.0, "train/episode/generation_tokens_p90": 7175.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0416666679084301, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.0416666269302368, "train/logps/sampling_mean": -0.24066056311130524, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7916666865348816, "train/reward/turn_shaping": 0.018541665747761726, "train/entropy": 0.09599663317203522, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 72.78276062011719, "train/epoch": 0.001288106432184577}
-BASELINE_STEP {"step": 4, "wall_time": 1796271753.123956, "train/loss": -2.3283064365386963e-08, "train/grad_norm": 0.28515625, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 192.0, "train/async/cumulative_mean_rollout_latency": 26.430788040161133, "train/async/total_generation_tokens": 781369.0, "train/phase_time/build_max_s": 31.387897491455078, "train/phase_time/build_s": 15.715380668640137, "train/phase_time/log_emit_max_s": 0.012783292680978775, "train/phase_time/log_emit_s": 0.012759305536746979, "train/phase_time/loss_forward_max_s": 7.734193325042725, "train/phase_time/loss_forward_s": 7.733458518981934, "train/phase_time/micro_step_max_s": 18.735849380493164, "train/phase_time/micro_step_s": 18.735124588012695, "train/phase_time/no_grad_max_s": 5.867886543273926, "train/phase_time/no_grad_ref_max_s": 2.278400097566191e-05, "train/phase_time/no_grad_ref_s": 1.9024000721401535e-05, "train/phase_time/no_grad_s": 5.257691860198975, "train/phase_time/optimizer_max_s": 0.04571760073304176, "train/phase_time/optimizer_s": 0.04339233785867691, "train/phase_time/post_backward_finish_max_s": 8.320000051753595e-05, "train/phase_time/post_backward_finish_s": 8.155199611792341e-05, "train/phase_time/reduce_max_s": 0.012777503579854965, "train/phase_time/reduce_s": 0.012686976231634617, "train/phase_time/rollout_max_s": 98.43045043945312, "train/phase_time/rollout_s": 83.36810302734375, "train/phase_time/sync_max_s": 3.6883888244628906, "train/phase_time/sync_s": 3.6873745918273926, "train/phase_time/unaccounted_max_s": 0.02688901126384735, "train/phase_time/unaccounted_s": 0.02514367736876011, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": 0.17386798560619354, "train/advantage/negative_only_mass": 0.1617104560136795, "train/advantage/token_mass_scale": 0.9613651633262634, "train/reward": 0.4962500035762787, "train/reward_std": 0.5049272775650024, "train/reward/within_group_std": 0.38432157039642334, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.003228897461667657, "train/sampling/degenerate_group_frac": 0.0, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.721196174621582, "train/sampling/is_ess_frac": 0.9986693263053894, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 5.470908490678994e-06, "train/sampling/is_ratio_max": 2.0764317512512207, "train/sampling/is_ratio_mean": 1.000006079673767, "train/sampling/logratio_mean": -0.0006544283241964877, "train/sampling/sampler_certain_frac": 0.3183631896972656, "train/sampling/untrainable_rows_frac": 0.15000000596046448, "train/sampling/untrainable_rows_trained_frac": 0.7777777910232544, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 41.80963897705078, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 5586.58349609375, "train/episode/generation_tokens_max": 16493.0, "train/episode/generation_tokens_p90": 8772.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.1875, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.25, "train/logps/sampling_mean": -0.32315540313720703, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.4791666567325592, "train/reward/turn_shaping": 0.017083333805203438, "train/entropy": 0.3391479551792145, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 130.7765350341797, "train/epoch": 0.0017174753593280911}
-BASELINE_STEP {"step": 5, "wall_time": 1796271843.5486183, "train/loss": 2.0489096641540527e-08, "train/grad_norm": 0.310546875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 240.0, "train/async/cumulative_mean_rollout_latency": 28.060745239257812, "train/async/total_generation_tokens": 1012879.0, "train/phase_time/build_max_s": 1.3320904970169067, "train/phase_time/build_s": 0.6833509802818298, "train/phase_time/log_emit_max_s": 0.01420177798718214, "train/phase_time/log_emit_s": 0.014192137867212296, "train/phase_time/loss_forward_max_s": 6.253991603851318, "train/phase_time/loss_forward_s": 6.25322151184082, "train/phase_time/micro_step_max_s": 13.59459114074707, "train/phase_time/micro_step_s": 13.594232559204102, "train/phase_time/no_grad_max_s": 4.5247039794921875, "train/phase_time/no_grad_ref_max_s": 2.367999877606053e-05, "train/phase_time/no_grad_ref_s": 1.9920000340789557e-05, "train/phase_time/no_grad_s": 4.238100051879883, "train/phase_time/optimizer_max_s": 0.03988419473171234, "train/phase_time/optimizer_s": 0.038942478597164154, "train/phase_time/post_backward_finish_max_s": 8.185600017895922e-05, "train/phase_time/post_backward_finish_s": 8.060799882514402e-05, "train/phase_time/reduce_max_s": 0.011209312826395035, "train/phase_time/reduce_s": 0.010858160443603992, "train/phase_time/rollout_max_s": 62.2554817199707, "train/phase_time/rollout_s": 61.89321517944336, "train/phase_time/sync_max_s": 3.6738548278808594, "train/phase_time/sync_s": 3.67380690574646, "train/phase_time/unaccounted_max_s": 0.02887149713933468, "train/phase_time/unaccounted_s": 0.026792725548148155, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": 0.08305586874485016, "train/advantage/negative_only_mass": 0.15923114120960236, "train/advantage/token_mass_scale": 0.8050037026405334, "train/reward": 0.578125, "train/reward_std": 0.5066059827804565, "train/reward/within_group_std": 0.14248168468475342, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": -0.003008641302585602, "train/sampling/degenerate_group_frac": 0.5, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.8026834726333618, "train/sampling/is_ess_frac": 0.9987407326698303, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 0.0, "train/sampling/is_ratio_max": 2.3692333698272705, "train/sampling/is_ratio_mean": 1.0001617670059204, "train/sampling/logratio_mean": -0.0005496592493727803, "train/sampling/sampler_certain_frac": 0.2287028580904007, "train/sampling/untrainable_rows_frac": 0.07407407462596893, "train/sampling/untrainable_rows_trained_frac": 1.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 34.580570220947266, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 4823.125, "train/episode/generation_tokens_max": 8906.0, "train/episode/generation_tokens_p90": 7729.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0833333358168602, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.125, "train/logps/sampling_mean": -0.3374868333339691, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.5625, "train/reward/turn_shaping": 0.015625, "train/entropy": 0.3369155526161194, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 86.64066314697266, "train/epoch": 0.0021468440536409616}
-BASELINE_STEP {"step": 6, "wall_time": 1796271922.6332223, "train/loss": -1.862645149230957e-08, "train/grad_norm": 0.390625, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 288.0, "train/async/cumulative_mean_rollout_latency": 26.704288482666016, "train/async/total_generation_tokens": 1176466.0, "train/phase_time/build_max_s": 19.576736450195312, "train/phase_time/build_s": 9.806889533996582, "train/phase_time/log_emit_max_s": 0.012332357466220856, "train/phase_time/log_emit_s": 0.012314592488110065, "train/phase_time/loss_forward_max_s": 6.150341510772705, "train/phase_time/loss_forward_s": 6.149401664733887, "train/phase_time/micro_step_max_s": 13.028597831726074, "train/phase_time/micro_step_s": 13.027582168579102, "train/phase_time/no_grad_max_s": 4.435978412628174, "train/phase_time/no_grad_ref_max_s": 1.7472000763518736e-05, "train/phase_time/no_grad_ref_s": 1.665600029809866e-05, "train/phase_time/no_grad_s": 3.7861204147338867, "train/phase_time/optimizer_max_s": 0.03938188776373863, "train/phase_time/optimizer_s": 0.03882545605301857, "train/phase_time/post_backward_finish_max_s": 8.243200136348605e-05, "train/phase_time/post_backward_finish_s": 8.070399780990556e-05, "train/phase_time/reduce_max_s": 0.010609184391796589, "train/phase_time/reduce_s": 0.01029172819107771, "train/phase_time/rollout_max_s": 51.727455139160156, "train/phase_time/rollout_s": 42.60752487182617, "train/phase_time/sync_max_s": 3.6238129138946533, "train/phase_time/sync_s": 3.623661518096924, "train/phase_time/unaccounted_max_s": 0.024175940081477165, "train/phase_time/unaccounted_s": 0.022906141355633736, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": 0.3023183047771454, "train/advantage/negative_only_mass": 0.18353474140167236, "train/advantage/token_mass_scale": 0.8464165329933167, "train/reward": 0.799375057220459, "train/reward_std": 0.42551296949386597, "train/reward/within_group_std": 0.2318488359451294, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.006050798110663891, "train/sampling/degenerate_group_frac": 0.3333333432674408, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.7386167049407959, "train/sampling/is_ess_frac": 0.9987558722496033, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 0.0, "train/sampling/is_ratio_max": 2.579350471496582, "train/sampling/is_ratio_mean": 0.9999240040779114, "train/sampling/logratio_mean": -0.0006357796955853701, "train/sampling/sampler_certain_frac": 0.25729429721832275, "train/sampling/untrainable_rows_frac": 0.0533333346247673, "train/sampling/untrainable_rows_trained_frac": 1.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 19.92201042175293, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 3408.0625, "train/episode/generation_tokens_max": 9058.0, "train/episode/generation_tokens_p90": 7668.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0833333358168602, "train/episode/natural_termination_rate": 0.9791666865348816, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.02083333395421505, "train/episode/turns": 1.5625, "train/logps/sampling_mean": -0.3245874047279358, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7916666865348816, "train/reward/turn_shaping": 0.007708333432674408, "train/entropy": 0.2338445484638214, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 75.35799407958984, "train/epoch": 0.002576212864369154}
-BASELINE_STEP {"step": 7, "wall_time": 1796271993.021641, "train/loss": -1.7251295503228903e-08, "train/grad_norm": 0.6875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 336.0, "train/async/cumulative_mean_rollout_latency": 25.304166793823242, "train/async/total_generation_tokens": 1314895.0, "train/phase_time/build_max_s": 16.80755043029785, "train/phase_time/build_s": 8.420379638671875, "train/phase_time/log_emit_max_s": 0.012034323066473007, "train/phase_time/log_emit_s": 0.012021641246974468, "train/phase_time/loss_forward_max_s": 5.294363498687744, "train/phase_time/loss_forward_s": 5.292478084564209, "train/phase_time/micro_step_max_s": 12.469748497009277, "train/phase_time/micro_step_s": 12.46779727935791, "train/phase_time/no_grad_max_s": 4.165651798248291, "train/phase_time/no_grad_ref_max_s": 1.7632000890444033e-05, "train/phase_time/no_grad_ref_s": 1.665600029809866e-05, "train/phase_time/no_grad_s": 3.8602325916290283, "train/phase_time/optimizer_max_s": 0.04006931185722351, "train/phase_time/optimizer_s": 0.03912801668047905, "train/phase_time/post_backward_finish_max_s": 8.230400271713734e-05, "train/phase_time/post_backward_finish_s": 8.07839969638735e-05, "train/phase_time/reduce_max_s": 0.011189951561391354, "train/phase_time/reduce_s": 0.011166752316057682, "train/phase_time/rollout_max_s": 44.740509033203125, "train/phase_time/rollout_s": 36.65876007080078, "train/phase_time/sync_max_s": 3.6038036346435547, "train/phase_time/sync_s": 3.6031699180603027, "train/phase_time/unaccounted_max_s": 0.023228900507092476, "train/phase_time/unaccounted_s": 0.022337542846798897, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.040345266461372375, "train/advantage/negative_only_mass": 0.0, "train/advantage/token_mass_scale": 0.9224386811256409, "train/reward": 0.8014583587646484, "train/reward_std": 0.42380741238594055, "train/reward/within_group_std": 0.15432801842689514, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.008547400124371052, "train/sampling/degenerate_group_frac": 0.5, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.8237317204475403, "train/sampling/is_ess_frac": 0.9986380934715271, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 9.188811418425757e-06, "train/sampling/is_ratio_max": 1.8021186590194702, "train/sampling/is_ratio_mean": 1.0000067949295044, "train/sampling/logratio_mean": -0.0006420481950044632, "train/sampling/sampler_certain_frac": 0.21383525431156158, "train/sampling/untrainable_rows_frac": 0.0, "train/sampling/untrainable_rows_trained_frac": 0.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 16.9034366607666, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 2883.9375, "train/episode/generation_tokens_max": 7682.0, "train/episode/generation_tokens_p90": 6745.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.3125, "train/logps/sampling_mean": -0.3035026490688324, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7916666865348816, "train/reward/turn_shaping": 0.009791666641831398, "train/entropy": 0.3790415823459625, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 66.67642974853516, "train/epoch": 0.00300558190792799}
-BASELINE_STEP {"step": 8, "wall_time": 1796272053.6247516, "train/loss": 1.0826624929904938e-08, "train/grad_norm": 0.57421875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 384.0, "train/async/cumulative_mean_rollout_latency": 24.291013717651367, "train/async/total_generation_tokens": 1456975.0, "train/phase_time/build_max_s": 9.42851448059082, "train/phase_time/build_s": 4.730530738830566, "train/phase_time/log_emit_max_s": 0.011524882167577744, "train/phase_time/log_emit_s": 0.011509239673614502, "train/phase_time/loss_forward_max_s": 5.69475793838501, "train/phase_time/loss_forward_s": 5.690726280212402, "train/phase_time/micro_step_max_s": 9.369217872619629, "train/phase_time/micro_step_s": 9.365214347839355, "train/phase_time/no_grad_max_s": 3.7199058532714844, "train/phase_time/no_grad_ref_max_s": 1.6320000213454477e-05, "train/phase_time/no_grad_ref_s": 1.607999911357183e-05, "train/phase_time/no_grad_s": 3.4056715965270996, "train/phase_time/optimizer_max_s": 0.038684993982315063, "train/phase_time/optimizer_s": 0.038111329078674316, "train/phase_time/post_backward_finish_max_s": 8.169600187102333e-05, "train/phase_time/post_backward_finish_s": 8.046400034800172e-05, "train/phase_time/reduce_max_s": 0.010455903597176075, "train/phase_time/reduce_s": 0.010450655594468117, "train/phase_time/rollout_max_s": 38.09111404418945, "train/phase_time/rollout_s": 33.7073974609375, "train/phase_time/sync_max_s": 3.6209402084350586, "train/phase_time/sync_s": 3.615906238555908, "train/phase_time/unaccounted_max_s": 0.032100677490234375, "train/phase_time/unaccounted_s": 0.02803807333111763, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.1257041096687317, "train/advantage/negative_only_mass": 0.0, "train/advantage/token_mass_scale": 0.7766658067703247, "train/reward": 0.8102083206176758, "train/reward_std": 0.40978193283081055, "train/reward/within_group_std": 0.11740454286336899, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.0018650410929694772, "train/sampling/degenerate_group_frac": 0.6666666865348816, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.6894868016242981, "train/sampling/is_ess_frac": 0.99876469373703, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 0.0, "train/sampling/is_ratio_max": 1.6070075035095215, "train/sampling/is_ratio_mean": 0.9998825788497925, "train/sampling/logratio_mean": -0.0006803287542425096, "train/sampling/sampler_certain_frac": 0.272522509098053, "train/sampling/untrainable_rows_frac": 0.0, "train/sampling/untrainable_rows_trained_frac": 0.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 17.19893455505371, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 2960.0, "train/episode/generation_tokens_max": 6866.0, "train/episode/generation_tokens_p90": 5444.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.5833333730697632, "train/logps/sampling_mean": -0.31652453541755676, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7916666865348816, "train/reward/turn_shaping": 0.018541665747761726, "train/entropy": 0.21846888959407806, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 56.87724304199219, "train/epoch": 0.0034349507186561823}
-BASELINE_STEP {"step": 9, "wall_time": 1796272117.566124, "train/loss": -2.9802322387695312e-08, "train/grad_norm": 0.61328125, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 432.0, "train/async/cumulative_mean_rollout_latency": 23.470996856689453, "train/async/total_generation_tokens": 1596351.0, "train/phase_time/build_max_s": 1.3482364416122437, "train/phase_time/build_s": 0.6889493465423584, "train/phase_time/log_emit_max_s": 0.011816984042525291, "train/phase_time/log_emit_s": 0.011793025769293308, "train/phase_time/loss_forward_max_s": 5.434034824371338, "train/phase_time/loss_forward_s": 5.431684970855713, "train/phase_time/micro_step_max_s": 10.927862167358398, "train/phase_time/micro_step_s": 10.925495147705078, "train/phase_time/no_grad_max_s": 3.5855824947357178, "train/phase_time/no_grad_ref_max_s": 2.412799949524924e-05, "train/phase_time/no_grad_ref_s": 1.9920000340789557e-05, "train/phase_time/no_grad_s": 3.462475538253784, "train/phase_time/optimizer_max_s": 0.03909549117088318, "train/phase_time/optimizer_s": 0.03864027187228203, "train/phase_time/post_backward_finish_max_s": 8.108800102490932e-05, "train/phase_time/post_backward_finish_s": 8.01759961177595e-05, "train/phase_time/reduce_max_s": 0.011560959741473198, "train/phase_time/reduce_s": 0.010977519676089287, "train/phase_time/rollout_max_s": 40.28340148925781, "train/phase_time/rollout_s": 39.74724578857422, "train/phase_time/sync_max_s": 3.602170467376709, "train/phase_time/sync_s": 3.601999282836914, "train/phase_time/unaccounted_max_s": 0.022773517295718193, "train/phase_time/unaccounted_s": 0.022121192887425423, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.03738180920481682, "train/advantage/negative_only_mass": 0.0, "train/advantage/token_mass_scale": 0.927930474281311, "train/reward": 0.7404167056083679, "train/reward_std": 0.46074387431144714, "train/reward/within_group_std": 0.2646591067314148, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.010007376782596111, "train/sampling/degenerate_group_frac": 0.5, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.7389675378799438, "train/sampling/is_ess_frac": 0.9987075924873352, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 0.0, "train/sampling/is_ratio_max": 1.5180919170379639, "train/sampling/is_ratio_mean": 1.0000016689300537, "train/sampling/logratio_mean": -0.0006453409441746771, "train/sampling/sampler_certain_frac": 0.2786993384361267, "train/sampling/untrainable_rows_frac": 0.0, "train/sampling/untrainable_rows_trained_frac": 0.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 16.910873413085938, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 2903.666748046875, "train/episode/generation_tokens_max": 7096.0, "train/episode/generation_tokens_p90": 5978.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.4791666269302368, "train/logps/sampling_mean": -0.3297880291938782, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7291666865348816, "train/reward/turn_shaping": 0.011250000447034836, "train/entropy": 0.3724816143512726, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 60.231292724609375, "train/epoch": 0.0038643195293843746}
-BASELINE_STEP {"step": 10, "wall_time": 1796272169.3269312, "train/loss": 3.725290298461914e-09, "train/grad_norm": 0.263671875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 480.0, "train/async/cumulative_mean_rollout_latency": 22.5004825592041, "train/async/total_generation_tokens": 1714075.0, "train/phase_time/build_max_s": 2.1036765575408936, "train/phase_time/build_s": 1.0676296949386597, "train/phase_time/log_emit_max_s": 0.012123172171413898, "train/phase_time/log_emit_s": 0.012111804448068142, "train/phase_time/loss_forward_max_s": 5.940869331359863, "train/phase_time/loss_forward_s": 5.929447174072266, "train/phase_time/micro_step_max_s": 10.290777206420898, "train/phase_time/micro_step_s": 10.280302047729492, "train/phase_time/no_grad_max_s": 3.550344228744507, "train/phase_time/no_grad_ref_max_s": 2.2016000002622604e-05, "train/phase_time/no_grad_ref_s": 1.868800063675735e-05, "train/phase_time/no_grad_s": 3.3223371505737305, "train/phase_time/optimizer_max_s": 0.03915334492921829, "train/phase_time/optimizer_s": 0.038575679063797, "train/phase_time/post_backward_finish_max_s": 0.001008128048852086, "train/phase_time/post_backward_finish_s": 0.0005439519882202148, "train/phase_time/reduce_max_s": 0.011436159722507, "train/phase_time/reduce_s": 0.011186880059540272, "train/phase_time/rollout_max_s": 28.283445358276367, "train/phase_time/rollout_s": 27.47545051574707, "train/phase_time/sync_max_s": 3.6003079414367676, "train/phase_time/sync_s": 3.600173234939575, "train/phase_time/unaccounted_max_s": 0.02340364269912243, "train/phase_time/unaccounted_s": 0.022743327543139458, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.24336200952529907, "train/advantage/negative_only_mass": 0.0, "train/advantage/token_mass_scale": 0.6085419654846191, "train/reward": 0.7404167056083679, "train/reward_std": 0.4542328417301178, "train/reward/within_group_std": 0.16457810997962952, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": 0.0005541220307350159, "train/sampling/degenerate_group_frac": 0.1666666716337204, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.705163836479187, "train/sampling/is_ess_frac": 0.9987654685974121, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 0.0, "train/sampling/is_ratio_max": 1.8908545970916748, "train/sampling/is_ratio_mean": 1.0000382661819458, "train/sampling/logratio_mean": -0.0005619524163194001, "train/sampling/sampler_certain_frac": 0.3087475895881653, "train/sampling/untrainable_rows_frac": 0.0, "train/sampling/untrainable_rows_trained_frac": 0.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 13.765841484069824, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 2452.583251953125, "train/episode/generation_tokens_max": 5127.0, "train/episode/generation_tokens_p90": 4600.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.6875, "train/logps/sampling_mean": -0.281961590051651, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7291666865348816, "train/reward/turn_shaping": 0.011250000447034836, "train/entropy": 0.31408196687698364, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 48.05010223388672, "train/epoch": 0.004293688107281923}
-BASELINE_STEP {"step": 11, "wall_time": 1796272236.0112853, "train/loss": -1.234002411365509e-08, "train/grad_norm": 0.326171875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 528.0, "train/async/cumulative_mean_rollout_latency": 22.369915008544922, "train/async/total_generation_tokens": 1879925.0, "train/phase_time/build_max_s": 1.9957548379898071, "train/phase_time/build_s": 1.0142725706100464, "train/phase_time/log_emit_max_s": 0.013092486187815666, "train/phase_time/log_emit_s": 0.013071529567241669, "train/phase_time/loss_forward_max_s": 6.188328742980957, "train/phase_time/loss_forward_s": 6.186447620391846, "train/phase_time/micro_step_max_s": 11.676952362060547, "train/phase_time/micro_step_s": 11.67518424987793, "train/phase_time/no_grad_max_s": 3.8622355461120605, "train/phase_time/no_grad_ref_max_s": 1.715200050966814e-05, "train/phase_time/no_grad_ref_s": 1.6496000171173364e-05, "train/phase_time/no_grad_s": 3.770831823348999, "train/phase_time/optimizer_max_s": 0.03873289376497269, "train/phase_time/optimizer_s": 0.03872267156839371, "train/phase_time/post_backward_finish_max_s": 8.207999781006947e-05, "train/phase_time/post_backward_finish_s": 8.071999764069915e-05, "train/phase_time/reduce_max_s": 0.010946016758680344, "train/phase_time/reduce_s": 0.010895520448684692, "train/phase_time/rollout_max_s": 41.23927688598633, "train/phase_time/rollout_s": 40.34922790527344, "train/phase_time/sync_max_s": 3.603196859359741, "train/phase_time/sync_s": 3.6028568744659424, "train/phase_time/unaccounted_max_s": 0.02402588538825512, "train/phase_time/unaccounted_s": 0.02303091250360012, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.010553961619734764, "train/advantage/negative_only_mass": 0.0, "train/advantage/token_mass_scale": 0.9791125059127808, "train/reward": 0.7137500643730164, "train/reward_std": 0.47640326619148254, "train/reward/within_group_std": 0.0899171382188797, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": -0.004433291498571634, "train/sampling/degenerate_group_frac": 0.5, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.7475413084030151, "train/sampling/is_ess_frac": 0.9989054799079895, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 0.0, "train/sampling/is_ratio_max": 2.12847638130188, "train/sampling/is_ratio_mean": 1.0001654624938965, "train/sampling/logratio_mean": -0.00040775391971692443, "train/sampling/sampler_certain_frac": 0.25681638717651367, "train/sampling/untrainable_rows_frac": 0.0, "train/sampling/untrainable_rows_trained_frac": 0.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 21.064252853393555, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 3455.208251953125, "train/episode/generation_tokens_max": 6749.0, "train/episode/generation_tokens_p90": 6357.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0, "train/episode/natural_termination_rate": 1.0, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.0, "train/episode/turns": 1.7291666269302368, "train/logps/sampling_mean": -0.3339015543460846, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7083333134651184, "train/reward/turn_shaping": 0.0054166666232049465, "train/entropy": 0.256169855594635, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 62.9724235534668, "train/epoch": 0.004723057150840759}
-BASELINE_STEP {"step": 12, "wall_time": 1796272291.5653687, "train/loss": -9.313225746154785e-09, "train/grad_norm": 1.1171875, "train/learning_rate": 4.999999873689376e-06, "train/async/total_rollouts": 576.0, "train/async/cumulative_mean_rollout_latency": 21.392221450805664, "train/async/total_generation_tokens": 1976502.0, "train/phase_time/build_max_s": 2.408620834350586, "train/phase_time/build_s": 1.2188514471054077, "train/phase_time/log_emit_max_s": 0.012445107102394104, "train/phase_time/log_emit_s": 0.012429706752300262, "train/phase_time/loss_forward_max_s": 7.248469829559326, "train/phase_time/loss_forward_s": 7.248115539550781, "train/phase_time/micro_step_max_s": 12.769102096557617, "train/phase_time/micro_step_s": 12.768381118774414, "train/phase_time/no_grad_max_s": 4.629374027252197, "train/phase_time/no_grad_ref_max_s": 1.9839999367832206e-05, "train/phase_time/no_grad_ref_s": 1.769600021361839e-05, "train/phase_time/no_grad_s": 4.6124138832092285, "train/phase_time/optimizer_max_s": 0.03883417695760727, "train/phase_time/optimizer_s": 0.03832966461777687, "train/phase_time/post_backward_finish_max_s": 0.0034674559719860554, "train/phase_time/post_backward_finish_s": 0.0033884160220623016, "train/phase_time/reduce_max_s": 0.011597472243010998, "train/phase_time/reduce_s": 0.011492432095110416, "train/phase_time/rollout_max_s": 27.180543899536133, "train/phase_time/rollout_s": 26.007719039916992, "train/phase_time/sync_max_s": 3.608093500137329, "train/phase_time/sync_s": 3.6079049110412598, "train/phase_time/unaccounted_max_s": 0.02540956810116768, "train/phase_time/unaccounted_s": 0.024922475218772888, "train/parallelism/dp_size": 2.0, "train/advantage/net_token_mass": -0.02703137882053852, "train/advantage/negative_only_mass": 0.0, "train/advantage/token_mass_scale": 0.9473601579666138, "train/reward": 0.7235416769981384, "train/reward_std": 0.46072325110435486, "train/reward/within_group_std": 0.33301228284835815, "train/sampling/is_correction_active": 1.0, "train/sampling/is_weights_from_loss_forward": 0.0, "train/logps/advantage_cov": -0.000984352664090693, "train/sampling/degenerate_group_frac": 0.1666666716337204, "train/sampling/invalid_episode_frac": 0.0, "train/sampling/is_correction_coverage": 0.7289165258407593, "train/sampling/is_ess_frac": 0.9988267421722412, "train/sampling/is_masked_frac": 0.0, "train/sampling/is_ratio_extreme_frac": 4.3960553739452735e-05, "train/sampling/is_ratio_max": 2.4911820888519287, "train/sampling/is_ratio_mean": 1.000103235244751, "train/sampling/logratio_mean": -0.0004705318424385041, "train/sampling/sampler_certain_frac": 0.2933824956417084, "train/sampling/untrainable_rows_frac": 0.0, "train/sampling/untrainable_rows_trained_frac": 0.0, "train/sampling/untrainable_turns_rowless_frac": 0.0, "train/sampling/zero_gradient_round": 0.0, "train/episode/truncation_alarm": 0.0, "train/async/mean_rollout_latency": 10.637578010559082, "train/async/requests_expired_in_sync": 0.0, "train/episode/context_overflow": 0.0, "train/episode/empty_turns": 0.0, "train/episode/error_rate": 0.0, "train/episode/generation_tokens": 2012.0208740234375, "train/episode/generation_tokens_max": 5264.0, "train/episode/generation_tokens_p90": 4485.0, "train/episode/length_cutoff_in_call_turns": 0.0, "train/episode/length_cutoff_turns": 0.0, "train/episode/natural_termination_rate": 0.9791666865348816, "train/episode/reasoning_cjk_rate": 0.0, "train/episode/sandbox_agent_fault": 0.0, "train/episode/sandbox_infra_fault": 0.0, "train/episode/tool_calls": 0.0, "train/episode/truncation_rate": 0.02083333395421505, "train/episode/turns": 2.1041667461395264, "train/logps/sampling_mean": -0.23098640143871307, "train/reward/composition_residue": 0.0, "train/reward/objective": 0.7083333134651184, "train/reward/turn_shaping": 0.015208333730697632, "train/entropy": 0.2594279944896698, "train/clip_ratio/low_mean": 0.0, "train/clip_ratio/high_mean": 0.0, "train/clip_ratio/region_mean": 0.0, "train/clip_ratio/low_min": 0.0, "train/clip_ratio/high_max": 0.0, "train/step_time": 51.83687973022461, "train/epoch": 0.005152425728738308, "train/train_runtime": 1003.8842163085938, "train/train_samples_per_second": 0.5740000009536743, "train/train_steps_per_second": 0.012000000104308128, "train/total_flos": 0.0, "train/train_loss": -7.500905674362457e-09}
-[rl_metrics] RESULT {"samples_per_second_per_gpu": 0.21343769717569328, "seconds_per_sync": 3.614516854286194, "reward_window_mean": 0.7213750213384629}
-BASELINE_RL_METRICS {"method": "grpo-environmental", "num_steps": 12, "measured_from_step": 3, "step_wall_s": [null, 72.06364464759827, 76.59848809242249, 134.59337449073792, 90.42466235160828, 79.08460402488708, 70.388418674469, 60.603110551834106, 63.94137239456177, 51.760807275772095, 66.68435406684875, 55.55408334732056], "samples_per_step": 48, "steady_wall_s": 749.633275270462, "steady_samples": 480, "cluster_samples_per_second": 0.6403130915270798, "samples_per_second_per_gpu": 0.21343769717569328, "gpus": 3, "rewards": [0.24916665256023407, 0.6866666674613953, 0.8102083206176758, 0.4962500035762787, 0.578125, 0.799375057220459, 0.8014583587646484, 0.8102083206176758, 0.7404167056083679, 0.7404167056083679, 0.7137500643730164, 0.7235416769981384], "reward_window_mean": 0.7213750213384629, "gap_key": "sampling/logratio_mean", "logprob_gaps": [0.0007617351948283613, 0.0007104843389242887, 0.0007094230968505144, 0.0006544283241964877, 0.0005496592493727803, 0.0006357796955853701, 0.0006420481950044632, 0.0006803287542425096, 0.0006453409441746771, 0.0005619524163194001, 0.00040775391971692443, 0.0004705318424385041], "logprob_gap_window_mean": 0.0005957246437901631, "length_key": "episode/generation_tokens", "generation_lengths": [4892.6875, 2565.604248046875, 3233.645751953125, 5586.58349609375, 4823.125, 3408.0625, 2883.9375, 2960.0, 2903.666748046875, 2452.583251953125, 3455.208251953125, 2012.0208740234375], "generation_length_window_mean": 3371.883337402344, "sync_s": [3.719599962234497, 3.6144278049468994, 3.7006866931915283, 3.6883888244628906, 3.6738548278808594, 3.6238129138946533, 3.6038036346435547, 3.6209402084350586, 3.602170467376709, 3.6003079414367676, 3.603196859359741, 3.608093500137329], "first_sync_s": 3.719599962234497, "seconds_per_sync": 3.614516854286194, "rollouts_per_step": [48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0, 48.0], "losses": [-8.381903171539307e-09, -5.122274160385132e-09, -9.313225746154785e-10, -2.3283064365386963e-08, 2.0489096641540527e-08, -1.862645149230957e-08, -1.7251295503228903e-08, 1.0826624929904938e-08, -2.9802322387695312e-08, 3.725290298461914e-09, -1.234002411365509e-08, -9.313225746154785e-09], "grad_norms": [0.375, 0.466796875, 0.419921875, 0.28515625, 0.310546875, 0.390625, 0.6875, 0.57421875, 0.61328125, 0.263671875, 0.326171875, 1.1171875], "training_args": {"per_device_train_batch_size": 1, "num_train_epochs": 3.0, "max_steps": 12, "learning_rate": 5e-06, "lr_scheduler_type": "constant", "lr_scheduler_kwargs": null, "warmup_steps": 0, "optim": "adamw_torch_fused", "optim_args": null, "weight_decay": 0.0, "adam_beta1": 0.9, "adam_beta2": 0.999, "adam_epsilon": 1e-08, "optim_target_modules": null, "gradient_accumulation_steps": 24, "average_tokens_across_devices": true, "max_grad_norm": 1.0, "label_smoothing_factor": 0.0, "bf16": true, "fp16": false, "bf16_full_eval": false, "fp16_full_eval": false, "tf32": null, "activation_checkpointing": true, "activation_checkpointing_kwargs": {"use_reentrant": false}, "gradient_checkpointing": true, "gradient_checkpointing_kwargs": {"use_reentrant": false}, "torch_compile": false, "torch_compile_backend": null, "torch_compile_mode": null, "use_liger_kernel": false, "liger_kernel_config": null, "use_cache": false, "neftune_noise_alpha": null, "torch_empty_cache_steps": null, "auto_find_batch_size": false, "logging_strategy": "steps", "logging_steps": 1, "logging_first_step": true, "log_on_each_node": true, "logging_nan_inf_filter": false, "include_num_input_tokens_seen": "no", "log_level": "passive", "log_level_replica": "warning", "disable_tqdm": false, "report_to": ["tensorboard"], "project": "huggingface", "trackio_space_id": null, "trackio_bucket_id": null, "trackio_static_space_id": null, "eval_strategy": "no", "eval_steps": null, "eval_delay": 0, "per_device_eval_batch_size": 1, "prediction_loss_only": false, "eval_on_start": false, "eval_do_concat_batches": true, "eval_use_gather_object": false, "eval_accumulation_steps": null, "include_for_metrics": [], "batch_eval_metrics": false, "save_only_model": false, "save_strategy": "no", "save_steps": 500, "save_on_each_node": false, "save_total_limit": null, "enable_jit_checkpoint": false, "push_to_hub": false, "hub_token": "<HUB_TOKEN>", "hub_private_repo": null, "hub_model_id": null, "hub_strategy": "every_save", "hub_always_push": false, "hub_revision": null, "load_best_model_at_end": false, "metric_for_best_model": null, "greater_is_better": null, "ignore_data_skip": false, "restore_callback_states_from_checkpoint": false, "full_determinism": false, "seed": 42, "data_seed": 42, "use_cpu": false, "accelerator_config": {"split_batches": false, "dispatch_batches": null, "even_batches": true, "use_seedable_sampler": true, "non_blocking": true, "gradient_accumulation_kwargs": null}, "parallelism_config": null, "dataloader_drop_last": false, "dataloader_num_workers": 0, "dataloader_pin_memory": true, "dataloader_persistent_workers": false, "dataloader_prefetch_factor": null, "dataloader_multiprocessing_context": null, "dataloader_in_order": true, "remove_unused_columns": false, "label_names": null, "train_sampling_strategy": "random", "length_column_name": "length", "ddp_find_unused_parameters": null, "ddp_bucket_cap_mb": null, "ddp_broadcast_buffers": null, "ddp_static_graph": null, "ddp_backend": null, "ddp_timeout": 1800, "fsdp": "", "fsdp_config": null, "deepspeed": null, "debug": [], "skip_memory_metrics": true, "do_train": false, "do_eval": false, "do_predict": false, "resume_from_checkpoint": null, "local_rank": -1, "model_init_kwargs": null, "trust_remote_code": false, "router_aux_loss_coef": 0.0, "disable_dropout": true, "cast_lm_head_to_fp32": false, "num_generations": 8, "num_generations_eval": null, "max_completion_length": 8192, "ds3_gather_for_generation": true, "shuffle_dataset": true, "pad_to_multiple_of": null, "generation_batch_size": 48, "steps_per_generation": 24, "temperature": 1.0, "top_p": 1.0, "top_k": 0, "min_p": null, "generation_kwargs": null, "chat_template_kwargs": null, "repetition_penalty": 1.0, "cache_implementation": null, "use_vllm": false, "vllm_mode": "colocate", "vllm_model_impl": "vllm", "vllm_enable_sleep_mode": false, "vllm_structured_outputs_regex": null, "vllm_server_base_url": null, "vllm_server_host": "0.0.0.0", "vllm_server_port": 8000, "vllm_server_timeout": 240.0, "vllm_group_port": 51216, "vllm_gpu_memory_utilization": 0.3, "vllm_max_model_length": null, "vllm_tensor_parallel_size": 1, "beta": 0.0, "num_iterations": 1, "epsilon": 0.2, "delta": null, "epsilon_high": null, "sapo_temperature_neg": 1.05, "sapo_temperature_pos": 1.0, "vespo_k_pos": 2.0, "vespo_lambda_pos": 3.0, "vespo_k_neg": 3.0, "vespo_lambda_neg": 2.0, "importance_sampling_level": "token", "reward_weights": [1.0], "multi_objective_aggregation": "sum_then_normalize", "scale_rewards": "batch", "loss_type": "dapo", "mask_truncated_completions": false, "sync_ref_model": false, "ref_model_mixup_alpha": 0.6, "ref_model_sync_steps": 512, "top_entropy_quantile": 1.0, "entropy_coef": 0.0, "use_adaptive_entropy": false, "entropy_coef_min": 0.0, "entropy_coef_max": 1.0, "entropy_coef_delta": 0.005, "entropy_target": 0.2, "max_tool_calling_iterations": null, "vllm_importance_sampling_correction": true, "vllm_importance_sampling_mode": "sequence_mask", "vllm_importance_sampling_clip_max": 3.0, "vllm_importance_sampling_clip_min": null, "off_policy_mask_threshold": null, "use_bias_correction_kl": true, "log_completions": false, "log_multimodal": true, "num_completions_to_print": null, "log_unique_prompts": false, "log_completions_hub_repo": null, "use_transformers_continuous_batching": false, "transformers_continuous_batching_config": null, "use_transformers_paged": false, "vllm_importance_sampling_cap": null}, "config_sha256": "755453598870a2f40fb4467a9577b82851dbe4269cb2dcda46253243f560f5ce", "halo_commit": "db5cca3f2f529557a50dc9c76d116469dfbbdb32", "kit_sha256": {"scripts/benchmarks/reference/rl_metrics.py": "42f6de184b6e1bc6ca88806fdbfbe95035e30c7a191ad3b22b329425c3470f65"}}
-Hint: If the job is still running, use `hf jobs logs -f 6b10ebff219d723235d5bbb3` to stream new logs until it completes.
