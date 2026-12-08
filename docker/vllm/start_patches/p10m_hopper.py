@@ -152,15 +152,12 @@ def _p10m_down_tma_kl_t1_kernel(
     act_ptr, w2_desc, y_ptr, ecount_ptr, epairs_ptr, erw_ptr, bexp_ptr, boff_ptr, meta_ptr,
     N, K, cap, stride_am, stride_ym,
     BM: tl.constexpr, BO: tl.constexpr, BK2: tl.constexpr, BPE: tl.constexpr,
-    STAGES: tl.constexpr, GRID_SWAP: tl.constexpr, PDL: tl.constexpr, LATE_PDL: tl.constexpr = True,
+    STAGES: tl.constexpr, GRID_SWAP: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
-    if not LATE_PDL:
-        C.gdc_launch(PDL)
     b, g = (tl.program_id(0), tl.program_id(1)) if GRID_SWAP else (tl.program_id(1), tl.program_id(0))
     C.gdc_wait(PDL)
     if b >= tl.load(meta_ptr):
-        if LATE_PDL:
-            C.gdc_launch(PDL)
+        C.gdc_launch(PDL)
         return
     e = tl.load(bexp_ptr + b)
     cnt = tl.load(ecount_ptr + e)
@@ -182,8 +179,7 @@ def _p10m_down_tma_kl_t1_kernel(
         w = w2_desc.load([r0, n0])
         at = tl.load(a_rows + (n0 + offs_k)[:, None], mask=((n0 + offs_k) < N)[:, None] & live[None, :], other=0.0, eviction_policy="evict_last")  # fmt: skip
         acc = tl.dot(w, at, acc)
-    if LATE_PDL:
-        C.gdc_launch(PDL)
+    C.gdc_launch(PDL)
     tl.store(y_cols + (o0 + offs_bo)[:, None], (acc * routed[None, :]).to(tl.bfloat16), mask=live[None, :], eviction_policy="evict_last")  # fmt: skip
 
 
@@ -427,7 +423,7 @@ def run(
         _p10m_down_tma_kl_t1_kernel[grid_dn](
             act, w2_td, y_buf, ecount, epairs, erw, bexp, boff, meta, n, k, cap, act.stride(0), y_buf.stride(0),
             BM=bm, BO=bo, BK2=bk2, BPE=bpe, STAGES=kl_stages, GRID_SWAP=dn_swap,
-            PDL=use_gdc, LATE_PDL=True, num_warps=4, num_stages=kl_stages, **dep,
+            PDL=use_gdc, num_warps=4, num_stages=kl_stages, **dep,
         )  # fmt: skip
     else:
         bo_fb = 64

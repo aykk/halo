@@ -49,20 +49,31 @@ def _prefetch_l2(base_ptr, start, count, BLOCK: tl.constexpr):
 def _p10d_fused_gate_up_act_tma_kernel(
     x_desc, w13_desc, act_ptr, M, N, K, stride_am,
     BETA: tl.constexpr, KAPPA: tl.constexpr, BH: tl.constexpr, BK: tl.constexpr,
-    MP: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
+    MP: tl.constexpr, STAGES: tl.constexpr, X_FIRST: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
     rg = tl.program_id(0) * BH
     ru = rg + N
-    ag = tl.zeros([BH, MP], dtype=tl.float32)
-    au = tl.zeros([BH, MP], dtype=tl.float32)
-    for k0 in tl.range(0, K, BK, num_stages=STAGES):
-        xt = tl.trans(x_desc.load([0, k0]))
-        ag = tl.dot(w13_desc.load([rg, k0]), xt, ag)
-        au = tl.dot(w13_desc.load([ru, k0]), xt, au)
-    act = (_gelu_tanh_f32(C.to_bf16_f32(ag), BETA, KAPPA) * C.to_bf16_f32(au)).to(tl.bfloat16)
-    offs_r, offs_m = rg + tl.arange(0, BH), tl.arange(0, MP)
-    tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], tl.trans(act), mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
+    if X_FIRST:
+        ag = tl.zeros([MP, BH], dtype=tl.float32)
+        au = tl.zeros([MP, BH], dtype=tl.float32)
+        for k0 in tl.range(0, K, BK, num_stages=STAGES):
+            x = x_desc.load([0, k0])
+            ag = tl.dot(x, tl.trans(w13_desc.load([rg, k0])), ag)
+            au = tl.dot(x, tl.trans(w13_desc.load([ru, k0])), au)
+        act = (_gelu_tanh_f32(C.to_bf16_f32(ag), BETA, KAPPA) * C.to_bf16_f32(au)).to(tl.bfloat16)
+        offs_m, offs_r = tl.arange(0, MP), rg + tl.arange(0, BH)
+        tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], act, mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
+    else:
+        ag = tl.zeros([BH, MP], dtype=tl.float32)
+        au = tl.zeros([BH, MP], dtype=tl.float32)
+        for k0 in tl.range(0, K, BK, num_stages=STAGES):
+            xt = tl.trans(x_desc.load([0, k0]))
+            ag = tl.dot(w13_desc.load([rg, k0]), xt, ag)
+            au = tl.dot(w13_desc.load([ru, k0]), xt, au)
+        act = (_gelu_tanh_f32(C.to_bf16_f32(ag), BETA, KAPPA) * C.to_bf16_f32(au)).to(tl.bfloat16)
+        offs_r, offs_m = rg + tl.arange(0, BH), tl.arange(0, MP)
+        tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], tl.trans(act), mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
 
 
 @triton.jit(do_not_specialize=["M"])
@@ -219,13 +230,15 @@ def run(
 
     if _can_use_tma(x, w13, w2, bk):
         x_td = C.TensorDescriptor.from_tensor(x, block_shape=[mp, bk])
-        w13_td = C.get_tma_desc(w13, (bn1, bk))
         if s == 1 and pf == 0 and n % 8 == 0:
             st_ov = 4
-            _p10d_fused_gate_up_act_tma_kernel[(triton.cdiv(n, bn1),)](
+            use_xf = mp >= 64 and n % 32 == 0
+            bh = 32 if use_xf else bn1
+            w13_td = C.get_tma_desc(w13, (bh, bk))
+            _p10d_fused_gate_up_act_tma_kernel[(triton.cdiv(n, bh),)](
                 x_td, w13_td, act, m, n, k, act.stride(0),
-                BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BH=bn1, BK=bk, MP=mp, STAGES=st_ov, PDL=use_gdc,
-                num_warps=4, num_stages=st_ov,
+                BETA=C.GELU_BETA, KAPPA=C.GELU_KAPPA, BH=bh, BK=bk, MP=mp, STAGES=st_ov,
+                X_FIRST=use_xf, PDL=use_gdc, num_warps=4, num_stages=st_ov,
             )  # fmt: skip
             a_td = C.TensorDescriptor.from_tensor(act, block_shape=[mp, br])
             w2_td = C.get_tma_desc(w2, (bo, br))
@@ -235,6 +248,7 @@ def run(
                 num_warps=4, num_stages=st_ov, **dep,
             )  # fmt: skip
             return out
+        w13_td = C.get_tma_desc(w13, (bn1, bk))
         part = torch.empty((s, m, two_n), dtype=torch.float32, device=x.device)
         total = w2.numel()
         share = triton.cdiv(triton.cdiv(total, 64), slabs * s) * 64
