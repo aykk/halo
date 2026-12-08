@@ -6,10 +6,11 @@ from collections.abc import Sequence
 
 import torch
 
+from halo.env import weight_sync_packed_buffer_mb, weight_sync_zero_copy
 from halo.weight_sync.transport.bounded_waits import CHUNK_SYNC_TIMEOUT_S, bounded_stream_sync
 from halo.weight_sync.transport.pynccl import PyNcclCommunicator
 
-PACKED_BUFFER_BYTES = 1024 * 1024 * 1024
+PACKED_BUFFER_BYTES = weight_sync_packed_buffer_mb() << 20
 PACKED_NUM_BUFFERS = 2
 
 
@@ -49,6 +50,8 @@ def pack_tensors(tensors: Sequence[torch.Tensor], buffer_size_bytes: int = PACKE
         if size > buffer_size_bytes:
             groups.append([])
             size = 0
+    if weight_sync_zero_copy():
+        return [group[0] if len(group) == 1 else torch.cat(group, dim=0) for group in groups if group]
     return [torch.cat(group, dim=0) for group in groups if group]
 
 

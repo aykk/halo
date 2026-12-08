@@ -128,6 +128,23 @@ def weight_sync_dense_gather_ahead() -> int:
     return env_non_negative_int("HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD", 0)
 
 
+def weight_sync_zero_copy() -> bool:
+    """Whether RL weight sync passes freshly gathered tensors as owned snapshots, skips single-tensor ``torch.cat``
+    in packed broadcast, and overlaps expert hub-layout transposes on the gather side stream; unset keeps base."""
+    return env_flag("HALO_WEIGHT_SYNC_ZERO_COPY")
+
+
+def weight_sync_packed_buffer_mb() -> int:
+    """Packed broadcast buffer flush threshold in MiB (negotiated with vLLM on init); unset keeps the 1024 MiB base."""
+    return env_positive_int("HALO_WEIGHT_SYNC_PACKED_BUFFER_MB", 1024)
+
+
+def weight_sync_skip_unchanged_media() -> bool:
+    """Whether RL weight sync skips multimodal tower parameters (vision/audio) that no rank ever invoked in forward;
+    unset pushes every dense parameter as the base does."""
+    return env_flag("HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA")
+
+
 _VALID_SYNC_TOPOLOGIES = frozenset({"auto", "single_group", "per_server"})
 
 

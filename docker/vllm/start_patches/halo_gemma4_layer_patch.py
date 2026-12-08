@@ -16,6 +16,8 @@ MAX_DECODE_M = 128
 P10D_CONFIG, P10D_OVERLAP_CONFIG, P10M_CONFIG = p10d_hopper.CONFIGS[0], p10d_hopper.OVERLAP_CONFIG, p10m_hopper.CONFIGS[0]  # fmt: skip
 LAYER_TOLERANCE = 2e-2
 _DISABLE_OVERLAP = C.env_flag("HALO_DISABLE_MOE_OVERLAP")
+_DISABLE_FAST_RELOAD = C.env_flag("HALO_DISABLE_FAST_RELOAD")
+_FAST_RELOAD_APPLIED = False
 STATE: dict = {"fused": 0, "attn_fused": 0, "stock": 0}
 _SHADOW = C.Shadow("layer", STATE, tol=LAYER_TOLERANCE, first=300, every=20, report_every=100, extra_fn=lambda: f" attn {STATE['attn_fused']}")  # fmt: skip
 SHADOW, report = _SHADOW.data, _SHADOW.report
@@ -189,8 +191,115 @@ def _configure_tp2_allreduce() -> None:
         pass
 
 
+def _install_fast_weight_reload() -> None:
+    """Vectorize 3D fused expert loading (11,520 Python calls -> 60-90 GPU copies across 30 Gemma 4 layers) and skip
+    meta-device roundtrips for unquantized layers during RL weight sync (opt-out: HALO_DISABLE_FAST_RELOAD=1)."""
+    global _FAST_RELOAD_APPLIED
+    if _DISABLE_FAST_RELOAD or _FAST_RELOAD_APPLIED:
+        return
+    _FAST_RELOAD_APPLIED = True
+    try:
+        from vllm.model_executor.layers.fused_moe.routed_experts import RoutedExperts
+
+        orig_load = RoutedExperts.load_weights
+
+        def fast_load_weights(self, weights):
+            qm_name = type(getattr(self, "quant_method", None)).__name__
+            cfg = self.moe_config
+            if not (
+                self.quant_config is None
+                and qm_name == "UnquantizedFusedMoEMethod"
+                and not cfg.use_ep
+                and cfg.num_experts == cfg.num_logical_experts
+                and self.expert_map_manager.num_fused_shared_experts == 0
+                and cfg.is_act_and_mul
+            ):
+                yield from orig_load(self, weights)
+                return
+            tp_size, tp_rank = cfg.tp_size, cfg.tp_rank
+            fallback = []
+            for expert_name, loaded_weight in weights:
+                if loaded_weight.dim() == 3:
+                    w = self._orient_fused_weight(loaded_weight, self.is_fused_checkpoint_transposed)
+                    if (expert_name == "gate_up_proj" or expert_name.endswith(".gate_up_proj")) and hasattr(self, "w13_weight"):  # fmt: skip
+                        p = self.w13_weight
+                        if (
+                            not getattr(p, "is_transposed", False)
+                            and w.dtype == p.dtype
+                            and w.shape[0] == p.shape[0]
+                            and w.shape[2] == p.shape[2]
+                            and w.shape[1] == p.shape[1] * tp_size
+                        ):
+                            if tp_size == 1:
+                                p.data.copy_(w)
+                            else:
+                                n_tp, n_full = p.shape[1] // 2, w.shape[1] // 2
+                                off = tp_rank * n_tp
+                                p.data[:, :n_tp, :].copy_(w[:, off : off + n_tp, :])
+                                p.data[:, n_tp:, :].copy_(w[:, n_full + off : n_full + off + n_tp, :])
+                            yield "w13_weight"
+                            continue
+                    elif (expert_name == "down_proj" or expert_name.endswith(".down_proj")) and hasattr(self, "w2_weight"):  # fmt: skip
+                        p = self.w2_weight
+                        if (
+                            not getattr(p, "is_transposed", False)
+                            and w.dtype == p.dtype
+                            and w.shape[0] == p.shape[0]
+                            and w.shape[1] == p.shape[1]
+                            and w.shape[2] == p.shape[2] * tp_size
+                        ):
+                            if tp_size == 1:
+                                p.data.copy_(w)
+                            else:
+                                n_tp = p.shape[2]
+                                off = tp_rank * n_tp
+                                p.data.copy_(w[:, :, off : off + n_tp])
+                            yield "w2_weight"
+                            continue
+                fallback.append((expert_name, loaded_weight))
+            if fallback:
+                yield from orig_load(self, fallback)
+
+        RoutedExperts.load_weights = fast_load_weights
+        halo_start_patches.say("layer installed vectorized RoutedExperts.load_weights")
+    except Exception as exc:
+        halo_start_patches.say(f"layer vectorized RoutedExperts.load_weights skipped: {exc}")
+
+    try:
+        from vllm.model_executor.layers.attention import is_deferred_attention_layer
+        from vllm.model_executor.model_loader.reload import layerwise
+
+        unquant_qms = frozenset({"UnquantizedLinearMethod", "UnquantizedEmbeddingMethod", "UnquantizedFusedMoEMethod"})
+        orig_restore = layerwise.restore_layer_on_meta
+        orig_wrap = layerwise.initialize_online_processing
+
+        def _is_inplace_unquant(layer) -> bool:
+            if is_deferred_attention_layer(layer):
+                return False
+            qm = getattr(layer, "quant_method", None)
+            return qm is None or type(qm).__name__ in unquant_qms
+
+        def fast_restore(layer, info):
+            if _is_inplace_unquant(layer):
+                return
+            return orig_restore(layer, info)
+
+        def fast_wrap(layer):
+            if _is_inplace_unquant(layer):
+                return
+            return orig_wrap(layer)
+
+        layerwise.restore_layer_on_meta = fast_restore
+        layerwise.initialize_online_processing = fast_wrap
+        halo_start_patches.say("layer installed in-place unquantized layerwise reload")
+    except Exception as exc:
+        halo_start_patches.say(f"layer in-place unquantized layerwise reload skipped: {exc}")
+
+
 def apply(module) -> None:
     from vllm.distributed import tensor_model_parallel_all_reduce
+
+    _install_fast_weight_reload()
 
     stock_model_init = module.Gemma4Model.__init__
     stock_attn_fwd = module.Gemma4Attention.forward

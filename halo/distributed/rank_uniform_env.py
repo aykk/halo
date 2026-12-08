@@ -29,6 +29,8 @@ from halo.env import (
     uncheckpointed_bin_tokens,
     weight_sync_dense_gather_ahead,
     weight_sync_gather_ahead,
+    weight_sync_skip_unchanged_media,
+    weight_sync_zero_copy,
 )
 from halo.model_loading.dtype import resolved_float32_matmul_precision
 from halo.models.attention.sdpa_flex_sliding import flex_sliding_enabled
@@ -70,6 +72,8 @@ def rank_uniform_settings() -> dict[str, object]:
         "HALO_FSDP_PREFETCH_DEPTH": fsdp_prefetch_depth(),
         "HALO_WEIGHT_SYNC_GATHER_AHEAD": weight_sync_gather_ahead(),
         "HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD": weight_sync_dense_gather_ahead(),
+        "HALO_WEIGHT_SYNC_ZERO_COPY": weight_sync_zero_copy(),
+        "HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA": weight_sync_skip_unchanged_media(),
         "HALO_WEIGHT_SYNC_PARITY_PROBE": resolve_parity_probe_mode(),
     }
 
@@ -101,8 +105,8 @@ def agree_rank_uniform_env() -> None:
         "HALO_PREFIX_TREE_PACKING whether packed GRPO rounds deduplicate shared prefixes into DFS pre-order trees, "
         "HALO_SKIP_ZERO_LOSS_NO_GRAD whether a rank skips zero-loss rows in the packed no-grad plan, "
         "HALO_FSDP_PREFETCH_DEPTH how many decoder-layer FSDP2 units each rank prefetches ahead, "
-        "HALO_WEIGHT_SYNC_GATHER_AHEAD / HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD the order in which the RL weight sync "
-        "issues its expert and dense gathers, "
+        "HALO_WEIGHT_SYNC_GATHER_AHEAD / HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD / HALO_WEIGHT_SYNC_ZERO_COPY / "
+        "HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA the collectives and staging the RL weight sync runs, "
         "HALO_WEIGHT_SYNC_PARITY_PROBE whether a rank runs the first push's probe forward, and the rest are wire "
         "parameters shared by both ends of the all-to-all.",
     )

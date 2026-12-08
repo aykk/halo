@@ -12,6 +12,7 @@ from typing import ClassVar
 import torch
 
 from halo.distributed.expert_parallel.config import EPConfig
+from halo.env import weight_sync_zero_copy
 from halo.models.introspection.param_roles import persistent_buffers
 from halo.models.moe.expert_layout import ExpertLayout, to_hub_expert_tensors
 from halo.models.moe.expert_lora_spec import expert_lora_delta
@@ -32,11 +33,13 @@ class ExpertGather:
         *,
         device: torch.device | str,
         ready: torch.cuda.Event | None,
+        already_hub: bool = False,
     ):
         self._layout = layout
         self._gathered = gathered
         self._device = device
         self._ready = ready
+        self._already_hub = already_hub
 
     def finish(self) -> dict:
         """The hub-layout tensors on ``device``; ``{}`` where nothing was retained."""
@@ -46,7 +49,9 @@ class ExpertGather:
             stream.wait_event(self._ready)
             for tensor in gathered.values():
                 tensor.record_stream(stream)
-        return to_hub_expert_tensors(self._layout, gathered, device=self._device) if gathered else {}
+        if not gathered:
+            return {}
+        return gathered if self._already_hub else to_hub_expert_tensors(self._layout, gathered, device=self._device)
 
 
 class EPGatherMixin:
@@ -160,11 +165,15 @@ class EPGatherMixin:
                     local[attr] = (local[attr].float() + delta).to(local[attr].dtype)
             gathered = self.gather_expert_tensors(local, retain=retain, dst=dst)
             del local
+            already_hub = False
+            if gathered and stream is not None and weight_sync_zero_copy() and torch.device(device).type == "cuda":
+                gathered = to_hub_expert_tensors(layout, gathered, device=device)
+                already_hub = True
             ready = None
             if stream is not None:
                 ready = torch.cuda.Event()
                 ready.record(stream)
-        return ExpertGather(layout, gathered, device=device, ready=ready)
+        return ExpertGather(layout, gathered, device=device, ready=ready, already_hub=already_hub)
 
     def gather_expert_state_dict(
         self,

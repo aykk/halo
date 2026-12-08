@@ -20,11 +20,18 @@ from halo.distributed.expert_parallel.moe_layer.layer import EPMoELayerBase, nam
 from halo.distributed.fsdp import reshard_fsdp2_modules
 from halo.distributed.lora_fold import lora_folded_data
 from halo.distributed.tensor_parallel.plain_params import hand_sliced_suffixes, iter_hand_sliced_full
-from halo.env import env_flag, weight_sync_dense_gather_ahead, weight_sync_gather_ahead
+from halo.env import (
+    env_flag,
+    weight_sync_dense_gather_ahead,
+    weight_sync_gather_ahead,
+    weight_sync_skip_unchanged_media,
+    weight_sync_zero_copy,
+)
 from halo.model_loading.dtype import has_packed_quantized_params
 from halo.models.attention.gpt_oss_sinks import SinksPolicy, neutralized_gpt_oss_sinks, stamped_sinks_policy
 from halo.models.fp8_rollout import Fp8RolloutPlan, RolloutWeightPrecision, fp8_rollout_refusal
 from halo.models.introspection.config_access import config_model_types, get_config_field, text_config
+from halo.models.introspection.module_tree import media_module_names
 from halo.models.introspection.unwrapping import (
     base_transformers_model,
     plain_peft_param_name,
@@ -40,9 +47,9 @@ from halo.models.moe.config_fields import has_routed_experts
 from halo.models.moe.family_specs import find_moe_family_spec, moe_family_spellings
 from halo.models.peft_adapters import LoraFolds, adapted_tied_embeddings, lora_fold_targets
 from halo.runtime.collectives import collective_side_stream
-from halo.runtime.consensus import DeferredRankFailure, barrier_on_exit
+from halo.runtime.consensus import DeferredRankFailure, barrier_on_exit, rank_max
 from halo.runtime.dtensor import materialize_dtensor
-from halo.runtime.ranks import is_global_main_process
+from halo.runtime.ranks import has_process_group, is_global_main_process
 from halo.weight_sync.chunking import WEIGHT_SYNC_CHUNK_BYTES
 from halo.weight_sync.registry import resolve_weight_sync_client
 
@@ -64,13 +71,55 @@ class WeightSyncSender(Protocol):
     def abort_weight_update(self) -> None: ...
 
 
+_MEDIA_USED_ATTR = "_halo_weight_sync_media_used"
+_MEDIA_HOOKED_ATTR = "_halo_weight_sync_media_hooked"
+
+
+def _mark_media_used(module: torch.nn.Module, _args) -> None:
+    setattr(module, _MEDIA_USED_ATTR, True)
+
+
+def install_media_usage_hooks(model: torch.nn.Module) -> None:
+    """Track whether any multimodal tower (vision/audio) ever executed a forward pass so
+    ``HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA=1`` can skip gathering and broadcasting provably unchanged towers."""
+    for name in media_module_names(model):
+        module = model.get_submodule(name)
+        if getattr(module, _MEDIA_HOOKED_ATTR, False):
+            continue
+        setattr(module, _MEDIA_USED_ATTR, False)
+        setattr(module, _MEDIA_HOOKED_ATTR, True)
+        module.register_forward_pre_hook(_mark_media_used)
+
+
+def _unchanged_media_prefixes(model: torch.nn.Module, folds: LoraFolds) -> tuple[str, ...]:
+    """COLLECTIVE when ``HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA`` is enabled: media module prefixes that no rank ever
+    invoked in forward and that carry no LoRA fold target."""
+    if not weight_sync_skip_unchanged_media():
+        return ()
+    names = media_module_names(model)
+    if not names:
+        return ()
+    local_used: list[int] = []
+    for name in names:
+        module = model.get_submodule(name)
+        # Default True when hooks were not installed (e.g. standalone push without trainer init).
+        used = bool(getattr(module, _MEDIA_USED_ATTR, True)) or any(id(p) in folds for p in module.parameters())
+        local_used.append(int(used))
+    world_used = rank_max(local_used) if has_process_group() else local_used
+    return tuple(name for name, used in zip(names, world_used, strict=True) if not used)
+
+
 def _dense_params(
-    model: torch.nn.Module, ep_layers: dict[str, EPMoELayerBase]
+    model: torch.nn.Module,
+    ep_layers: dict[str, EPMoELayerBase],
+    skip_prefixes: tuple[str, ...] = (),
 ) -> Iterator[tuple[str, torch.nn.Parameter]]:
-    """All but the EP experts and the hand-sliced TP shards, which are not DTensors and go gathered through the
-    drain."""
+    """All but the EP experts, the hand-sliced TP shards (which are not DTensors and go gathered through the drain),
+    and any provably unchanged media prefixes skipped under ``HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA``."""
     hand_sliced = hand_sliced_suffixes(model)
     for name, param in model.named_parameters():
+        if skip_prefixes and any(name == p or name.startswith(p + ".") for p in skip_prefixes):
+            continue
         expert = any(
             name.startswith(root + ".") and layer.is_expert_param(name[len(root) + 1 :])
             for root, layer in ep_layers.items()
@@ -399,6 +448,8 @@ def reject_unsyncable_model(
     config = getattr(unwrap_framework_wrappers(model), "config", None)
     _reject_unquantizable_rollout(config, backend, precision)
     _reject_balancing_state(model)
+    if weight_sync_skip_unchanged_media():
+        install_media_usage_hooks(model)
 
 
 class _HubForwarder:
@@ -425,14 +476,16 @@ class _HubForwarder:
         self._conversions = export_conversions(self._model)
         self._renamings, self._converters = reversed_export_transforms(self._conversions)
 
-    def send(self, name: str, tensor: torch.Tensor, *, bounded: bool = True) -> None:
-        """``bounded=False`` for a tensor the caller keeps alive and flushes itself, whose hold adds no bytes."""
-        self._guard.run(partial(self._forward, name, tensor, bounded))
+    def send(self, name: str, tensor: torch.Tensor, *, bounded: bool = True, owned: bool = False) -> None:
+        """``bounded=False`` for a tensor the caller keeps alive and flushes itself, whose hold adds no bytes.
+        ``owned=True`` marks a freshly materialized tensor with no other live alias so zero-copy staging can skip
+        duplicating it."""
+        self._guard.run(partial(self._forward, name, tensor, bounded, owned))
 
     def flush(self) -> None:
         self._guard.run(self._revert_held)
 
-    def _forward(self, name: str, tensor: torch.Tensor, bounded: bool) -> None:
+    def _forward(self, name: str, tensor: torch.Tensor, bounded: bool, owned: bool) -> None:
         for layer_name, layer in self._ep_layers.items():
             prefix = f"{layer_name}."
             if name.startswith(prefix):
@@ -443,11 +496,11 @@ class _HubForwarder:
             if name is None:
                 return
         if not self._conversions:
-            self._emit(name, tensor)
+            self._emit(name, tensor, owned=owned)
             return
         renamed, claimed_by = rename_source_key(name, self._renamings, self._converters, reverse=True)
         if claimed_by is None:
-            self._emit(renamed, tensor)
+            self._emit(renamed, tensor, owned=owned)
             return
         self._held[name] = tensor
         if not bounded:
@@ -467,17 +520,18 @@ class _HubForwarder:
         if not self._held:
             return
         held, self._held, self._held_bytes = self._held, {}, 0
+        zc = weight_sync_zero_copy()
         for hub_name, hub_tensor in revert_conversions(self._model, held, self._conversions).items():
-            self._emit(hub_name, hub_tensor)
+            self._emit(hub_name, hub_tensor, owned=zc)
 
-    def _emit(self, hub_name: str, tensor: torch.Tensor) -> None:
+    def _emit(self, hub_name: str, tensor: torch.Tensor, *, owned: bool = False) -> None:
         """Under block-FP8 rollouts a selected weight goes out as the fp8 values and scales the server stores."""
         if self._fp8_plan is None:
-            self._client.update_named_param(hub_name, tensor)
+            self._client.update_named_param(hub_name, tensor, owned=owned)
             return
         for sent_name, sent in self._fp8_plan.expand(hub_name, tensor):
-            # A tensor the plan made is nobody else's; one it passed through still aliases the live weight.
-            self._client.update_named_param(sent_name, sent, owned=sent is not tensor)
+            # A tensor the plan made is nobody else's; one it passed through still aliases the live weight unless owned.
+            self._client.update_named_param(sent_name, sent, owned=owned or (sent is not tensor))
 
 
 def _send_ep_expert_weights(
@@ -521,10 +575,11 @@ def _send_ep_expert_weights(
         gathered = guard.run(pending.finish) if forwarder is not None and pending is not None else None
         del pending
         if gathered:
+            zc = weight_sync_zero_copy()
             for param_name, param_data in gathered.items():
                 # Alive in ``gathered`` until the flush below, so a hub split's hold costs nothing here; Step-3.7's
                 # fused bank alone is 5.6 GiB per layer at its release shape.
-                forwarder.send(f"{layer_name}.{param_name}", param_data, bounded=False)
+                forwarder.send(f"{layer_name}.{param_name}", param_data, bounded=False, owned=zc)
             # Per layer, so a hub split of these experts never outlives the next gather.
             forwarder.flush()
             del param_data  # the loop's last binding would hold one tensor through the next gather
@@ -555,13 +610,15 @@ def _send_dense_weights(
     """COLLECTIVE. One ``full_tensor()`` over FSDP2 DP and TP, the hand-sliced TP shards through their own drain;
     refuses a PEFT fold target the push did not send."""
     folded: set[int] = set()
+    skip_media = _unchanged_media_prefixes(model, folds)
+    zc = weight_sync_zero_copy()
     ahead = weight_sync_dense_gather_ahead()
     stream = collective_side_stream() if ahead else None
     if stream is not None:
-        items = list(_dense_params(model, ep_layers))
+        items = list(_dense_params(model, ep_layers, skip_prefixes=skip_media))
         main_stream = torch.cuda.current_stream()
         stream.wait_stream(main_stream)
-        pending: deque[tuple[str, torch.Tensor, torch.cuda.Event, int]] = deque()
+        pending: deque[tuple[str, torch.Tensor, torch.cuda.Event, int, bool]] = deque()
         inflight_bytes, next_idx = 0, 0
         while pending or next_idx < len(items):
             while next_idx < len(items) and len(pending) < ahead + 1:
@@ -575,33 +632,34 @@ def _send_dense_weights(
                     data = materialize_dtensor(lora_folded_data(param, folds))
                     event = torch.cuda.Event()
                     event.record(stream)
-                pending.append((name, data, event, nbytes))
+                is_owned = zc and (data is not param.data)
+                pending.append((name, data, event, nbytes, is_owned))
                 inflight_bytes += nbytes
                 next_idx += 1
-            name, data, event, nbytes = pending.popleft()
+            name, data, event, nbytes, is_owned = pending.popleft()
             inflight_bytes -= nbytes
             main_stream.wait_event(event)
             if data.is_cuda:
                 data.record_stream(main_stream)
             if forwarder is not None:
-                forwarder.send(name, data)
+                forwarder.send(name, data, owned=is_owned)
             del data
     else:
         # Stream gather→send→drop (a dict = full dense copy/rank: OOM at 70B+); param order keeps collectives in step.
-        for name, param in _dense_params(model, ep_layers):
+        for name, param in _dense_params(model, ep_layers, skip_prefixes=skip_media):
             if id(param) in folds:
                 folded.add(id(param))
             data = materialize_dtensor(lora_folded_data(param, folds))
             if forwarder is not None:
-                # An unfolded param aliases the live weight; the client snapshots it, so no clone.
-                forwarder.send(name, data)
+                # An unfolded plain param aliases the live weight; only freshly materialized tensors are owned.
+                forwarder.send(name, data, owned=zc and (data is not param.data))
             # Dropped before the next gather, so two full tensors are never alive at once.
             del data
     _reject_unpushed_folds(model, folds, folded)
 
     for name, full_tensor in iter_hand_sliced_full(model):
         if forwarder is not None:
-            forwarder.send(name, full_tensor)
+            forwarder.send(name, full_tensor, owned=zc)
     if forwarder is not None:
         forwarder.flush()
 

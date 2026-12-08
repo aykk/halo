@@ -8,11 +8,10 @@ from torch.distributed.tensor import DTensor
 
 from halo.env import env_positive_int
 from halo.kernels.lowp.block_fp8 import SCALE_SUFFIX
-from halo.weight_sync.transport.packed_broadcast import PACKED_BUFFER_BYTES
 
 # Read once at import. The forwarding rank holds this plus the largest tensor, which is a chunk of its own; each
 # chunk costs one engine round trip, so a larger budget trades memory for fewer.
-WEIGHT_SYNC_CHUNK_BYTES = env_positive_int("HALO_WEIGHT_SYNC_CHUNK_MB", PACKED_BUFFER_BYTES >> 20) << 20
+WEIGHT_SYNC_CHUNK_BYTES = env_positive_int("HALO_WEIGHT_SYNC_CHUNK_MB", 1024) << 20
 
 # A block-FP8 weight and its scale are one co-load group of two, found by dtype and name, as the engine re-derives a
 # layer's kernel tensors only once both have landed.
