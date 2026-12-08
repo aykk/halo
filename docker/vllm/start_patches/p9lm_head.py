@@ -1,12 +1,12 @@
 """Hopper SM90a 1-launch Warp-Specialized TMA+WGMMA Fused `lm_head` + Sampling Phase 1 (`p9lm_head`).
 
 For Gemma 4 26B-A4B TP=2 (`[M, 2816] @ [131072, 2816]^T`, 1 <= M <= 64):
-  - Primary SM90a CUDA path (`_p9lm_ws_fused_tma_kernel`, 5-WG = 640t, 0 spills, 1 launch, chunk=1024):
-    * WG0 (128t): Hardware TMA producer (`W[128,64]` evict_first + `X[MP,64]` evict_last).
-    * WG1 (128t): Pure WGMMA consumer (`wg_wait<1>()` pipelined, 0 bar.sync in K-loop).
-    * WG2-WG4 (384t = 12 warps): Async TMA S2G `out_logits` store (cached `CUtensorMap`, skipped when
+  - Primary SM90a CUDA path (`_p9lm_ws_fused_tma_kernel`, 8-WG = 1024t, 0 spills, 1 launch, chunk=1024):
+    * WG0 (128t): Hardware TMA producer (`W[128,64]` normal L2 + `X[MP,64]` evict_last; `setmaxnreg` 32 @ MP=64).
+    * WG1 (128t): Pure WGMMA consumer (`wg_wait<1>()` pipelined, 0 bar.sync in K-loop; `setmaxnreg` 96 @ MP=64).
+    * WG2-WG7 (768t = 24 warps): Async TMA S2G `out_logits` store (cached `CUtensorMap`, skipped when
       `write_logits=False`) + exact BF16 softcap + forced-ID + temp + online-LSE + branchless Murmur3
-      Gumbel-Max + `__ballot_sync`/`__ffs` lowest-index argmax + 20-warp cooperative atomic-tail reduce.
+      Gumbel-Max + `__ballot_sync`/`__ffs` lowest-index argmax + 28-warp cooperative atomic-tail reduce.
   - Safe Triton fallback (`_p9lm_tma_kernel` + `p9v_tp_fused.run_tp_phase1`) for non-SM90a / unaligned shapes.
 """
 
@@ -62,6 +62,8 @@ __device__ __forceinline__ void wg_fence()  { asm volatile("wgmma.fence.sync.ali
 __device__ __forceinline__ void wg_commit() { asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory"); }
 template <int N> __device__ __forceinline__ void wg_wait() { asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory"); }
 template <int ID, int CNT> __device__ __forceinline__ void bar_sync() { asm volatile("bar.sync %0, %1;\n" :: "n"(ID), "n"(CNT) : "memory"); }
+template <int N> __device__ __forceinline__ void reg_inc() { asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;\n" :: "n"(N)); }
+template <int N> __device__ __forceinline__ void reg_dec() { asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" :: "n"(N)); }
 __device__ __forceinline__ void fence_proxy_async() { asm volatile("fence.proxy.async.shared::cta;\n" ::: "memory"); }
 __device__ __forceinline__ void mb_init(uint64_t* mb, int cnt) { asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(cnt) : "memory"); }
 __device__ __forceinline__ void mb_expect_tx(uint64_t* mb, int bytes) { asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(bytes) : "memory"); }
@@ -70,8 +72,11 @@ __device__ __forceinline__ void mb_wait(uint64_t* mb, int phase) {
     uint32_t addr = smem_u32(mb);
     asm volatile("{\n.reg .pred P1;\nLW_%=:\nmbarrier.try_wait.parity.shared::cta.b64 P1, [%0], %1;\n@!P1 bra LW_%=;\n}\n" :: "r"(addr), "r"(phase) : "memory");
 }
-__device__ __forceinline__ uint64_t make_evict_first_policy() { uint64_t p; asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p)); return p; }
 __device__ __forceinline__ uint64_t make_evict_last_policy() { uint64_t p; asm("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(p)); return p; }
+__device__ __forceinline__ void tma_load_2d(void* dst, const CUtensorMap* tmap, int c0, int c1, uint64_t* mb) {
+    asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];\n"
+                 :: "r"(smem_u32(dst)), "l"(tmap), "r"(c0), "r"(c1), "r"(smem_u32(mb)) : "memory");
+}
 __device__ __forceinline__ void tma_load_2d_hint(void* dst, const CUtensorMap* tmap, int c0, int c1, uint64_t* mb, uint64_t hint) {
     asm volatile("cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1, {%2, %3}], [%4], %5;\n"
                  :: "r"(smem_u32(dst)), "l"(tmap), "r"(c0), "r"(c1), "r"(smem_u32(mb)), "l"(hint) : "memory");
@@ -117,7 +122,8 @@ __device__ __forceinline__ float gumbel_fast(uint32_t hp, int32_t key) {
     float u = fmaf((float)hi16, 1.52587890625e-05f, ((float)lo16 + 0.5f) * 2.3283064365386963e-10f);
     float p = fmaf(u, 1.f/8.f, 1.f/7.f); p = fmaf(u, p, 1.f/6.f); p = fmaf(u, p, 1.f/5.f);
     p = fmaf(u, p, 1.f/4.f); p = fmaf(u, p, 1.f/3.f); p = fmaf(u, p, 1.f/2.f); p = fmaf(u, p, 1.f);
-    float lp = (u < 0.25f) ? (-u * p) : (fast_log2f(fmaxf(1.f - u, 5.960464477539063e-08f)) * LN2_F);
+    float lp_hi = fast_log2f(fmaxf(1.f - u, 5.960464477539063e-08f)) * LN2_F;
+    float lp = (u < 0.25f) ? (-u * p) : lp_hi;
     return -fast_log2f(-lp) * LN2_F;
 }
 template <bool HAS_FORCED>
@@ -132,7 +138,7 @@ __device__ __forceinline__ float proc_bf16_fast(__nv_bfloat16 raw, int32_t g_off
 }
 
 template <int MP, int STAGES, bool WRITE_LOGITS, bool HAS_FORCED>
-__global__ void __launch_bounds__(640, 1)
+__global__ void __launch_bounds__(1024, 1)
 _p9lm_ws_fused_tma_kernel(
     const __grid_constant__ CUtensorMap w_tmap,
     const __grid_constant__ CUtensorMap x_tmap,
@@ -143,7 +149,7 @@ _p9lm_ws_fused_tma_kernel(
     float* __restrict__ summary_local, int32_t* __restrict__ done_cnt, float* __restrict__ rank_f32,
     int M, int K, int valid_vocab, int vocab_start, int pad_m, float soft_cap, uint32_t dtype_flags
 ) {
-    constexpr int TILES_PER_CTA = 8, EP_THREADS = 384, EP_WARPS = 12, TOTAL_WARPS = 20, J = MP / 8;
+    constexpr int TILES_PER_CTA = 8, EP_THREADS = 768, EP_WARPS = 24, RED_WARPS = 28, J = MP / 8;
     constexpr int W_ELEMS = 128 * 64, X_ELEMS = MP * 64, ST_ELEMS = W_ELEMS + X_ELEMS, TX_BYTES = ST_ELEMS * 2, EP_ELEMS = MP * 128;
 
     extern __shared__ __align__(1024) uint8_t smem_raw[];
@@ -175,15 +181,18 @@ _p9lm_ws_fused_tma_kernel(
         s_temp[tid] = (tk == 0u) ? reinterpret_cast<const float*>(temp_ptr)[req]
                     : (tk == 1u) ? __bfloat162float(reinterpret_cast<const __nv_bfloat16*>(temp_ptr)[req])
                     : __half2float(reinterpret_cast<const __half*>(temp_ptr)[req]);
-        s_forced[tid] = HAS_FORCED ? static_cast<int32_t>(ld_i64(forced_ptr, tid, 8u)) : -1;
+        int32_t fv = -1;
+        if constexpr (HAS_FORCED) { fv = static_cast<int32_t>(ld_i64(forced_ptr, tid, 8u)); }
+        s_forced[tid] = fv;
         s_max[tid] = -INFINITY; s_sum[tid] = 0.0f;
         s_best_sc[tid] = -INFINITY; s_best_held[tid] = -INFINITY; s_best_loc[tid] = 0x7FFFFFFF;
     }
     __syncthreads();
 
     if (wg == 0) {
+        if constexpr (MP == 64) reg_dec<32>();
         if (lt == 0) {
-            uint64_t h_w = make_evict_first_policy(), h_x = make_evict_last_policy();
+            uint64_t h_x = make_evict_last_policy();
             int gstep = 0;
             for (int t = 0; t < TILES_PER_CTA; ++t) {
                 int r0 = chunk_base + t * 128; if (r0 >= valid_vocab) break;
@@ -192,18 +201,21 @@ _p9lm_ws_fused_tma_kernel(
                     if (gstep >= STAGES) mb_wait(&mb_k_empty[s], ph ^ 1);
                     __nv_bfloat16* sW = s_ring + s * ST_ELEMS;
                     mb_expect_tx(&mb_k_full[s], TX_BYTES);
-                    tma_load_2d_hint(sW, &w_tmap, ks << 6, r0, &mb_k_full[s], h_w);
+                    tma_load_2d(sW, &w_tmap, ks << 6, r0, &mb_k_full[s]);
                     tma_load_2d_hint(sW + W_ELEMS, &x_tmap, ks << 6, 0, &mb_k_full[s], h_x);
                     ++gstep;
                 }
             }
         }
     } else if (wg == 1) {
+        if constexpr (MP == 64) reg_inc<96>();
         const int w_in_wg = lt >> 5, lane = lt & 31, nr0 = w_in_wg * 16 + (lane >> 2), nr1 = nr0 + 8;
         int gstep = 0;
         for (int t = 0; t < TILES_PER_CTA; ++t) {
             int r0 = chunk_base + t * 128; if (r0 >= valid_vocab) break;
-            float acc0[4 * J] = {}, acc1[4 * J] = {};
+            float acc0[4 * J], acc1[4 * J];
+            #pragma unroll
+            for (int i = 0; i < 4 * J; ++i) { acc0[i] = 0.0f; acc1[i] = 0.0f; }
             int prev_s = 0;
             for (int ks = 0; ks < num_k; ++ks) {
                 int s = gstep % STAGES, ph = (gstep / STAGES) & 1;
@@ -238,6 +250,7 @@ _p9lm_ws_fused_tma_kernel(
                 }
             }
             if constexpr (WRITE_LOGITS) fence_proxy_async();
+            __syncwarp();
             if (lane == 0) mb_arrive(&mb_ep_full[eslot]);
         }
     } else {
@@ -248,26 +261,39 @@ _p9lm_ws_fused_tma_kernel(
             mb_wait(&mb_ep_full[eslot], eph);
             const __nv_bfloat16* ep = s_ep + eslot * EP_ELEMS;
             if constexpr (WRITE_LOGITS) { if (etid == 0) { tma_store_2d(&out_tmap, r0, 0, ep); tma_store_commit(); } }
+            const bool full_tile = (r0 + 128 <= valid_vocab);
             for (int row = ewarp; row < M; row += EP_WARPS) {
                 int c0 = lane * 4;
                 uint2 v4 = *reinterpret_cast<const uint2*>(ep + row * 128 + c0);
                 const auto* vp = reinterpret_cast<const __nv_bfloat16*>(&v4);
                 const float temp = s_temp[row];
                 const bool scale_t = (temp != 0.0f) && (temp != 1.0f), do_noise = (temp != 0.0f);
-                const uint32_t hp = s_hp[row]; const int32_t fid = s_forced[row];
+                const uint32_t hp = s_hp[row];
+                const int32_t fid = HAS_FORCED ? s_forced[row] : -1;
                 float xv[4], gv[4];
-                #pragma unroll
-                for (int q = 0; q < 4; ++q) {
-                    int loc = r0 + c0 + q; int32_t g = vocab_start + loc;
-                    xv[q] = (loc < valid_vocab) ? proc_bf16_fast<HAS_FORCED>(vp[q], g, fid, temp, scale_t, soft_cap) : -INFINITY;
-                    gv[q] = (do_noise && loc < valid_vocab) ? gumbel_fast(hp, g) : 0.0f;
+                if (full_tile) {
+                    #pragma unroll
+                    for (int q = 0; q < 4; ++q) xv[q] = proc_bf16_fast<HAS_FORCED>(vp[q], vocab_start + r0 + c0 + q, fid, temp, scale_t, soft_cap);
+                    if (do_noise) {
+                        #pragma unroll
+                        for (int q = 0; q < 4; ++q) gv[q] = gumbel_fast(hp, vocab_start + r0 + c0 + q);
+                    } else {
+                        gv[0] = gv[1] = gv[2] = gv[3] = 0.0f;
+                    }
+                } else {
+                    #pragma unroll
+                    for (int q = 0; q < 4; ++q) {
+                        int loc = r0 + c0 + q; int32_t g = vocab_start + loc;
+                        xv[q] = (loc < valid_vocab) ? proc_bf16_fast<HAS_FORCED>(vp[q], g, fid, temp, scale_t, soft_cap) : -INFINITY;
+                        gv[q] = (do_noise && loc < valid_vocab) ? gumbel_fast(hp, g) : 0.0f;
+                    }
                 }
                 float tmax = fmaxf(fmaxf(xv[0], xv[1]), fmaxf(xv[2], xv[3]));
                 float l_bsc = -INFINITY, l_bx = -INFINITY; int32_t l_bloc = 0x7FFFFFFF;
                 #pragma unroll
                 for (int q = 0; q < 4; ++q) {
                     int loc = r0 + c0 + q;
-                    if (loc < valid_vocab) { float sc = xv[q] + gv[q]; if (sc > l_bsc) { l_bsc = sc; l_bloc = loc; l_bx = xv[q]; } }
+                    if (full_tile || loc < valid_vocab) { float sc = xv[q] + gv[q]; if (sc > l_bsc) { l_bsc = sc; l_bloc = loc; l_bx = xv[q]; } }
                 }
                 float wbsc = l_bsc;
                 #pragma unroll
@@ -310,11 +336,11 @@ _p9lm_ws_fused_tma_kernel(
     __threadfence(); __syncthreads();
     if (tid == 0) s_is_last = (atomicAdd(&done_cnt[0], 1) + 1 == chunks);
     __syncthreads();
-    if (!s_is_last) return;
-    if (tid == 0) done_cnt[0] = 0;
+    if (!s_is_last || wg == 0) return;
+    if (tid == 128) done_cnt[0] = 0;
 
-    const int gwarp = tid >> 5, lane = tid & 31, plane = M * chunks;
-    for (int row = gwarp; row < M; row += TOTAL_WARPS) {
+    const int gwarp = (tid - 128) >> 5, lane = tid & 31, plane = M * chunks;
+    for (int row = gwarp; row < M; row += RED_WARPS) {
         int first = row * chunks; float rmax = -INFINITY, rsum = 0.0f, rbest = -INFINITY; int32_t best_c = 0x7FFFFFFF;
         for (int c0 = 0; c0 < chunks; c0 += 32) {
             int c = c0 + lane;
@@ -393,7 +419,7 @@ void run_p9lm_ws_impl(
 ) {
     int M = X.size(0), N = W.size(0), K = X.size(1), chunks = (vv + 1023) / 1024;
     const CUtensorMap& wm = get_cached_tmap(W.data_ptr(), N, K, (uint64_t)W.stride(0) * 2, 128, 64, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_NONE, 0);
-    CUtensorMap xm = make_tmap_2d(X.data_ptr(), M, K, (uint64_t)X.stride(0) * 2, MP, 64, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B);
+    const CUtensorMap& xm = get_cached_tmap(X.data_ptr(), M, K, (uint64_t)X.stride(0) * 2, MP, 64, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B, 2);
     CUtensorMap om{};
     if constexpr (WL)
         om = get_cached_tmap(out.data_ptr(), M, N, (uint64_t)out.stride(0) * 2, MP, 128, CU_TENSOR_MAP_SWIZZLE_NONE, CU_TENSOR_MAP_L2_PROMOTION_NONE, 1);
@@ -408,7 +434,7 @@ void run_p9lm_ws_impl(
     else TORCH_CHECK(temp.scalar_type() == torch::kFloat32, "unsupported temp dtype: ", temp.scalar_type());
     constexpr size_t smem = (size_t)(STAGES * (128 * 64 + MP * 64) + 2 * MP * 128) * 2;
     auto stream = at::cuda::getCurrentCUDAStream().stream();
-    _p9lm_ws_fused_tma_kernel<MP, STAGES, WL, HF><<<dim3(chunks), 640, smem, stream>>>(
+    _p9lm_ws_fused_tma_kernel<MP, STAGES, WL, HF><<<dim3(chunks), 1024, smem, stream>>>(
         wm, xm, om, map_t.data_ptr(), temp.data_ptr(), seed.data_ptr(), pos.data_ptr(), forced.data_ptr(),
         pf32.data_ptr<float>(), pi32.data_ptr<int32_t>(), sum_loc.data_ptr<float>(), dc.data_ptr<int32_t>(), rf32.data_ptr<float>(),
         M, K, vv, vstart, pad_m, sc, fl
@@ -461,14 +487,14 @@ def get_cuda_ext(*, allow_compile: bool = True):
     prev_arch = os.environ.get("TORCH_CUDA_ARCH_LIST")
     os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
     try:
-        build_dir = Path(os.environ.get("HALO_P9LM_CUDA_BUILD_DIR", "/tmp/halo_p9lm_v8_ext"))
+        build_dir = Path(os.environ.get("HALO_P9LM_CUDA_BUILD_DIR", "/tmp/halo_p9lm_v9_ext"))
         build_dir.mkdir(parents=True, exist_ok=True)
         with open(build_dir / ".build.lock", "w") as lf:
             if fcntl is not None:
                 fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
             try:
                 _CUDA_EXT = cpp_ext.load_inline(
-                    name="halo_p9lm_v8_ext",
+                    name="halo_p9lm_v9_ext",
                     cpp_sources="",
                     cuda_sources=_P9LM_WS_CUDA_SRC,
                     build_directory=str(build_dir),
