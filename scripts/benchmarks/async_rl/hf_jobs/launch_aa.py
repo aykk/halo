@@ -149,8 +149,10 @@ def describe() -> Job:
         f"--logprobs-mode processed_logprobs --enable-prefix-caching {model['serve']} {option('--server-flags', '')}"
     )
     patches = option("--server-patches", "")
-    if patches and not re.fullmatch(r"(fa4|vocab)(,(fa4|vocab))*", patches):
-        raise SystemExit("refused: --server-patches takes fa4, vocab or both, comma-separated")
+    if patches and not re.fullmatch(r"(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer)(,(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer))*", patches):
+        raise SystemExit(
+            "refused: --server-patches takes comma-separated names from fa4,vocab,vocab_tp,mlp,moe,gemm,attn,layer"
+        )
     if patches:
         serve_args += f" --reasoning-parser-plugin {PLUGIN}"
     trainer_env = {

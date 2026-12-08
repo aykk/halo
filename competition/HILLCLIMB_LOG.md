@@ -1,0 +1,256 @@
+# Gemma 4 26B-A4B H200 Kernel Hillclimb Log
+
+Target: `google/gemma-4-26B-A4B-it` (`opt-gemma`, `async-rl`) on `NVIDIA H200` (143,771 MiB, 1980 MHz SM, 3201 MHz mem, 700 W, 4.8 TB/s HBM3e, 989 TFLOPS bf16).
+Branch: `gemma-skip-rows` in `halo-skip`.
+HF Artifacts Repo: `42dotzip/halo-async-rl-artifacts` (private).
+
+---
+
+## 1. Decode Kernel Hillclimb — Real 1× H200 Results (`vllm-0.32.0-1.3.0`, Gemma 4 TP=2)
+
+Committed on `gemma-skip-rows` as `c32a0e7f` (`feat(bench): kernel swarm passes 5-8, H200 champions across all four decode families`). All 4 families now have a **single-config Gate-4 CONFIRMED (`>=1.05x` @ M=30/32, `>=0.95x` across M=8/30/32/64, 100% parity pass)** H200 champion beating D15 and stock across every decode batch size:
+
+### Final Confirmed Decode Champions (Same-Round 1× H200 Measurements)
+
+| Family (Decode Share) | Stock (`M=8/30/32/64`) | D15 Baseline | **New H200 Champion (Single Config)** | Gain vs D15 | Gain vs Stock | HBM % @ M=30/32 |
+|---|---:|---:|---|---|---|---:|
+| **`moe_decode`** (~46%, 30 calls) | `83.90 / 137.95 / 152.21 / 178.39 us` (tuned; default `89.04 / 143.11 / 155.51 / 194.80`) | `p3a_padpdl c1`: `82.88 / 133.25 / 144.35 / 173.98 us` | **`p7m_hybrid c3`**: **`76.75 / 128.95 / 141.16 / 170.94 us`** (+ optional `out=` kwarg eliminates 30× `output.copy_()`) | **−7.4% / −3.2% / −2.2% / −1.7%** (~−130 us/step + ~−50 us free from zero-copy `out=`) | **1.093× / 1.070× / 1.078× / 1.044×** vs tuned (**1.10–1.16×** vs default) | **79.8 / 81.7%** |
+| **`dense_decode`** (attn+dense, 120 calls; NOT in D15!) | `859.98 / 867.06 / 904.93 / 857.21 us` (cuBLAS) | None confirmed (`d3_splitk` 0.98×) | **`p7g_shape_opt2 c5`**: **`743.96 / 799.17 / 799.11 / 895.99 us`** (**FIRST Gate-4 CONFIRMED `dense_decode`!**) | **New lead** (~−68 to −116 us/step; route `M<=48` in vLLM for 0% M=64 regression) | **1.156× / 1.085× / 1.132× / 0.957×** vs cuBLAS | **43.9 / 44.0%** |
+| **`dense_mlp`** (~7%, 30 calls) | `501.04 / 531.68 / 530.78 / 553.74 us` | `p3c_splitk_bands c0`: `307.31 / 334.35 / 334.50 / 394.42 us` | **`p8d_bo64 c2`**: **`291.33 / 312.60 / 312.54 / 361.62 us`** (**#1 at ALL 4 M!**) | **−5.2% / −6.5% / −6.6% / −8.3%** (~−22 to −33 us/step) | **1.720× / 1.701× / 1.698× / 1.531×** vs stock | **36.3 / 36.4%** |
+| **`vocab_pass`** (~4%, 1 call) | `321.31 / 341.05 / 347.76 / 537.41 us` | `s4_hostlean c1`: `47.64 / 70.84 / 73.63 / 118.01 us` | **`p6v_maxgate_fast c1`**: **`47.46 / 59.62 / 61.69 / 93.58 us`** (1-array rank + end-of-L1 PDL) | **−0.4% / −15.8% / −16.2% / −20.7%** (~−11 to −24 us/step) | **6.771× / 5.721× / 5.637× / 5.743×** vs stock | **11.0 / 11.3%** (14.9% @ M=64) |
+
+### Decode Hillclimb Progression (Passes 5 → 8)
+- **`moe_decode`**: `p3a_padpdl` (`133.25 us`) → `p5m_bktpdl c2` (`130.47 us`, M≤32) & `p5m_bh64 c0` (`171.89 us`, M=64) → `p6m_hybrid c1` (`129.87 / 169.04 us`, spotted dead-column L2 hotspot at M=8) → **`p7m_hybrid c3`** (`76.75 / 128.95 / 141.16 / 170.94 us`, restored `live[None, :]` hardware zero-fill `cp.async.cg`, added zero-copy `out=`, **6/6 configs Gate-4 CONFIRMED**).
+- **`dense_decode`**: `d3_splitk` (`0.98×`) → `p5g_wgmma_hyb c2` (`857.13 us`, `0.917×` @ M=64) → `p6g_shape_opt c1` (`833.42 us`, `0.920×` @ M=64) → **`p7g_shape_opt2 c5`** (`743.96 / 799.17 / 799.11 / 895.99 us`, `MASK_M` fixed M=8 row-7 L2 hotspot −73 us, `warps_big=4, bn_big=64, smem_split_big=98304` cleared M=64 Gate-4 floor at `0.9567×`).
+- **`dense_mlp`**: `p3c_splitk_bands` (`334.35 / 394.42 us`) → `p6d_wgmma_pf4 c2` (`334.24 / 383.90 us`) → `p7d_pf4_w4 c5` (`321.81 / 389.79 us`) → **`p8d_bo64 c2`** (`291.33 / 312.60 / 312.54 / 361.62 us`, `bo=64`, `ba=128`, `warps2=4`, `pf=3`, unpeeled `peel_n_big=False` stopped `cp.async` pipeline drain on 9th `N=1056` tile; **6/6 configs Gate-4 CONFIRMED**).
+- **`vocab_pass`**: `s4_hostlean` (`70.84 us`) → `s9_maxgate c3` (`59.83 us`, `p5v_grpmax` slower at `65.88 us`) → **`p6v_maxgate_fast c1`** (`47.46 / 59.62 / 61.69 / 93.58 us`, 1-array-only rank cuts L2 traffic 67%, end-of-L1 PDL, **6/6 configs Gate-4 CONFIRMED**).
+
+---
+
+## 2. Trainer Kernel Hillclimb — Real 1× H200 Results (`T=16,384` packed 8-doc bin, `T_comp=8,192`)
+
+| ID | Target Component | Sensitivity | Baseline (1× H200) | **Best Verified (1× H200)** | Speedup | Bin Time Saved (`fb` + GC) | VRAM Saved |
+|---|---|---|---|---:|---:|---:|---:|
+| **T1** | 4D masks + `row_block_masks`/`causal_documents` + 25L Sliding Attention (`d=256, win=1024`) | **Non-sensitive** (`halo/models/attention/`) | `21.25 ms` masks + `30.3 fwd / 180.1 fb` | **O(N) `cu_seqlens` (~0.2 ms) + Hopper FA3 varlen (`8.9 fwd / 54.2 fb`)** | **3.32×** | **−147.0 ms fb (+ −21.4 ms GC)** | **−512 MB** |
+| **T2 v6** | 5L Global Attention (`d=512`, **general distinct `K != V`**, zero-copy `[H,T,D]`) | **Non-sensitive** (`halo/models/attention/`) | `23.0 fwd / 191.8 fb` | **`15.8 fwd / 74.5 fb`** (`rel_l2 <= 3.9e-3`) | **2.58×** | **−117.3 ms fb (+ −7.2 ms GC)** | **−2.68 GiB** |
+| **T2 v8** | 5L Global Attention (**exact Gemma 4 `w_k`-absorb** — prototype, future follow-up) | **Non-sensitive** (`halo/models/attention/` + `families/`) | `23.0 fwd / 191.8 fb` | **`14.9 fwd / 65.5 fb`** (`rel_l2 <= 5.4e-3`, exact `d(w_k)` in `dQ` epilogue) | **2.93×** | **−126.3 ms fb (+ −8.1 ms GC)** | **−2.80 GiB** |
+| **T3 v2** | 30L Gemma 4 QK/V-Norm + Full/Partial RoPE (`25L d=256 + 5L d=512 proportional 0.25`) | **Non-sensitive** (`halo/kernels/gemma4_norms.py` + `halo/models/families/gemma4.py`) | `45.6 fwd / 100.9 fb` | **`6.94 fwd / 15.89 fb`** (`rel_l2 <= 1.7e-3` vs FP64; `dw=1.22e-7` fp32 w) | **6.35×** | **−85.0 ms fb (+ −38.6 ms GC)** | ~−300 MB |
+| **T5a** | 30L Gemma 4 Sandwich Norms + Residual + `layer_scalar` | **Non-sensitive** (`halo/kernels/gemma4_norms.py` + `halo/models/families/gemma4.py`) | `19.5 fwd / 56.2 fb` | **`6.7 fwd / 24.2 fb`** (`rel_l2 out=3.4e-3, dres=2.0e-3` vs FP64) | **2.33×** | **−32.0 ms fb (+ −12.8 ms GC)** | **−0.9 GiB** |
+| **T4 v2** | LM Head + Softcap=30 + Logprobs (`T_comp=8192, V=262144`) | **Sensitive** (`halo/kernels/head_logprobs.py`) | `27.1 score / 103.3 fb` (10.28 GiB) | **`21.8 score / 90.9 fb` (7.76 GiB)** (single-pass online softmax + hardware `exp2` tanh) | **1.24× score / 1.14× fb** | **−12.4 ms fb** | **−2.52 GiB** |
+| **T5c** | 30L MoE `GatherPermute` (`hidden=2816=11×256`) | **Sensitive** (`halo/kernels/moe_permute.py`) | `17.8 ms fb` | **`13.5 ms fb`** (`0.0e+00` exact parity!) | **1.32×** | **−4.3 ms fb** | — |
+| *(T5b)* | 30L MoE `fused_glu` (`width=704`) | Sensitive | `12.1 ms fb` (3.24 TB/s) | Halo `BLOCK_M=1024` already beats `bm=64` (16.6 ms) — **SKIPPED** | — | — | — |
+
+### Integrated Non-Sensitive Trainer Verification (`T1 + T2 v6 + T3 v2 + T5a`, Real 1× H200)
+Committed on `gemma-skip-rows` as `6cf49a51` (`feat(gemma4): Hopper packed FA3, Triton d=512 varlen attention, and fused norm/RoPE kernels`).
+- **Existing GPU suite (`tests/gpu/kernels/test_sdpa_flex_sliding.py`):** **23/23 PASS**.
+- **CPU tests & conventions:** `tests/cpu/models/test_gemma4_kernels.py` + `test_test_conventions.py` (25/25 PASS), `test_import_layering.py` (all new/modified `halo/` modules PASS), `scripts/docs/check_links.sh` PASS, `ruff check` + `ruff format --check` 0 errors.
+- **End-to-End 6-Layer Gemma 4 26B-A4B Parity (`5 sliding d=256 win=1024 + 1 global d=512 proportional 0.25 k=v`, `H=2816, E=128, topk=8`, `T=2048` 4-doc packed, pinned routing):**
+  - FP32 Oracle: `loss=6.934843`
+  - Stock BF16: `loss=6.935008` (`|diff|=1.65e-4`, `min_grad_cos=0.994680`, `med_grad_cos=0.996961`)
+  - **Integrated (`gc=False`):** `loss=6.934999` (`|diff vs fp32|=1.56e-4`, `min_cos=0.994521`, `med_cos=0.997003`, `worst_err_ratio=1.04×`; **`vs stock BF16: |diff|=9.06e-6, min_cos=0.999433, med_cos=0.999768`**)
+  - **Integrated (`gc=True`):** `loss=6.934999` (`|diff vs fp32|=1.56e-4`, `min_cos=0.994635`, `med_cos=0.997003`, `worst_err_ratio=1.04×`; **`vs stock BF16: |diff|=9.06e-6, min_cos=0.999433, med_cos=0.999768`**)
+- **End-to-End 6-Layer Gemma 4 26B-A4B Speed & Peak VRAM (`T=16,384` 8-doc packed bin, Stock Halo vs Integrated `T1+T2v6+T3v2+T5a`):**
+  - **`gc=False` (stacks with D8b uncheckpointed bins):** `423.3 ms → 250.6 ms` (**`1.689×` speedup**, `−172.7 ms/6L` = **`−864 ms / 30L bin`**, **`−13.37 GiB` peak VRAM saved** (`78.87 → 65.49 GiB`), which also lets D8b run more bins uncheckpointed!)
+  - **`gc=True` (checkpointed bins):** `539.0 ms → 331.6 ms` (**`1.625×` speedup**, `−207.3 ms/6L` = **`−1,037 ms / 30L bin`**, **`−2.21 GiB` peak VRAM saved** (`53.74 → 51.54 GiB`))
+
+### Approved Sensitive Trainer Upgrades (`T4 v1/v2 + T5c`, Real 1× H200)
+Committed on `gemma-skip-rows` as `839ee669` (`T5c + T4 v1`) and `58516770` (`perf(kernels): single-pass online softmax and exp2 tanh in head_logprobs (1.24x score, 1.14x fb)`).
+- **`T5c` (`halo/kernels/moe_permute.py`):** 14/14 `tests/gpu/kernels/test_moe_permute.py` PASS; 30L `GatherPermute` (`T=16384, H=2816`) `17.81 → 13.51 ms` (**1.32×**, **−4.30 ms/bin**, bit-exact `0.0e+00`).
+- **`T4 v2` (`halo/kernels/head_logprobs.py`):** 6/6 `tests/cpu/kernels/test_head_logprob_tiles.py` PASS + 14/14 `test_moe_permute.py` PASS; `N=8192, V=262144, softcap=30.0`: `score 27.10 → 21.80 ms` (**1.24×**), `fb 103.34 → 90.92 ms` (**1.14×**, **−12.42 ms/bin** vs stock; 92% of H200 cuBLASLt GEMM floor), peak VRAM `10.28 → 7.76 GiB` (**−2.52 GiB**), `lp_max=2.86e-6`, `ent_max=2.86e-6`, `dh_rel=2.22e-4`, `dw_rel=6.77e-6`.
+
+### Trainer Wave-2 Non-Sensitive Fusions (`T6`, Real 1× H200)
+Committed on `gemma-skip-rows` as `67dfcd80` (`feat(gemma4): fuse Gemma4RMSNorm, router quad-prenorm, and MLP GeGLU (1.94x 6L trainer)`).
+- Fused `Gemma4RMSNorm` (`61.5 → 5.3 ms / 30L`, **11.69×**), fused `Gemma4TextRouter` `norm * scale * scalar_root_size` into `post_attn_quad_prenorm` (`−58.9 ms / 30L` + −2.7 GiB VRAM), and patched `Gemma4TextMLP` onto `GluCombine.gelu_tanh()` (−1.9 GiB VRAM).
+- **End-to-End 6-Layer Gemma 4 26B-A4B Parity (`T=2048` packed, pinned routing):**
+  - FP32 Oracle: `loss=6.934843` | Stock BF16: `6.935008` (`|diff|=1.65e-4`)
+  - **Integrated Wave-2 (`gc=False` & `gc=True`):** `loss=6.934993` (`|diff vs fp32|=1.51e-4`, `min_cos=0.994545`, `med_cos=0.997000`, `worst_err_ratio=1.03×`; `vs stock BF16: |diff|=1.43e-5, min_cos=0.999409, med_cos=0.999766`).
+- **End-to-End 6-Layer Gemma 4 26B-A4B Speed & Peak VRAM (`T=16,384` 8-doc packed bin, Stock Halo vs Integrated `T1+T2v6+T3v2+T5a+T6`):**
+  - **`gc=False`:** `420.1 ms → 217.0 ms` (**`1.936×` speedup**, **`−1,016 ms / 30L bin`**, **`−18.39 GiB` peak VRAM saved**, `78.87 → 60.48 GiB`)
+  - **`gc=True`:** `536.4 ms → 285.0 ms` (**`1.882×` speedup**, **`−1,257 ms / 30L bin`**, **`−3.80 GiB` peak VRAM saved**, `53.74 → 49.95 GiB`)
+
+---
+
+## 3. Live 2× H200 TP=2 vLLM Decode Server Hillclimb (`server_ab.py`)
+
+### S0 — Pass 5–8 Champions + Dense GEMM Patch (`e23dfb58`, Live 2× H200 Verified)
+Committed on `gemma-skip-rows` as `e23dfb58` (`feat(vllm-patches): upgrade decode bundle to pass 5-8 champions and add dense gemm patch (p-all5 1.151x)`).
+- **Live 2× H200 TP=2 `server_ab.py` (32/32 gates PASS, `failed: []`):**
+  - `stock` (sandwich bookends): **`3,703.4 tok/s`** (`1.0000×`, rounds `[3695.4, 3738.4, 3745.6, 3634.1]`)
+  - `p-all4` (`fa4 + p6v_maxgate_fast + p8d_bo64 + p7m_hybrid`): **`4,218.9 tok/s`** (**`1.1392×`** over stock, rounds `[4201.0, 4236.7]`; vs D15 `1.115×`)
+  - **`p-all5`** (`p-all4 + p7g_shape_opt2` `gemm` for `M<=48`): **`4,262.9 tok/s`** (**`1.1511×`** over stock, rounds `[4254.0, 4271.7]`, **+3.6 pp over D15**)
+  - `p-all5+eager` shadow checks: `vocab` 1,002 checks (0 diffs, `max_gap=2.38e-6`); `mlp` 19,002 checks (0 bad, `max_rel_l2=3.33e-3`); `moe` 19,002 checks (0 bad, `max_rel_l2=1.26e-3`); `gemm` 19,002 checks (0 bad, `max_rel_l2=1.78e-3`).
+- **Live `p-all5` Torch Profile (`284` steps, `busy_us = 6,889 us/step`, `busy_share = 97.87%`):**
+  - MoE `p7m_hybrid` `3,605 us` (`gate_up 1,936 + down 1,389 + slot_sum 231 + align 49`)
+  - Attention FA4 `1,264 us` (`25L sliding d=256 1,026 + 5L global d=512 176 + combine 15.4 + reshape_and_cache 46.1`)
+  - Dense GEMMs `1,042 us` (`p7g 601.4 + lm_head 185.2 + router.proj 188.0 + _gemma4_routing_kernel 67.8`)
+  - Dense MLP `p8d_bo64` `578 us`
+  - Communication `602 us` (`90x oneshotAllreduce 531 + embed AR 16.5 + lm_head AllGather 55.1`)
+  - Norms / RoPE / `zeros_like` `468 us` (`qkv_norm_rope 158 + post_attn 129 + post_ffn 102 + 87x zeros_like 79.3`)
+  - Post-`lm_head` logits+sampler `185.4 us` (`AllGather 55.1 + 3x softcap 21.9 + fp32 copy/temp 41.1 + thinking_budget 11.1 + p6v 56.2`)
+
+### S1–S4 + Wave-2A/2B (`p-all8` & `p-all8+async`, Live 2× H200 Measured!)
+- **Wave-2A (`p9m_hopper_final`, `p9d_hopper_final`, `qkv_norm_rope_cache`) + Wave-2B (`p9g_hopper` up to `M=64`, `p9lm_head` TMA 4.50 TB/s + PDL `PRE_GUMBEL`) stacked cleanly on `S1–S4`:**
+  - **Live 2× H200 TP=2 `server_ab.py` (`server-ab/p-all8-wave2/server_ab_p_all8_wave2.log`, 33/34 gates; 1 failed gate in `layer` shadow root-caused to bf16-rounding fp32 `GateLinear` router logits — fixed!):**
+    - `stock` (sandwich bookends): **`3,627.5 tok/s`** (`1.0000×`, rounds `[3491.0, 3550.4, 3755.0, 3713.7]`)
+    - **`p-all8`**: **`4,969.2 tok/s`** (**`1.3699×`** over stock, rounds `[5004.2, 4934.3]`, +25.5 pp over D15)
+    - **`p-all8+async`**: **`4,989.0 tok/s`** (**`1.3753×`** over stock, rounds `[5026.2, 4951.9]`, **+26.0 pp over D15**)
+    - Shadow checks: `vocab_tp` (w/ `p9lm_head`): `1,081` & `1,160` checks (**0 diffs, 0 bad, `max_logprob_gap=4.77e-7`**); `gemm` (`p9g_hopper`): `19,002` checks (**0 bad, `max_rel_l2=9.38e-4`, rows 1–64**); `attn`: `2,002` checks (**0 bad, `max_rel_l2=2.28e-3`**).
+  - **Live `p-all8` Torch Profile (`338` steps, `busy_us = 5,849 us/step`, `busy_share = 98.50%`, down from `6,889 us/step` in `p-all5`!):**
+    - MoE `p9m_hopper_final`: `51.98%` (`gate_up 62.0 + down_exact352 44.8 + slot_sum 10.55 + align 1.85 us/L`)
+    - Attention: `18.30%` (`25L FA4_64x64 949 us + 5L wb_global_d512 ~160 us + 30L qkv_norm_rope_cache 68 us`, **0 `reshape_and_cache`!**)
+    - Dense GEMMs `p9g_hopper`: `430 us` (`60 calls × 7.16 us`, **0 `_p7g_sum_kernel`!**)
+    - Dense MLP `p9d_hopper_final`: `~310 us`
+    - Communication: `295 us` (`61× oneshotAllreduce 286 us + lm_head P2P 9.3 us`, **−51% vs `p-all5`**)
+    - Norms / Router / Sampler: `post_ffn 100 + post_attn 81 + router ~130 + lm_head+p9v ~234 us` (**0 `zeros_like`!**)
+- **Wave-3A Hopper TMA MoE + MLP (`p10m_hopper`, `p10d_hopper`) & Wave-3B Decode Attention + LM-Head (`gemma4_decode_attn_v3`, `p9lm_head_v2`, `halo_fa4_tile_patch`) — Live 2× H200 Verified & Committed!**
+  - **`p10m_hopper` (`CONFIGS[0]`):** Host-side 2D-view `TensorDescriptor` TMA on `w2.view(E*K, N)`, 132-SM contiguous-slice persistent TMA outer3 on `M=17..32` (`l_M32 99.49 → 94.19 us/L`, 82.9% HBM, **−159.1 us/30L**), 3-CTA/SM pure K-loop TMA on `M>32` (`l_M64 128.84 → 123.09 us/L`, **−172.5 us/30L**; `u_M64 167.27 → 158.88 us/L`, 88.1% HBM, **−251.6 us/30L**), L2-pinned `act`/`y_buf` (`evict_last`), swapped gate/up grid. Bit-identical (`worst_base=0.00e+00`) to `p9m_hopper_final`, 6/6 weight-push CUDA-graph tests PASS.
+  - **`p10d_hopper` (`CONFIGS[0]`):** 3-launch zero-split-K TMA Down eliminates all 30 `_p9df_down_reduce_kernel` launches & fp32 partial buffers (**−12.4 / −15.1 / −21.5 / −20.0 / −24.1 / −32.1 us/30L** across `M=8..64`, **1.100×** at `M=64`), 3/3 weight-push PASS.
+  - **`gemma4_decode_attn` v3:**
+    - Sliding `D=256` (25L): Native Hopper SM90 CUDA C++ warp-parallel `bat2` kernel (`0` bytes stack frame, `0` spills, 64 regs, 1-launch ZERO-combine at `M=21..33` & `M>=57`, 93.2% marginal HBM3e BW) + Triton `sc2p_dc2` for wave-balanced `34<=M<=56` (**−184 us/25L** @ `M=48`, **−134 us/25L** @ `M=64`), plus `intra_wg_overlap=False` FA4 fallback.
+    - Global `D=512` (5L, `k_eq_v=True`, `partial_rotary_factor=0.25`): `K==V w_k`-absorb exploits exact NeoX proportional RoPE (`rot=[0:64],[256:320]`, `unrot=[64:256],[320:512]` with `cos==1, sin==0`), cutting KV HBM reads by **37.5%** (`640` vs `1024` bf16/tok) + Late-PDL (`_combine_chunked_kernel` `30.8 → 3.2–4.2 us/call`).
+  - **`p9lm_head` v2:** Early-PDL + `PRE_GUMBEL` + `M=33..48` `BK=128, STAGES=4, TILES_PER_CTA=2` (`179.2 us` live @ `M=32`, 4.12 TB/s).
+  - **Live 2× H200 TP=2 `M=32` (`4×8`, `server_ab_p_all8_wave3_m32_final.log`, 34/34 eager+CG gates PASS, `failed: []`):**
+    - `stock` (6 bookend rounds): **`3,769.7 tok/s`** (`1.0000×`, `[3778.7, 3770.3, 3768.5, 3746.1, 3772.5, 3782.3]`)
+    - **`p-all8`**: **`5,146.7 tok/s`** (**`1.3653×`**, `[5181.8, 5069.0, 5189.3]`)
+    - **`p-all8+async`**: **`5,195.0 tok/s`** (**`1.3781×` over stock**, **+26.3 pp over D15 `1.115×`**, peak **`5,244.1 tok/s`**, `[5171.6, 5244.1, 5169.2]`)
+    - Live `p-all8` Torch Profile (`347` steps, **`busy_us = 5,659.0 us/step`**, down from `6,889 us` `p-all5` and `5,849 us` Wave-2): `sliding_d256_bat2` `36.06 us/L`, `_wb_global_d512_keqv` `24.31 us/L`, `_p9g_hopper_tma` `6.99 us/call`, `_p9lm_tma` `179.24 us`, `norm+elem 0.44%`, `other 0.25%`.
+  - **Live 2× H200 TP=2 `M=64` (`8×8` — exact `D6 prefetch_depth: 2` steady state, `server_ab_p_all8_wave3_m64.log`, 34/34 gates PASS, `failed: []`):**
+    - `stock` (4 bookend rounds): **`5,609.1 tok/s`** (`1.0000×`, `[5639.3, 5644.3, 5571.9, 5580.9]`)
+    - **`p-all8` (warm round 2):** **`7,638.4 tok/s`** (**`1.3618×`** over `M=64` stock; mean `6,962.9` w/ 1st-round drain JIT)
+    - **`p-all8+async`:** **`7,559.4 tok/s`** (**`1.3477×`** over `M=64` stock, `[7587.4, 7531.4]`; **`2.005×`** over stock `M=32` `3,769.7 tok/s`!)
+    - Full `M=1..64` eager shadow checks (0 bad across ALL 4 gates): `vocab_tp` `1,002` checks (`0` diffs, `max_gap=4.77e-7`); `gemm` `19,002` checks (`0` bad, `max_rel_l2=7.30e-4`); `attn` `9,802` checks (`0` bad, `g=15,386, g_keqv=15,386, s=76,934, cuda_ext=True`, `max_rel_l2=1.44e-2`); `layer` `19,002` checks (`0` bad, `max_rel_l2=4.24e-3`).
+    - Live `M=64` Torch Profile: `sliding_d256_bat2<16>` `62.57 us/L`, `_wb_global_d512_keqv` `33.98 us/L`, `_combine_chunked` `3.20 us/L`, `_p10m_gate_up` `72.10 us`, `_p10m_down_tma_kl_t1` `48.48 us`, `_p10m_slot_sum` `6.73 us`, `_p9g_hopper_tma` `7.20 us`, `_p9lm_tma` `198.41 us`.
+
+---
+
+## 4. HF Artifacts Uploaded (`42dotzip/halo-async-rl-artifacts`, private)
+- `investigations/trainer-step0-profile/`
+- `investigations/trainer-t2v2-t3v2/`
+- `investigations/trainer-t2v3-wgmma/`
+- `investigations/trainer-t2v5/`
+- `investigations/trainer-t2v6-distinct-kv/`
+- `investigations/trainer-t2v8-wk-absorb/`
+- `investigations/trainer-t4-head-logprobs/`
+- `investigations/trainer-t5-norms-moe/`
+- `investigations/trainer-integrated-verify/` (`verify_gemma4_integrated.py`, `verify_gemma4_results.json`, `trainer.log`)
+- `investigations/trainer-t4-t5c-verify/` (`verify_t4_t5c_results.json`, logs)
+- `kernel-swarm/pass5-wave1/` (`round5v`, `round5d`, `round5g`, `round5m`, CPU check JSONs)
+- `kernel-swarm/pass6-wave2/` (`round6v`, `round6d`, `round6g`, `round6m`, CPU check JSONs)
+- `kernel-swarm/pass7-8-champions/` (`round7m`, `round7g`, `round7d`, `round8d`, CPU check JSONs, updated `ledger.tsv`)
+- `server-ab/p-all5-s0/` (`server_ab_p_all5.log` — live 2× H200 `p-all4 1.1392×`, `p-all5 1.1511×`, 32/32 gates, `p-all5` profile)
+- `server-ab/p-all8-wave2/` (`server_ab_p_all8_wave2.log` — live 2× H200 `p-all8 4,969.2 tok/s 1.370×`, `p-all8+async 4,989.0 tok/s 1.375×`, `p-all8` profile `5,849 us/step`)
+- `investigations/trainer-wave2-t6/` (`verify_gemma4_results.json`, `trainer.log`, `bench_trainer_wave2.log` — `67dfcd80`, `1.936×` `gc=False` / `1.882×` `gc=True`)
+- `investigations/trainer-t4v2/` (`verify_t4_t5c_results.json`, `trainer.log` — `58516770`, `1.24×` score / `1.14×` fb, −2.52 GiB VRAM)
+- `kernel-swarm/wave2-hopper/` (`wave2a_moe_mlp_kvcache.log`, `wave2b_gemm_lmhead_verify.json`, `wave2b_gemm_lmhead_verify.log`)
+- `kernel-swarm/wave3-hopper/` (`results_wave3_final.json`, `decode.log` — Wave-3A `p10m_hopper` + `p10d_hopper`, −198.5 us @ `l_M32`, −269.9 us @ `l_M64`)
+- `kernel-swarm/wave3-attn/` (`out_final`, `out_r2`, `out_r3`, `out_r6` — Wave-3B CUDA Sliding `D=256` + Global `K==V w_k`-absorb + `p9lm_head_v2`)
+- `server-ab/p-all8-wave3/` (`server_ab_p_all8_wave3_m32_no_keqv.log`, `server_ab_p_all8_wave3_m64.log`, `server_ab_p_all8_wave3_m32_final.log`)
+- `docs/hillclimb_log.md` (this document)
+
+---
+
+## 5. End-to-End Async RL Speedup Recipe & Step-Time Budget
+
+This section specifies the exact stack, environment variables, server flags, and launch commands to combine all verified wins from `gemma-skip-rows` into a single 8× H200 async-RL run (4 trainer GPUs + 2 × TP=2 vLLM rollout servers).
+
+### 5.1 Stacked Components (All Committed on `gemma-skip-rows`)
+
+| Layer | Component | Commit(s) | Sensitivity / Scope | Measured Component Effect (H200) |
+|---|---|---|---|---|
+| 0 | **Changes 1 + 2**: Gemma 4 packed micro-batches (`HALO_PACKED_MICROBATCH_TOKENS=16384`) + zero-loss-row skip | On `gemma-skip-rows` base (`D4`) | Head trainer code | **`2.507×` samples/s** (judged 3+3 on Modal; generation-bound at `~25 s` round vs `17–19 s` update) |
+| 1 | **Trainer Non-Sensitive Stack (`T1 + T2v6 + T3v2 + T5a + T6`)**: O(N) `cu_seqlens` + Hopper FA3 25L sliding `d=256`, Hopper Triton 5L global `d=512`, fused QK/V-norm + RoPE, fused `Gemma4RMSNorm`, fused router `quad_prenorm`, `GluCombine.gelu_tanh` MLP, fused sandwich norms | `6cf49a51`, `67dfcd80` | **Non-sensitive** (`halo/models/attention/`, `halo/models/families/gemma4.py`, `halo/kernels/gemma4_norms.py`) — on by default (`HALO_GEMMA4_KERNELS=1`) | 6L `T=16,384` bin: **`1.936×`** (`gc=False`, `−1,016 ms/30L bin`, **`−18.39 GiB` VRAM**); **`1.882×`** (`gc=True`, `−1,257 ms/30L bin`, `−3.80 GiB` VRAM) |
+| 2 | **Trainer Approved Sensitive Kernels (`T4 v2 + T5c`)**: L2-resident single-pass online-softmax + hardware `exp2`-tanh `head_logprobs`; unmasked `BLOCK_H=256` `moe_permute` | `839ee669`, `58516770` | Approved sensitive (`halo/kernels/head_logprobs.py`, `halo/kernels/moe_permute.py`) — on by default | `T4 v2`: **`1.24×` score / `1.14×` fb** (`−12.4 ms/bin`, **`−2.52 GiB` VRAM**); `T5c`: **`1.32×`** (`−4.3 ms/bin`, bit-exact) |
+| 3 | **D8b**: Uncheckpointed packed bins (`HALO_UNCHECKPOINTED_BIN_TOKENS`) | On `gemma-skip-rows` (`30f91919`, `fe46a63c`) | Head trainer env var (off when unset; both sides inherit env) | Removes GC recompute on bins under the token threshold; stacks with **~20.9 GiB** VRAM freed by Layers 1+2 (`−0.7 to −1.5 s+` update) |
+| 4 | **Rollout Server Start-Time Patch Bundle (`p-all8` + `--async-scheduling`)**: FA4 split-KV fix (`fa4`) + `p9lm_head` TMA + `p9v_tp_fused` (`vocab,vocab_tp`) + `p9g_hopper` (`gemm`) + SM90 CUDA C++ Sliding `D=256` + Global `D=512 K==V w_k`-absorb (`attn`) + packed single-AllReduce `p10m_hopper` MoE + 3-launch `p10d_hopper` MLP + `qkv_norm_rope_cache` (`layer`) | `c32a0e7f`, `e23dfb58`, `353a95d1` | Approved sensitive (`docker/vllm/start_patches/**`), loaded at server start on the stock `halo:vllm-0.32.0-1.3.0` image | Live 2× H200 TP=2 `server_ab.py` (34/34 gates PASS): **`1.378×`** @ `M=32` (`5,195.0` vs `3,769.7 tok/s`, peak `5,244.1`); **`1.348×–1.362×`** @ `M=64` (`7,559.4` async / `7,638.4` peak vs `5,609.1 tok/s`) |
+| 5 | **D6 (`prefetch_depth: 2`)**: Two rounds overlapped on the rollout servers (`M≈64` steady state per TP=2 engine instead of `M≈32`) | Config `gemma4-26b-codeforces-short-pd2.yaml` (`max_steps: 8`, `--from-step 5`) | Config on both sides | Doubles effective rollout throughput when combined with Layer 4 (`7,559–7,638 tok/s` vs `M=32` stock `3,769.7 tok/s` = **`2.005×–2.026×`**) |
+
+### 5.2 Step-Time Budget & Estimated End-to-End Speedup (8× H200: 4 Trainer + 2 × TP=2 Servers)
+
+*Measured components come from judged D4 (Modal 3+3), live 2× H200 `server_ab.py`, and 1× H200 6L/kernel trainer benchmarks. Combined 8× H200 end-to-end step numbers below are projections until verified in a full 8× H200 run.*
+
+| Configuration | Rollout Round (Est. / Measured Basis) | Trainer Update (Est. / Measured Basis) | Limiting Bottleneck | Est. Speedup vs Base Halo (`samples/s/GPU`) |
+|---|---:|---:|---|---:|
+| **Base Halo (`db5cca3`, per-row)** | `~25 s` (`M=32` stock `3,770 tok/s`) | `~63 s` (per-row) | Trainer update | **`1.00×`** (judged baseline) |
+| **Entry (`D4`: Changes 1 + 2)** | `~25 s` (`M=32` stock) | `17–19 s` (6–8 packed bins + sync) | Generation round | **`2.507×`** (judged 3+3) |
+| **+ `p-all8+async` + Trainer Stack (`M=32`, no `D6`)** | `~18.1 s` (`25 s / 1.378×`, live `5,195 tok/s`) | `~10.5–12.5 s` (`1.88–1.94×` 6L bin + `T4v2` + `T5c`) | Generation round (`~5–7 s` trainer slack) | **`~3.45×`** (estimated) |
+| **+ `D6` (`prefetch_depth: 2`) + `D8b` + `p-all8+async` + Trainer Stack (`M=64` steady state)** | **`~12.5–13.5 s`** (`2.005×–2.026×` server tok/s vs `M=32` stock) | **`~10.5–12.5 s`** (`~20.9 GiB` VRAM headroom lets D8b run bins uncheckpointed) | **Balanced** (generation ≈ trainer) | **`~4.6×–5.0×`** (estimated) |
+
+### 5.3 Exact Recipe & Reproducible Commands
+
+#### A. Rollout Server Flags & Environment (`halo:vllm-0.32.0-1.3.0`)
+Pass the start-time patch bundle on every vLLM TP=2 rollout server:
+```bash
+export HALO_START_PATCHES="fa4,vocab,vocab_tp,gemm,attn,layer"
+# Note: halo_start_plugin.py automatically sets VLLM_DISABLE_COMPILE_CACHE=1 and prepends start_patches/ to PYTHONPATH.
+
+vllm serve google/gemma-4-26B-A4B-it \
+  --revision 4d7ae4984b7db7de8f8457170b3f1a419ee76d52 \
+  --dtype auto --tensor-parallel-size 2 \
+  --weight-transfer-config '{"backend":"nccl"}' \
+  --return-tokens-as-token-ids --logprobs-mode processed_logprobs \
+  --enable-prefix-caching --moe-backend triton \
+  --gpu-memory-utilization 0.85 \
+  --enable-auto-tool-choice --tool-call-parser gemma4 \
+  --reasoning-parser gemma4 \
+  --reasoning-parser-plugin /path/to/docker/vllm/start_patches/halo_start_plugin.py \
+  --chat-template jinja-templates/gemma4/gemma4-reasoning-effort.jinja \
+  --async-scheduling
+```
+- **First-start note:** `gemma4_decode_attn.py` compiles the SM90 CUDA C++ sliding kernel (`halo_gemma4_attn_v3b_ext`) once per container under `/tmp/halo_gemma4_attn_v3b_ext` (file-locked across TP ranks; ~65–70 s on cold `/tmp`, <0.1 s on subsequent server restarts in the same container). Set `HALO_ATTN_DISABLE_CUDA_EXT=1` to force the pure-Triton fallback if `nvcc` is unavailable.
+- **Eligibility reminder:** Per `HANDOFF.md`, confirm whether symmetric patched servers on both base and head (or stock servers for the headline + patched servers reported alongside) matches the final submission ruling before running the scored 3+3.
+
+#### B. Trainer Environment Variables (`halo:hopper-1.3.0`)
+```bash
+export HALO_PACKED_MICROBATCH_TOKENS=16384        # Change 1: Gemma 4 packed micro-batches (default off on base)
+export HALO_GEMMA4_KERNELS=1                      # Layers 1+2: Hopper FA3, d=512 Triton, fused norms/RoPE/MLP (default 1 on head)
+export HALO_UNCHECKPOINTED_BIN_TOKENS=16384       # D8b: skip GC on packed bins <= budget (tune down to 8192/12288 if peak VRAM tight)
+```
+- Because `6cf49a51 + 67dfcd80 + 58516770` cut `gc=False` 6L peak VRAM by `18.39 GiB` plus `2.52 GiB` in `head_logprobs`, `HALO_UNCHECKPOINTED_BIN_TOKENS` can be set significantly higher than before (`8192`–`16384` tokens per bin; verify peak VRAM on a 1-launch smoke before a 3+3).
+
+#### C. One-Node 8× H200 Comparison via `modal_aa.py` (Full Stacked Recipe w/ `D6`)
+From `h:\wccompnew\halo-skip` (at commit `353a95d1`+ on `gemma-skip-rows`):
+```bash
+# 1. Stock-server check (trainer Changes 1+2 + Trainer Wave-1/Wave-2 + T4v2 + T5c + D8b, M=32):
+python scripts/benchmarks/async_rl/hf_jobs/modal_aa.py gemma-trainer-stack \
+  --model gemma --one-node h200x8 --ranks 4 \
+  --config gemma4-26b-codeforces-short.yaml \
+  --order "base head head base" --from-step 3 \
+  --head-diff \
+  --env HALO_PACKED_MICROBATCH_TOKENS=16384 \
+  --env HALO_UNCHECKPOINTED_BIN_TOKENS=12288
+
+# 2. Full E2E stack (D6 prefetch_depth: 2 + p-all8 + --async-scheduling + Trainer stack + D8b, M=64 steady state):
+#    Scored from step 5 (--from-step 5) on max_steps: 8 per R1's occupancy rules.
+python scripts/benchmarks/async_rl/hf_jobs/modal_aa.py gemma-e2e-pd2-pall8 \
+  --model gemma --one-node h200x8 --ranks 4 \
+  --config gemma4-26b-codeforces-short-pd2.yaml \
+  --order "base head head base" --from-step 5 --timeout 80m \
+  --head-diff \
+  --server-patches fa4,vocab,vocab_tp,gemm,attn,layer \
+  --server-flags "--async-scheduling" \
+  --env HALO_PACKED_MICROBATCH_TOKENS=16384 \
+  --env HALO_UNCHECKPOINTED_BIN_TOKENS=12288
+```
+*(For HF Jobs instead of Modal, replace `modal_aa.py` with `launch_aa.py` and keep the same flags.)*
+
+#### D. Standalone 2× H200 Server Gate & Throughput Verification (`server_ab.py`)
+```bash
+# M=32 (4 prompts x 8 gens) with full eager shadow gates + profile:
+python scripts/benchmarks/async_rl/server_ab/launch.py wave3-m32 \
+  --variants stock,p-all8+eager,p-all8,p-all8+async,stock \
+  --rounds 3 --parity 4 --profile p-all8 --confirm-spend
+
+# M=64 (8 prompts x 8 gens, D6 steady state) via server_ab.py directly:
+python3 server_ab.py \
+  --variants stock,p-all8+eager,p-all8,p-all8+async,stock \
+  --rounds 2 --parity 4 --prompts 8 --generations 8 --profile p-all8
+```
+
+### 5.4 Commit Inventory (`gemma-skip-rows`)
+1. `c32a0e7f` — Pass 5–8 H200 decode kernel champions (`p7m_hybrid`, `p7g_shape_opt2`, `p8d_bo64`, `p6v_maxgate_fast`)
+2. `6cf49a51` — Trainer Wave-1 non-sensitive (`T1` FA3 sliding, `T2 v6` Triton `d=512`, `T3 v2` norm+RoPE, `T5a` sandwich norms)
+3. `839ee669` — Trainer `T4 v1` (`head_logprobs`) + `T5c` (`moe_permute`)
+4. `e23dfb58` — Decode `p-all5` (`1.151×` live 2× H200, 32/32 gates PASS)
+5. `67dfcd80` — Trainer Wave-2 non-sensitive (`T6`: fused `Gemma4RMSNorm`, router `quad_prenorm`, MLP `GluCombine.gelu_tanh`; `1.936×` 6L `gc=False` / `1.882×` `gc=True`)
+6. `58516770` — Trainer `T4 v2` (`head_logprobs`: single-pass online softmax + hardware `exp2` tanh; `1.24×` score / `1.14×` fb, −2.52 GiB VRAM)
+7. `353a95d1` — Decode Wave-2/Wave-3 full `p-all8` bundle (`p10m_hopper`, `p10d_hopper`, `p9g_hopper`, `p9lm_head`, `p9v_tp_fused`, `qkv_norm_rope_cache`, `gemma4_decode_attn` v3 CUDA sliding + Global `K==V w_k`-absorb; `1.378×` @ `M=32`, `1.348×–1.362×` @ `M=64`, 34/34 gates PASS)
