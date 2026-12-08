@@ -12,7 +12,7 @@ import p10m_hopper
 import qkv_norm_rope_cache  # noqa: F401 - registers halo::gemma4_qkv_norm_rope_cache
 import torch
 
-MAX_DECODE_M = 64
+MAX_DECODE_M = 128
 P10D_CONFIG, P10D_OVERLAP_CONFIG, P10M_CONFIG = p10d_hopper.CONFIGS[0], p10d_hopper.OVERLAP_CONFIG, p10m_hopper.CONFIGS[0]  # fmt: skip
 LAYER_TOLERANCE = 2e-2
 _DISABLE_OVERLAP = C.env_flag("HALO_DISABLE_MOE_OVERLAP")
@@ -148,11 +148,11 @@ def _warmup_decode_kernels(layer) -> None:
             gf.gemma4_decode_post_attn_quad_norm(x32, x32, w1, w1, w1, w1, h**-0.5, exact_rtr_round=True)
             for wn in (None, w1):
                 gf.gemma4_decode_post_ffn_dual_norm_scale(x32, ar64, None, w1, w1, w1, sc1, w_next_norm=wn)
-            for m in (16, 32, 64):
+            for m in (16, 32, 64, 128):
                 xm = z(m, h)
                 p10d_hopper.run({"x": xm, "w13": w13_d, "w2": w2_d}, None, **p10d_cfg)
                 gf.gemma4_decode_router_gemm_topk(xm, rw, rsc, topk=topk)
-            for m in (8, 16, 32, 64, 65, 1024, 1537):
+            for m in (8, 16, 32, 64, 128, 129, 1024, 1537):
                 if m > MAX_DECODE_M and not p10m_hopper.can_use_prefill_tma(x32, w13_m, w2_m):
                     continue
                 xm = z(m, h)
@@ -164,11 +164,11 @@ def _warmup_decode_kernels(layer) -> None:
                     p10m_hopper.run_prefill_tma(xm, w13_m, w2_m, tw, ti)
             from vllm.model_executor.models.gemma4 import gemma4_fused_routing_kernel_triton
 
-            gemma4_fused_routing_kernel_triton(z(65, moe_e), topk, rsc)
+            gemma4_fused_routing_kernel_triton(z(129, moe_e), topk, rsc)
             torch.cuda.synchronize(dev)
         if not use_real:
             C._TMA_CACHE.clear()
-        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..64+tma, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
+        halo_start_patches.say(f"layer decode+prefill warmup done (dev={dev}, M=1..128+tma, overlap={not _DISABLE_OVERLAP})")  # fmt: skip
     except Exception as exc:
         halo_start_patches.say(f"layer decode warmup skipped: {exc}")
 

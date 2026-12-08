@@ -32,26 +32,27 @@ def _p10d_fused_gate_up_act_tma_kernel(
 ):  # fmt: skip
     C.gdc_launch(PDL)
     rg = tl.program_id(0) * BH
+    m0 = tl.program_id(1) * MP
     ru = rg + N
     if X_FIRST:
         ag = tl.zeros([MP, BH], dtype=tl.float32)
         au = tl.zeros([MP, BH], dtype=tl.float32)
         for k0 in tl.range(0, K, BK, num_stages=STAGES):
-            x = x_desc.load([0, k0])
+            x = x_desc.load([m0, k0])
             ag = tl.dot(x, tl.trans(w13_desc.load([rg, k0])), ag)
             au = tl.dot(x, tl.trans(w13_desc.load([ru, k0])), au)
         act = (C.gelu_tanh_f32(C.to_bf16_f32(ag)) * C.to_bf16_f32(au)).to(tl.bfloat16)
-        offs_m, offs_r = tl.arange(0, MP), rg + tl.arange(0, BH)
+        offs_m, offs_r = m0 + tl.arange(0, MP), rg + tl.arange(0, BH)
         tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], act, mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
     else:
         ag = tl.zeros([BH, MP], dtype=tl.float32)
         au = tl.zeros([BH, MP], dtype=tl.float32)
         for k0 in tl.range(0, K, BK, num_stages=STAGES):
-            xt = tl.trans(x_desc.load([0, k0]))
+            xt = tl.trans(x_desc.load([m0, k0]))
             ag = tl.dot(w13_desc.load([rg, k0]), xt, ag)
             au = tl.dot(w13_desc.load([ru, k0]), xt, au)
         act = (C.gelu_tanh_f32(C.to_bf16_f32(ag)) * C.to_bf16_f32(au)).to(tl.bfloat16)
-        offs_r, offs_m = rg + tl.arange(0, BH), tl.arange(0, MP)
+        offs_r, offs_m = rg + tl.arange(0, BH), m0 + tl.arange(0, MP)
         tl.store(act_ptr + offs_m[:, None].to(tl.int64) * stride_am + offs_r[None, :], tl.trans(act), mask=(offs_m[:, None] < M) & (offs_r[None, :] < N), eviction_policy="evict_last")  # fmt: skip
 
 
@@ -62,21 +63,21 @@ def _p10d_gate_up_tma_kernel(
     N_DIV: tl.constexpr, PF: tl.constexpr, PF_BLOCK: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
-    pid, s = tl.program_id(0), tl.program_id(1)
-    r0 = pid * BN
+    pid, s, pid_m = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    r0, m0 = pid * BN, pid_m * MP
     k_lo = ((s * KB) // S) * BK
     k_hi = tl.minimum((((s + 1) * KB) // S) * BK, K)
 
     acc = tl.zeros([BN, MP], dtype=tl.float32)
     for k0 in tl.range(k_lo, k_hi, BK, num_stages=STAGES):
-        acc = tl.dot(w13_desc.load([r0, k0]), tl.trans(x_desc.load([0, k0])), acc)
+        acc = tl.dot(w13_desc.load([r0, k0]), tl.trans(x_desc.load([m0, k0])), acc)
 
-    offs_r, offs_m = r0 + tl.arange(0, BN), tl.arange(0, MP)
+    offs_r, offs_m = r0 + tl.arange(0, BN), m0 + tl.arange(0, MP)
     p_ptrs = part_ptr + (s * M + offs_m[:, None]).to(tl.int64) * TWO_N + offs_r[None, :]
     sm = (offs_m[:, None] < M) if N_DIV else ((offs_m[:, None] < M) & (offs_r[None, :] < TWO_N))
     tl.store(p_ptrs, tl.trans(acc), mask=sm, eviction_policy="evict_last")
 
-    if PF == 3:
+    if PF == 3 and pid_m == 0:
         pf_start = (pid * S + s) * pf_share
         _prefetch_l2(w2_ptr, pf_start, tl.maximum(0, tl.minimum(pf_share, pf_total - pf_start)), PF_BLOCK)
 
@@ -108,13 +109,13 @@ def _p10d_down_tma_kernel(
     BO: tl.constexpr, BR: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr, O_DIV: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
-    o0 = tl.program_id(0) * BO
-    offs_o, offs_m = o0 + tl.arange(0, BO), tl.arange(0, MP)
+    o0, m0 = tl.program_id(0) * BO, tl.program_id(1) * MP
+    offs_o, offs_m = o0 + tl.arange(0, BO), m0 + tl.arange(0, MP)
     C.gdc_wait(PDL)
 
     acc = tl.zeros([BO, MP], dtype=tl.float32)
     for n0 in tl.range(0, N, BR, num_stages=STAGES):
-        acc = tl.dot(w2_desc.load([o0, n0]), tl.trans(a_desc.load([0, n0])), acc)
+        acc = tl.dot(w2_desc.load([o0, n0]), tl.trans(a_desc.load([m0, n0])), acc)
     o_ptrs = out_ptr + offs_m[:, None].to(tl.int64) * stride_om + offs_o[None, :]
     sm = (offs_m[:, None] < M) if O_DIV else ((offs_m[:, None] < M) & (offs_o[None, :] < K))
     tl.store(o_ptrs, tl.trans(acc.to(tl.bfloat16)), mask=sm)
@@ -145,14 +146,15 @@ def run(
     slabs = triton.cdiv(two_n, bn1)
     extra = {"maxnreg": maxnreg} if maxnreg is not None else {}
     x_td = C.TensorDescriptor.from_tensor(x, block_shape=[mp, bk])
+    m_tiles = triton.cdiv(m, mp)
     if s == 1 and pf == 0 and n % 8 == 0:
         use_xf = mp >= 64 and n % 32 == 0
         bh = 32 if use_xf else bn1
-        _p10d_fused_gate_up_act_tma_kernel[(triton.cdiv(n, bh),)](
+        _p10d_fused_gate_up_act_tma_kernel[(triton.cdiv(n, bh), m_tiles)](
             x_td, C.get_tma_desc(w13, (bh, bk)), act, m, n, k, act.stride(0),
             BH=bh, BK=bk, MP=mp, STAGES=4, X_FIRST=use_xf, PDL=use_gdc, num_warps=4, num_stages=4,
         )  # fmt: skip
-        _p10d_down_tma_kernel[(triton.cdiv(k, bo),)](
+        _p10d_down_tma_kernel[(triton.cdiv(k, bo), m_tiles)](
             C.TensorDescriptor.from_tensor(act, block_shape=[mp, br]), C.get_tma_desc(w2, (bo, br)), out, m, n, k, out.stride(0),
             BO=bo, BR=br, MP=mp, STAGES=4, O_DIV=(k % bo) == 0, PDL=use_gdc, num_warps=4, num_stages=4, **dep,
         )  # fmt: skip
@@ -161,7 +163,7 @@ def run(
     part = torch.empty((s, m, two_n), dtype=torch.float32, device=x.device)
     total = w2.numel()
     share = triton.cdiv(triton.cdiv(total, 64), slabs * s) * 64
-    _p10d_gate_up_tma_kernel[(slabs, s)](
+    _p10d_gate_up_tma_kernel[(slabs, s, m_tiles)](
         x_td, C.get_tma_desc(w13, (bn1, bk)), w2, part, m, two_n, k, s, kb, share, total,
         BN=bn1, BK=bk, MP=mp, STAGES=st1, N_DIV=(two_n % bn1) == 0,
         PF=pf if w2.is_contiguous() else 0, PF_BLOCK=PREFETCH_BLOCK, PDL=use_gdc,
@@ -170,7 +172,7 @@ def run(
     _p10d_act_kernel[(triton.cdiv(n, ba), m)](
         part, act, m, n, act.stride(0), S=s, BA=ba, PDL=use_gdc, num_warps=4, **dep,
     )  # fmt: skip
-    _p10d_down_tma_kernel[(triton.cdiv(k, bo),)](
+    _p10d_down_tma_kernel[(triton.cdiv(k, bo), m_tiles)](
         C.TensorDescriptor.from_tensor(act, block_shape=[mp, br]), C.get_tma_desc(w2, (bo, br)), out, m, n, k, out.stride(0),
         BO=bo, BR=br, MP=mp, STAGES=st3, O_DIV=(k % bo) == 0, PDL=use_gdc, num_warps=4, num_stages=st3, **extra, **dep,
     )  # fmt: skip

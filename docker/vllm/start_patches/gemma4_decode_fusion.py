@@ -123,15 +123,15 @@ def _router_splitk_tma_kernel(
     BN: tl.constexpr, BK: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr, PDL: tl.constexpr,
 ):  # fmt: skip
     C.gdc_launch(PDL)
-    pid_n, s = tl.program_id(0), tl.program_id(1)
-    r0 = pid_n * BN
+    pid_n, s, pid_m = tl.program_id(0), tl.program_id(1), tl.program_id(2)
+    r0, m0 = pid_n * BN, pid_m * MP
     k_lo = ((s * KB) // S) * BK
     k_hi = tl.minimum((((s + 1) * KB) // S) * BK, K)
     C.gdc_wait(PDL)
     acc = tl.zeros([BN, MP], dtype=tl.float32)
     for k0 in tl.range(k_lo, k_hi, BK, num_stages=STAGES):
-        acc = tl.dot(w_desc.load([r0, k0]), tl.trans(x_desc.load([0, k0])), acc)
-    offs_r, offs_m = r0 + tl.arange(0, BN), tl.arange(0, MP)
+        acc = tl.dot(w_desc.load([r0, k0]), tl.trans(x_desc.load([m0, k0])), acc)
+    offs_r, offs_m = r0 + tl.arange(0, BN), m0 + tl.arange(0, MP)
     p_ptrs = part_ptr + (s * M + offs_m[:, None]).to(tl.int64) * E + offs_r[None, :]
     tl.store(p_ptrs, tl.trans(acc), mask=(offs_m[:, None] < M), eviction_policy="evict_last")
 
@@ -192,7 +192,7 @@ def gemma4_decode_router_gemm_topk(
         kb = k_dim // 64
         s = max(1, min(22, kb))
         part = torch.empty((s, m, e), dtype=torch.float32, device=x.device)
-        _router_splitk_tma_kernel[(e // 64, s)](
+        _router_splitk_tma_kernel[(e // 64, s, triton.cdiv(m, mp))](
             C.TensorDescriptor.from_tensor(x, block_shape=[mp, 64]), C.get_tma_desc(w, (64, 64)), part, m, e, k_dim, s, kb,
             BN=64, BK=64, MP=mp, STAGES=3, PDL=use_gdc, num_warps=warps1, num_stages=3, **dep,
         )  # fmt: skip

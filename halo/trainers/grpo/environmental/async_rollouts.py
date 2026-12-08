@@ -23,6 +23,7 @@ from halo.checkpoint.atomic import atomic_torch_save
 from halo.checkpoint.format import PREFETCH_PENDING_PREFIX, prefetch_pending_filename
 from halo.checkpoint.parallel.reading import consensus_read
 from halo.diagnostics.phase_timers import Phase
+from halo.env import weight_sync_topology_override
 from halo.environments.rollout_config import resolve_reasoning_end_token_id
 from halo.environments.rollouts.episode_loop import RolloutResult
 from halo.environments.rollouts.ray_actors import RolloutManager, ray_init_kwargs
@@ -53,6 +54,7 @@ from halo.trainers.metrics.world_metrics import world_sums
 from halo.weight_sync.adapter_routes import AdapterRoutes
 from halo.weight_sync.adapter_servers import AdapterServers
 from halo.weight_sync.adapter_versions import AdapterVersions
+from halo.weight_sync.group_layout import SyncTopologySetting
 from halo.weight_sync.clients.base import WeightSyncClientBase
 from halo.weight_sync.pool import WeightSyncPool
 from halo.weight_sync.registry import resolve_weight_sync_client
@@ -84,6 +86,29 @@ class _RolloutStartCallback(TrainerCallback):
                 "already collected, so the engines were never handed the trained weights."
             )
         trainer._start_rollout_generation()
+
+
+def _resolve_weight_sync_pool_args(
+    server_configs: list[dict[str, Any]],
+    base_group_port: int,
+    config_topology: SyncTopologySetting,
+) -> tuple[list[dict[str, Any]], int, SyncTopologySetting]:
+    """Apply ``HALO_WEIGHT_SYNC_TOPOLOGY`` if set; unset keeps the config's servers, ports and topology intact."""
+    override = weight_sync_topology_override()
+    if override is None:
+        return server_configs, base_group_port, config_topology
+    if (
+        override in ("auto", "single_group")
+        and len(server_configs) >= 2
+        and any("group_port" in cfg for cfg in server_configs)
+    ):
+        first_port = server_configs[0].get("group_port")
+        if isinstance(first_port, int) and all(
+            cfg.get("group_port") == (first_port + i if first_port else 0) for i, cfg in enumerate(server_configs)
+        ):
+            stripped = [{k: v for k, v in cfg.items() if k != "group_port"} for cfg in server_configs]
+            return stripped, first_port, override  # type: ignore[return-value]
+    return server_configs, base_group_port, override  # type: ignore[return-value]
 
 
 class AsyncRolloutMixin:
@@ -308,12 +333,17 @@ class AsyncRolloutMixin:
         # A base no push carries needs no group: the servers only load adapters, over HTTP.
         if self._pushes_base:
             # A pool at any server count, so a server restarted between syncs is recovered on one URL too.
+            server_configs, base_group_port, topology = _resolve_weight_sync_pool_args(
+                config.rollout_server_configs or [{"url": config.rollout_server_url}],
+                config.rollout_group_port,
+                config.rollout_sync_topology,
+            )
             self._weight_sync_client = WeightSyncPool(
-                server_configs=config.rollout_server_configs or [{"url": config.rollout_server_url}],
+                server_configs=server_configs,
                 connection_timeout=config.rollout_connection_timeout,
                 client_cls=resolve_weight_sync_client(config.rollout_backend),
-                base_group_port=config.rollout_group_port,
-                topology=config.rollout_sync_topology,
+                base_group_port=base_group_port,
+                topology=topology,
             )
             self._weight_sync_client.init_communicator(device=self.accelerator.device)
         if self._adapter_sync is not None:

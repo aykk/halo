@@ -174,7 +174,7 @@ def tma_2d_aligned(t: torch.Tensor, k_align: int = 1) -> bool:
     return t.is_cuda and t.dtype == torch.bfloat16 and t.dim() == 2 and t.stride(1) == 1 and t.data_ptr() % 16 == 0 and t.stride(0) % 8 == 0 and t.shape[1] % k_align == 0  # fmt: skip
 
 
-def can_use_tma_2d(x: torch.Tensor, w: torch.Tensor, bk: int, max_m: int = 64) -> bool:
+def can_use_tma_2d(x: torch.Tensor, w: torch.Tensor, bk: int, max_m: int = 128) -> bool:
     return (
         not INTERPRETED.value and HAS_HOST_TD and 1 <= x.shape[0] <= max_m and x.shape[1] == w.shape[1]
         and tma_2d_aligned(x, bk) and tma_2d_aligned(w, bk) and is_sm90_plus(x.device.index or 0)

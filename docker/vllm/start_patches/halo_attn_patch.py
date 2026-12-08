@@ -7,7 +7,7 @@ import halo_start_patches
 import torch
 from _common import Shadow
 
-MAX_ROWS = 64
+MAX_ROWS = 128
 STATE: dict = {"fused": 0, "global": 0, "global_keqv": 0, "sliding": 0, "sliding_tma": 0, "stock": 0}
 _SHADOW = Shadow(
     "attn", STATE, tol=2e-2, first=300, every=20, report_every=100,
@@ -33,7 +33,7 @@ def warmup(device: torch.device | None = None) -> None:
     if "gemm" in chosen:
         import p9g_hopper
 
-        for m_w, k_w in ((1, 256), (1, 384), (32, 384), (32, 4096), (48, 384), (64, 384)):
+        for m_w, k_w in ((1, 256), (1, 384), (32, 384), (32, 4096), (48, 384), (64, 384), (96, 384), (128, 384)):
             p9g_hopper.run(
                 {"x": torch.zeros((m_w, k_w), dtype=torch.bfloat16, device=dev), "w": torch.zeros((64, k_w), dtype=torch.bfloat16, device=dev)},
                 **p9g_hopper.CONFIGS[0],

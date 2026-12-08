@@ -1,4 +1,4 @@
-"""Dense MLP patch of halo_start_patches: routes Gemma4MLP decode batches (M=1..64) to p10d_hopper via custom_op."""
+"""Dense MLP patch of halo_start_patches: routes Gemma4MLP decode batches (M=1..128) to p10d_hopper via custom_op."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import halo_start_patches
 import p10d_hopper
 import torch
 
-CONFIG, MAX_ROWS = p10d_hopper.CONFIGS[0], 64
+CONFIG, MAX_ROWS = p10d_hopper.CONFIGS[0], 128
 STATE: dict = {"fused": 0, "stock": 0}
 _SHADOW = C.Shadow("mlp", STATE, tol=2e-2, first=300, every=10, report_every=100)
 SHADOW, report = _SHADOW.data, _SHADOW.report

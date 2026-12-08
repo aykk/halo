@@ -1,6 +1,6 @@
 """Hopper SM90a 1-launch Warp-Specialized TMA+WGMMA Fused `lm_head` + Sampling Phase 1 (`p9lm_head`).
 
-For Gemma 4 26B-A4B TP=2 (`[M, 2816] @ [131072, 2816]^T`, 1 <= M <= 64):
+For Gemma 4 26B-A4B TP=2 (`[M, 2816] @ [131072, 2816]^T`, 1 <= M <= 128):
 - Primary SM90a CUDA path (`_p9lm_ws_fused_tma_kernel`, 8-WG = 1024t, 0 spills, 1 launch, chunk=1024)
   with optional TMA S2G `out_logits` store (`write_logits=False` skips it) and cooperative atomic-tail reduce.
 - Fallback delegates `lm_head` GEMM to `p9g_hopper.run` + `p9v_tp_fused.run_tp_phase1`.
@@ -117,6 +117,8 @@ _p9lm_ws_fused_tma_kernel(
 
     const int tid = threadIdx.x, wg = tid >> 7, lt = tid & 127;
     const int chunk = blockIdx.x, chunks = gridDim.x, chunk_base = chunk * 1024, num_k = K >> 6;
+    const int m_tile = blockIdx.y, row_base = m_tile * MP;
+    const int m_loc = (M - row_base < MP) ? (M - row_base) : MP;
 
     if (tid == 0) {
         #pragma unroll
@@ -125,18 +127,19 @@ _p9lm_ws_fused_tma_kernel(
         mb_init(&mb_ep_full[1], 4); mb_init(&mb_ep_empty[1], 1);
         fence_proxy_async();
     }
-    if (tid < M) {
+    if (tid < m_loc) {
         auto ld_i64 = [&](const void* p, int idx, uint32_t bit) -> int64_t {
             return (dtype_flags & bit) ? reinterpret_cast<const int64_t*>(p)[idx] : (int64_t)reinterpret_cast<const int32_t*>(p)[idx];
         };
-        int64_t req = ld_i64(map_ptr, tid, 1u), pv = ld_i64(pos_ptr, tid, 2u), sv = ld_i64(seed_ptr, (int)req, 4u);
+        int g_row = row_base + tid;
+        int64_t req = ld_i64(map_ptr, g_row, 1u), pv = ld_i64(pos_ptr, g_row, 2u), sv = ld_i64(seed_ptr, (int)req, 4u);
         uint32_t tk = (dtype_flags >> 4) & 3u;
         s_hp[tid] = m3_prefix(sv, pv);
         s_temp[tid] = (tk == 0u) ? reinterpret_cast<const float*>(temp_ptr)[req]
                     : (tk == 1u) ? __bfloat162float(reinterpret_cast<const __nv_bfloat16*>(temp_ptr)[req])
                     : __half2float(reinterpret_cast<const __half*>(temp_ptr)[req]);
         int32_t fv = -1;
-        if constexpr (HAS_FORCED) { fv = static_cast<int32_t>(ld_i64(forced_ptr, tid, 8u)); }
+        if constexpr (HAS_FORCED) { fv = static_cast<int32_t>(ld_i64(forced_ptr, g_row, 8u)); }
         s_forced[tid] = fv;
         s_max[tid] = -INFINITY; s_sum[tid] = 0.0f;
         s_best_sc[tid] = -INFINITY; s_best_held[tid] = -INFINITY; s_best_loc[tid] = 0x7FFFFFFF;
@@ -156,7 +159,7 @@ _p9lm_ws_fused_tma_kernel(
                     __nv_bfloat16* sW = s_ring + s * ST_ELEMS;
                     mb_expect_tx(&mb_k_full[s], TX_BYTES);
                     tma_load_2d(sW, &w_tmap, ks << 6, r0, &mb_k_full[s]);
-                    tma_load_2d_hint(sW + W_ELEMS, &x_tmap, ks << 6, 0, &mb_k_full[s], h_x);
+                    tma_load_2d_hint(sW + W_ELEMS, &x_tmap, ks << 6, row_base, &mb_k_full[s], h_x);
                     ++gstep;
                 }
             }
@@ -194,11 +197,11 @@ _p9lm_ws_fused_tma_kernel(
             #pragma unroll
             for (int j = 0; j < J; ++j) {
                 int m0 = j * 8 + (lane & 3) * 2, m1 = m0 + 1;
-                if (m0 < M) {
+                if (m0 < m_loc) {
                     ep[m0 * 128 + nr0] = __float2bfloat16_rn(acc0[4*j+0]); ep[m0 * 128 + nr1] = __float2bfloat16_rn(acc0[4*j+2]);
                     ep[m0 * 128 + nr0 + 64] = __float2bfloat16_rn(acc1[4*j+0]); ep[m0 * 128 + nr1 + 64] = __float2bfloat16_rn(acc1[4*j+2]);
                 }
-                if (m1 < M) {
+                if (m1 < m_loc) {
                     ep[m1 * 128 + nr0] = __float2bfloat16_rn(acc0[4*j+1]); ep[m1 * 128 + nr1] = __float2bfloat16_rn(acc0[4*j+3]);
                     ep[m1 * 128 + nr0 + 64] = __float2bfloat16_rn(acc1[4*j+1]); ep[m1 * 128 + nr1 + 64] = __float2bfloat16_rn(acc1[4*j+3]);
                 }
@@ -214,9 +217,9 @@ _p9lm_ws_fused_tma_kernel(
             int eslot = t & 1, eph = (t >> 1) & 1;
             mb_wait(&mb_ep_full[eslot], eph);
             const __nv_bfloat16* ep = s_ep + eslot * EP_ELEMS;
-            if constexpr (WRITE_LOGITS) { if (etid == 0) { tma_store_2d(&out_tmap, r0, 0, ep); tma_store_commit(); } }
+            if constexpr (WRITE_LOGITS) { if (etid == 0) { tma_store_2d(&out_tmap, r0, row_base, ep); tma_store_commit(); } }
             const bool full_tile = (r0 + 128 <= valid_vocab);
-            for (int row = ewarp; row < M; row += EP_WARPS) {
+            for (int row = ewarp; row < m_loc; row += EP_WARPS) {
                 int c0 = lane * 4;
                 uint2 v4 = *reinterpret_cast<const uint2*>(ep + row * 128 + c0);
                 const auto* vp = reinterpret_cast<const __nv_bfloat16*>(&v4);
@@ -278,23 +281,24 @@ _p9lm_ws_fused_tma_kernel(
             if (etid == 0) { if constexpr (WRITE_LOGITS) tma_store_wait_read<0>(); mb_arrive(&mb_ep_empty[eslot]); }
         }
         const int plane = M * chunks;
-        if (etid < M) {
-            int slot = etid * chunks + chunk;
+        if (etid < m_loc) {
+            int slot = (row_base + etid) * chunks + chunk;
             partials_f32[slot] = s_max[etid]; partials_f32[plane + slot] = s_sum[etid];
             partials_f32[2 * plane + slot] = s_best_sc[etid]; partials_f32[3 * plane + slot] = s_best_held[etid];
             partials_i32[slot] = (s_best_loc[etid] < valid_vocab) ? (vocab_start + s_best_loc[etid]) : (vocab_start + 0x7FFFFFFF);
         }
-        if (chunk == 0 && etid < pad_m) rank_f32[etid] = 0.0f;
+        if (chunk == 0 && m_tile == 0 && etid < pad_m) rank_f32[etid] = 0.0f;
     }
 
     __threadfence(); __syncthreads();
-    if (tid == 0) s_is_last = (atomicAdd(&done_cnt[0], 1) + 1 == chunks);
+    if (tid == 0) s_is_last = (atomicAdd(&done_cnt[m_tile], 1) + 1 == chunks);
     __syncthreads();
     if (!s_is_last || wg == 0) return;
-    if (tid == 128) done_cnt[0] = 0;
+    if (tid == 128) done_cnt[m_tile] = 0;
 
     const int gwarp = (tid - 128) >> 5, lane = tid & 31, plane = M * chunks;
-    for (int row = gwarp; row < M; row += RED_WARPS) {
+    for (int r = gwarp; r < m_loc; r += RED_WARPS) {
+        int row = row_base + r;
         int first = row * chunks; float rmax = -INFINITY, rsum = 0.0f, rbest = -INFINITY; int32_t best_c = 0x7FFFFFFF;
         for (int c0 = 0; c0 < chunks; c0 += 32) {
             int c = c0 + lane;
@@ -352,8 +356,9 @@ void run_p9lm_ws_impl(
     else if (temp.scalar_type() == torch::kFloat16) fl |= (2u << 4);
     else TORCH_CHECK(temp.scalar_type() == torch::kFloat32, "unsupported temp dtype: ", temp.scalar_type());
     constexpr size_t smem = (size_t)(STAGES * (128 * 64 + MP * 64) + 2 * MP * 128) * 2;
+    int m_tiles = (M + MP - 1) / MP;
     auto stream = at::cuda::getCurrentCUDAStream().stream();
-    _p9lm_ws_fused_tma_kernel<MP, STAGES, WL, HF><<<dim3(chunks), 1024, smem, stream>>>(
+    _p9lm_ws_fused_tma_kernel<MP, STAGES, WL, HF><<<dim3(chunks, m_tiles), 1024, smem, stream>>>(
         wm, xm, om, map_t.data_ptr(), temp.data_ptr(), seed.data_ptr(), pos.data_ptr(), forced.data_ptr(),
         pf32.data_ptr<float>(), pi32.data_ptr<int32_t>(), sum_loc.data_ptr<float>(), dc.data_ptr<int32_t>(), rf32.data_ptr<float>(),
         M, K, vv, vstart, pad_m, sc, fl
@@ -395,9 +400,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 
 def get_cuda_ext(*, allow_compile: bool = True):
     return load_sm90_cuda_ext(
-        "halo_p9lm_v9_ext", CUDA_SM90_HDR + _P9LM_WS_CUDA_SRC,
+        "halo_p9lm_v10_ext", CUDA_SM90_HDR + _P9LM_WS_CUDA_SRC,
         disable_env="HALO_P9LM_DISABLE_CUDA_EXT", build_dir_env="HALO_P9LM_CUDA_BUILD_DIR",
-        default_build_dir="/tmp/halo_p9lm_v9_ext",
+        default_build_dir="/tmp/halo_p9lm_v10_ext",
         extra_cuda_cflags=("-O3", "--use_fast_math"), allow_compile=allow_compile,
     )  # fmt: skip
 
@@ -422,7 +427,7 @@ def can_use_p9lm_ws(
 ) -> bool:  # fmt: skip
     ok = (
         not INTERPRETED.value and is_sm90_plus(x.device.index or 0) and tma_2d_aligned(x, 64) and tma_2d_aligned(w, 64)
-        and x.shape[1] == w.shape[1] and 1 <= x.shape[0] <= 64 and 1 <= valid_vocab <= w.shape[0]
+        and x.shape[1] == w.shape[1] and 1 <= x.shape[0] <= 128 and 1 <= valid_vocab <= w.shape[0]
         and w.shape[0] % 8 == 0 and chunk == 1024 and (valid_vocab + 1023) // 1024 <= ws.max_chunks
     )  # fmt: skip
     if not ok or not write_logits or out is None:

@@ -10,7 +10,7 @@ import torch
 from _common import Shadow
 from vllm.v1.outputs import LogprobsTensors
 
-MAX_ROWS = 64
+MAX_ROWS = 128
 CACHE_ARGS = ("logits_cache", "logits_cache_col", "use_fp64", "logits_cache_source")
 STATE: dict = {"armed": 0, "taken": None, "fused": 0, "stock": 0}
 _SHADOW = Shadow("vocab", STATE, tol=2e-5, first=300, every=10, report_every=100, vocab=True)

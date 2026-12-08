@@ -13,7 +13,7 @@ from _common import LOG2E, pdl_ready
 from triton_noise import gumbel_noise_from_prefix, murmur3_prefix
 
 _INV_30 = tl.constexpr(1.0 / 30.0)
-MAX_ROWS = 64
+MAX_ROWS = 128
 
 
 @triton.jit

@@ -123,6 +123,42 @@ def weight_sync_gather_ahead() -> int:
     return env_non_negative_int("HALO_WEIGHT_SYNC_GATHER_AHEAD", 1)
 
 
+def weight_sync_dense_gather_ahead() -> int:
+    """Dense parameters whose FSDP2/DTensor gather the RL weight sync issues ahead on a side stream; ``0`` is in turn."""
+    return env_non_negative_int("HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD", 0)
+
+
+_VALID_SYNC_TOPOLOGIES = frozenset({"auto", "single_group", "per_server"})
+
+
+def weight_sync_topology_override() -> str | None:
+    """Optional override for ``rollout_sync_topology`` (``auto``, ``single_group``, or ``per_server``); unset returns
+    ``None`` and leaves the config's own setting untouched."""
+    name = "HALO_WEIGHT_SYNC_TOPOLOGY"
+    raw = os.environ.get(name)
+    if not _is_set(raw):
+        return None
+    value = raw.strip().lower()
+    if value in _VALID_SYNC_TOPOLOGIES:
+        return value
+    if name not in _warned_flags:
+        _warned_flags.add(name)
+        logger.warning(f"Ignoring invalid {name}={raw!r} (expected auto, single_group, or per_server); using config.")
+    return None
+
+
+def skip_zero_loss_no_grad() -> bool:
+    """Whether environmental GRPO narrows loss masks before the packed no-grad pass so zero-loss rows skip scoring;
+    unset keeps every row scored as the base does."""
+    return env_flag("HALO_SKIP_ZERO_LOSS_NO_GRAD")
+
+
+def fsdp_prefetch_depth() -> int:
+    """Sequential decoder-layer FSDP2 units explicitly prefetched ahead in forward and backward; ``0`` leaves PyTorch
+    FSDP2's default implicit prefetch untouched."""
+    return env_non_negative_int("HALO_FSDP_PREFETCH_DEPTH", 0)
+
+
 def default_packed_microbatch_tokens() -> int:
     """The budget offered to an on-policy GRPO run whose config declares no ``packed_microbatch_tokens``: its trainer
     takes it where the run passes every packing refusal and stays per row, as the base runs, where it does not

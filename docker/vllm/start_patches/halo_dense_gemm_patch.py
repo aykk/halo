@@ -1,5 +1,5 @@
 """Dense GEMM patch of halo_start_patches: replaces Gemma4Attention qkv_proj / q_proj / o_proj linear calls
-with p9g_hopper via opaque custom op `halo::gemma4_decode_linear` at decode batches 1..64.
+with p9g_hopper via opaque custom op `halo::gemma4_decode_linear` at decode batches 1..128.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import p9g_hopper
 import torch
 from _common import Shadow, custom_op, is_plain_linear
 
-CONFIG, MAX_ROWS = p9g_hopper.CONFIGS[0], 64
+CONFIG, MAX_ROWS = p9g_hopper.CONFIGS[0], 128
 STATE: dict = {"fused": 0, "stock": 0}
 _SHADOW = Shadow("gemm", STATE, tol=2e-2, first=300, every=20, report_every=100)
 SHADOW, report = _SHADOW.data, _SHADOW.report

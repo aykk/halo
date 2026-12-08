@@ -22,22 +22,23 @@ def _p9g_hopper_tma_kernel(
     BN: tl.constexpr, BK: tl.constexpr, MP: tl.constexpr, STAGES: tl.constexpr, SWAP: tl.constexpr,
 ):  # fmt: skip
     r0 = tl.program_id(0) * BN
+    m0 = tl.program_id(1) * MP
     r0_64 = r0.to(tl.int64)
     offs_r = tl.arange(0, BN)
-    offs_m = tl.arange(0, MP)
+    offs_m = m0 + tl.arange(0, MP)
     m_ok = offs_m < M
     r_ok = r0 + offs_r < N
     offs_m64 = offs_m.to(tl.int64)
     if SWAP:
         acc = tl.zeros([BN, MP], dtype=tl.float32)
         for k0 in tl.range(0, K, BK, num_stages=STAGES):
-            acc = tl.dot(w_desc.load([r0, k0]), tl.trans(x_desc.load([0, k0])), acc)
+            acc = tl.dot(w_desc.load([r0, k0]), tl.trans(x_desc.load([m0, k0])), acc)
         o_ptrs = out_ptr + offs_m64[None, :] * stride_om + (r0_64 + offs_r)[:, None]
         mask = r_ok[:, None] & m_ok[None, :]
     else:
         acc = tl.zeros([MP, BN], dtype=tl.float32)
         for k0 in tl.range(0, K, BK, num_stages=STAGES):
-            acc = tl.dot(x_desc.load([0, k0]), tl.trans(w_desc.load([r0, k0])), acc)
+            acc = tl.dot(x_desc.load([m0, k0]), tl.trans(w_desc.load([r0, k0])), acc)
         o_ptrs = out_ptr + offs_m64[:, None] * stride_om + (r0_64 + offs_r)[None, :]
         mask = m_ok[:, None] & r_ok[None, :]
     tl.store(o_ptrs, rne_bf16(acc), mask=mask)
@@ -69,7 +70,7 @@ def run(
     out = torch.empty((m, n), dtype=torch.bfloat16, device=x.device) if out is None else out
     maxnreg = maxnreg_m16 if m <= 16 else maxnreg_m32 if m <= 32 else maxnreg_m64
     extra = {"maxnreg": maxnreg} if maxnreg is not None else {}
-    _p9g_hopper_tma_kernel[(triton.cdiv(n, bn),)](
+    _p9g_hopper_tma_kernel[(triton.cdiv(n, bn), triton.cdiv(m, mp))](
         TensorDescriptor.from_tensor(x, block_shape=[mp, bk]), get_tma_desc(w, (bn, bk)), out, m, n, k, out.stride(0),
         BN=bn, BK=bk, MP=mp, STAGES=stages, SWAP=swap, num_warps=4, num_stages=stages, **extra,
     )  # fmt: skip

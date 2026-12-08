@@ -13,6 +13,7 @@ from accelerate.utils import gather
 from trl.trainer.utils import pad
 
 from halo.diagnostics.phase_timers import Phase
+from halo.env import skip_zero_loss_no_grad
 from halo.environments.episodes.candidate_logprobs import NO_CANDIDATE_ID, NO_CANDIDATE_LOGP
 from halo.environments.episodes.episode_keys import EPISODE_INVALID_REASON_KEY, solve_verdict
 from halo.environments.rollouts.episode_loop import RolloutResult
@@ -205,27 +206,57 @@ class StepBatchMixin:
         )
         step = self._stack_rows(rows, device)
         rollout_routing = self._assemble_rollout_routing(rows, step, mode)
-        # Config- and mode-gated, so every rank agrees the bin count or none does.
-        plan = (
-            self._plan_round(step.attention_mask, num_dummy_rows)
-            if self._packs_microbatches and mode == "train"
-            else None
-        )
-
-        with torch.no_grad():
-            scores = self._score_step(step, batch_rows, rollout_routing, engine_logps, mode, plan)
-
         num_generations = self.num_generations if mode == "train" else self.num_generations_eval
-        episode_state, traj_advantages, local_advantages = self._step_advantages(
-            rewards, batch_rows, num_padding, num_generations, mode
+        # Config- and mode-gated, so every rank agrees whether to narrow before scoring and agrees the bin count.
+        skip_zero_loss = (
+            skip_zero_loss_no_grad()
+            and self._packs_microbatches
+            and mode == "train"
+            and not self._early_scoring
+            and self._score_centering is None
+            and self._routing_injector is None
+            and not self.async_config.isr_engine_reference
         )
-        scores = self._apply_opsm_stage(scores, local_advantages)
-        gathered_rewards, gathered_state = gather(rewards), gather(episode_state)
-        if mode == "train":
+        if skip_zero_loss:
+            episode_state, traj_advantages, local_advantages = self._step_advantages(
+                rewards, batch_rows, num_padding, num_generations, mode
+            )
+            gathered_rewards, gathered_state = gather(rewards), gather(episode_state)
             self._track_empty_rollout_step(rollout_results, gathered_state == 1)
-        completion_mask, tool_mask, loss_mask, num_items_in_batch = self._narrow_masks_and_normalizer(
-            batch_rows, step, episode_state == 1, num_generations, local_advantages, mode
-        )
+            completion_mask, tool_mask, loss_mask, num_items_in_batch = self._narrow_masks_and_normalizer(
+                batch_rows, step, episode_state == 1, num_generations, local_advantages, mode
+            )
+            trained_rows = loss_mask.any(dim=1)
+            plan = self._plan_round(step.attention_mask, num_dummy_rows, trained=trained_rows)
+            # Zero out unscored rows' completion_mask for IS scoring so skipped zero-loss rows never compute bogus
+            # 0 - sampling_logps log-ratios; gradients, token-mass balance and the breaker narrow to loss_mask alike.
+            scoring_step = dataclasses.replace(
+                step,
+                completion_mask=step.completion_mask * trained_rows.unsqueeze(1).to(step.completion_mask.dtype),
+            )
+            with torch.no_grad():
+                scores = self._score_step(scoring_step, batch_rows, rollout_routing, engine_logps, mode, plan)
+            scores = self._apply_opsm_stage(scores, local_advantages)
+        else:
+            plan = (
+                self._plan_round(step.attention_mask, num_dummy_rows)
+                if self._packs_microbatches and mode == "train"
+                else None
+            )
+
+            with torch.no_grad():
+                scores = self._score_step(step, batch_rows, rollout_routing, engine_logps, mode, plan)
+
+            episode_state, traj_advantages, local_advantages = self._step_advantages(
+                rewards, batch_rows, num_padding, num_generations, mode
+            )
+            scores = self._apply_opsm_stage(scores, local_advantages)
+            gathered_rewards, gathered_state = gather(rewards), gather(episode_state)
+            if mode == "train":
+                self._track_empty_rollout_step(rollout_results, gathered_state == 1)
+            completion_mask, tool_mask, loss_mask, num_items_in_batch = self._narrow_masks_and_normalizer(
+                batch_rows, step, episode_state == 1, num_generations, local_advantages, mode
+            )
         if scores.kl_clamped is not None:
             self._world_metrics.fraction(KL_CLAMP_FRAC_KEY, *kl_clamp_counts(scores.kl_clamped, loss_mask))
         if mode == "train" and not scores.fused:
@@ -244,7 +275,7 @@ class StepBatchMixin:
             num_generations,
             mode,
         )
-        if plan is not None:
+        if plan is not None and not skip_zero_loss:
             # The scoring passes binned every row, as the IS metrics read them all; the loss bins only rows with a loss
             # token. Gated like the first plan, so every rank agrees this one too.
             plan = self._plan_round(step.attention_mask, num_dummy_rows, trained=loss_mask.any(dim=1))

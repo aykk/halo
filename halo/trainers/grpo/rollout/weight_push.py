@@ -20,7 +20,7 @@ from halo.distributed.expert_parallel.moe_layer.layer import EPMoELayerBase, nam
 from halo.distributed.fsdp import reshard_fsdp2_modules
 from halo.distributed.lora_fold import lora_folded_data
 from halo.distributed.tensor_parallel.plain_params import hand_sliced_suffixes, iter_hand_sliced_full
-from halo.env import env_flag, weight_sync_gather_ahead
+from halo.env import env_flag, weight_sync_dense_gather_ahead, weight_sync_gather_ahead
 from halo.model_loading.dtype import has_packed_quantized_params
 from halo.models.attention.gpt_oss_sinks import SinksPolicy, neutralized_gpt_oss_sinks, stamped_sinks_policy
 from halo.models.fp8_rollout import Fp8RolloutPlan, RolloutWeightPrecision, fp8_rollout_refusal
@@ -542,6 +542,10 @@ def _send_engine_loaded_buffers(ep_layers: dict[str, EPMoELayerBase], forwarder:
                 forwarder.send(f"{layer_name}.{attr}", data)
 
 
+# Global byte cap for pipelined dense gathers under HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD (rank-uniform via param.numel()).
+DENSE_GATHER_AHEAD_MAX_BYTES = 256 << 20
+
+
 def _send_dense_weights(
     model: torch.nn.Module,
     ep_layers: dict[str, EPMoELayerBase],
@@ -551,16 +555,48 @@ def _send_dense_weights(
     """COLLECTIVE. One ``full_tensor()`` over FSDP2 DP and TP, the hand-sliced TP shards through their own drain;
     refuses a PEFT fold target the push did not send."""
     folded: set[int] = set()
-    # Stream gather→send→drop (a dict = full dense copy/rank: OOM at 70B+); param order keeps collectives in step.
-    for name, param in _dense_params(model, ep_layers):
-        if id(param) in folds:
-            folded.add(id(param))
-        data = materialize_dtensor(lora_folded_data(param, folds))
-        if forwarder is not None:
-            # An unfolded param aliases the live weight; the client snapshots it, so no clone.
-            forwarder.send(name, data)
-        # Dropped before the next gather, so two full tensors are never alive at once.
-        del data
+    ahead = weight_sync_dense_gather_ahead()
+    stream = collective_side_stream() if ahead else None
+    if stream is not None:
+        items = list(_dense_params(model, ep_layers))
+        main_stream = torch.cuda.current_stream()
+        stream.wait_stream(main_stream)
+        pending: deque[tuple[str, torch.Tensor, torch.cuda.Event, int]] = deque()
+        inflight_bytes, next_idx = 0, 0
+        while pending or next_idx < len(items):
+            while next_idx < len(items) and len(pending) < ahead + 1:
+                name, param = items[next_idx]
+                nbytes = param.numel() * param.element_size()
+                if pending and inflight_bytes + nbytes > DENSE_GATHER_AHEAD_MAX_BYTES:
+                    break
+                if id(param) in folds:
+                    folded.add(id(param))
+                with torch.cuda.stream(stream):
+                    data = materialize_dtensor(lora_folded_data(param, folds))
+                    event = torch.cuda.Event()
+                    event.record(stream)
+                pending.append((name, data, event, nbytes))
+                inflight_bytes += nbytes
+                next_idx += 1
+            name, data, event, nbytes = pending.popleft()
+            inflight_bytes -= nbytes
+            main_stream.wait_event(event)
+            if data.is_cuda:
+                data.record_stream(main_stream)
+            if forwarder is not None:
+                forwarder.send(name, data)
+            del data
+    else:
+        # Stream gather→send→drop (a dict = full dense copy/rank: OOM at 70B+); param order keeps collectives in step.
+        for name, param in _dense_params(model, ep_layers):
+            if id(param) in folds:
+                folded.add(id(param))
+            data = materialize_dtensor(lora_folded_data(param, folds))
+            if forwarder is not None:
+                # An unfolded param aliases the live weight; the client snapshots it, so no clone.
+                forwarder.send(name, data)
+            # Dropped before the next gather, so two full tensors are never alive at once.
+            del data
     _reject_unpushed_folds(model, folds, folded)
 
     for name, full_tensor in iter_hand_sliced_full(model):

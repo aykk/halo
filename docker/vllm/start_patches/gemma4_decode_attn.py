@@ -292,34 +292,37 @@ __device__ __forceinline__ void global_wb_schedule(
     const int32_t* __restrict__ seq_lens_ptr, int32_t* __restrict__ req_nsplits_ptr,
     int* s_sched, int* s_wsum, int M, int max_splits, int target_work, int tid, int warp, int lane, int wid
 ) {
-    auto sum64 = [&](int v) {
-        if (tid < 64) {
+    auto sum128 = [&](int v) {
+        if (tid < 128) {
             #pragma unroll
             for (int off = 16; off >= 1; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
             if (lane == 0) s_wsum[warp] = v;
         }
         __syncthreads();
-        return s_wsum[0] + s_wsum[1];
+        return s_wsum[0] + s_wsum[1] + s_wsum[2] + s_wsum[3];
     };
     int my_sl = (tid < M) ? __ldg(&seq_lens_ptr[tid]) : 0;
     int my_nt = (my_sl > 0) ? ((my_sl + 15) >> 4) : 0;
-    int tps = max(1, (sum64(my_nt) + target_work - 1) / target_work), my_ns = 0;
+    int tps = max(1, (sum128(my_nt) + target_work - 1) / target_work), my_ns = 0;
     for (int it = 0; it < 6; ++it) {
         my_ns = (tid < M) ? ((my_nt > 0) ? min(max_splits, (my_nt + tps - 1) / tps) : 1) : 0;
-        int tot = sum64(my_ns);
+        int tot = sum128(my_ns);
         if (tot <= target_work) break;
         tps = max((tps * tot + target_work - 1) / target_work, tps + max(1, tps >> 2));
         if (it == 5) my_ns = (tid < M) ? 1 : 0;
     }
     if (wid == 0 && tid < M) req_nsplits_ptr[tid] = (my_ns == 1) ? -1 : my_ns;
     int my_end = my_ns;
-    if (tid < 64) {
+    if (tid < 128) {
         #pragma unroll
         for (int off = 1; off < 32; off <<= 1) { int v = __shfl_up_sync(0xffffffffu, my_end, off); if (lane >= off) my_end += v; }
-        if (lane == 31 && warp == 0) s_wsum[0] = my_end;
+        if (lane == 31) s_wsum[warp] = my_end;
     }
     __syncthreads();
-    if (tid < 64) { if (warp == 1) my_end += s_wsum[0]; if (tid == 0) s_sched[7] = 0; }
+    if (tid < 128) {
+        my_end += (warp >= 1 ? s_wsum[0] : 0) + (warp >= 2 ? s_wsum[1] : 0) + (warp >= 3 ? s_wsum[2] : 0);
+        if (tid == 0) s_sched[7] = 0;
+    }
     __syncthreads();
     if (tid < M) {
         int my_start = my_end - my_ns;
@@ -435,7 +438,7 @@ global_d512_tma2d_ws_keqv_kernel(
     constexpr int V_STAGE = 16384, K_STAGE = 4096, STAGE_BYTES = V_STAGE + K_STAGE;
     extern __shared__ __align__(1024) uint8_t smem_raw[];
     __shared__ __align__(8) uint64_t mb_full[NUM_STAGES], mb_empty[NUM_STAGES];
-    __shared__ int s_sched[8], s_wsum[2];
+    __shared__ int s_sched[8], s_wsum[4];
 
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, groupID = lane >> 2, tid4 = lane & 3, wid = blockIdx.x;
     if (tid == 0) {
@@ -542,7 +545,7 @@ global_d512_wb_keqv_kernel(
     extern __shared__ __align__(1024) uint8_t smem_raw[];
     constexpr int V_STAGE = 16384, K_STAGE = K_EQ_V ? 4096 : 16384, STAGE_BYTES = V_STAGE + K_STAGE;
     const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31, groupID = lane >> 2, tid4 = lane & 3, wid = blockIdx.x;
-    __shared__ int s_sched[8], s_wsum[2];
+    __shared__ int s_sched[8], s_wsum[4];
     global_wb_schedule(seq_lens_ptr, req_nsplits_ptr, s_sched, s_wsum, M, max_splits, target_work, tid, warp, lane, wid);
     if (s_sched[7] == 0) { pdl_launch_dep(); return; }
     const int b0 = s_sched[0], tile_start = s_sched[3], tile_end = s_sched[4], seq_len = s_sched[5];
@@ -914,9 +917,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 
 def get_cuda_ext(*, allow_compile: bool = True):
     return load_sm90_cuda_ext(
-        "halo_gemma4_attn_v8_ext", CUDA_SM90_HDR + _CUDA_SRC,
+        "halo_gemma4_attn_v10_ext", CUDA_SM90_HDR + _CUDA_SRC,
         disable_env="HALO_ATTN_DISABLE_CUDA_EXT", build_dir_env="HALO_ATTN_CUDA_BUILD_DIR",
-        default_build_dir="/tmp/halo_gemma4_attn_v8_ext",
+        default_build_dir="/tmp/halo_gemma4_attn_v10_ext",
         extra_cuda_cflags=("-O3", "--expt-relaxed-constexpr"), allow_compile=allow_compile,
     )  # fmt: skip
 
@@ -929,7 +932,7 @@ class DecodeAttnWorkspace:
     """Pre-allocated reusable workspace (CUDA-graph safe, zero per-call allocs)."""
 
     def __init__(
-        self, device: torch.device, *, max_m: int = 64, max_hq: int = 8, max_splits: int = 32,
+        self, device: torch.device, *, max_m: int = 128, max_hq: int = 8, max_splits: int = 32,
         max_d: int = 512, max_work: int = 384,
     ):  # fmt: skip
         self.device, self.max_m, self.max_hq, self.max_splits, self.max_d, self.max_work = (
@@ -1014,16 +1017,16 @@ def launch_wb_global_d512(
     out: torch.Tensor, ws: DecodeAttnWorkspace, *, scale: float = 1.0, k_norm_weight: torch.Tensor | None = None,
     backend: str = "auto",
 ) -> None:  # fmt: skip
-    """Launch SM90a CUDA Global D=512 decode attention (2D-TMA WS primary for K==V M=1..64, cp.async fallback)."""
+    """Launch SM90a CUDA Global D=512 decode attention (2D-TMA WS primary for K==V M=1..128, cp.async fallback)."""
     m, h_q, d = q.shape
     ext = get_cuda_ext(allow_compile=True) if backend != "ref" else None
     if (
-        ext is not None and h_q == 8 and kv_cache.shape[1] == 1 and d == 512 and m <= min(ws.max_m, 64)
+        ext is not None and h_q == 8 and kv_cache.shape[1] == 1 and d == 512 and m <= min(ws.max_m, 128)
         and kv_cache.shape[2] in (16, 32, 64, 128) and kv_cache.stride(3) == 1
     ):  # fmt: skip
         k_eq_v = k_norm_weight is not None
         use_tma = k_eq_v and backend != "cpasync" and _can_use_global_tma(kv_cache)
-        max_splits, target_work = (32 if m <= 3 else 16), (132 if m <= 8 else 264)
+        max_splits, target_work = (32 if m <= 3 else (16 if m <= 64 else 8)), (132 if m <= 8 else 264)
         op, lp = ws.views(m, h_q, max_splits, d)
         ext.launch_global_d512_cuda(
             q, k_norm_weight if k_eq_v else q, kv_cache, block_table, seq_lens, out, op, lp, ws.req_nsplits,

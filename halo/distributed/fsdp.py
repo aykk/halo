@@ -24,6 +24,7 @@ from torch.distributed.utils import _apply_to_tensors
 from transformers.modeling_utils import PreTrainedModel
 
 from halo.distributed.mesh import MeshDim, build_dp_mesh, mesh_dim_names
+from halo.env import fsdp_prefetch_depth
 from halo.models.introspection.loops import module_calls
 from halo.models.introspection.modality import config_declares_multimodality
 from halo.models.introspection.module_tree import (
@@ -379,7 +380,9 @@ def apply_fsdp2_per_layer(
         units = _layer_units(trunk, splits, left_out, per_unit, [layer_calls.get(id(layer), 1) for layer in trunk])
         if head is not None:
             units.append([len(trunk)])
-        for unit in units:
+        trunk_unit_heads: list[FSDPModule] = []
+        trunk_unit_count = len(units) - (1 if head is not None else 0)
+        for unit_idx, unit in enumerate(units):
             unit_layers = [layers[index] for index in unit]
             for index in unit:
                 split_off += [type(module).__name__ for module in splits[index]]
@@ -388,10 +391,26 @@ def apply_fsdp2_per_layer(
             _shard(*unit_layers, reserved=root_reserved)
             if len(unit_layers) > 1:
                 _install_unit_hooks(unit_layers)
+            if unit_idx < trunk_unit_count and isinstance(unit_layers[0], FSDPModule):
+                trunk_unit_heads.append(unit_layers[0])
             for index in unit:
                 if splits[index]:
                     _unshard_with_layer(layers[index], splits[index])
             sharded += 1 + sum(len(splits[index]) for index in unit)
+        prefetch_depth = fsdp_prefetch_depth()
+        has_looped_layers = any(layer_calls.get(id(layer), 1) > 1 for layer in trunk)
+        if prefetch_depth > 0 and len(trunk_unit_heads) >= 2 and not has_looped_layers:
+            for idx, unit_head in enumerate(trunk_unit_heads):
+                fwd_targets = trunk_unit_heads[idx + 1 : idx + 1 + prefetch_depth]
+                if fwd_targets:
+                    unit_head.set_modules_to_forward_prefetch(fwd_targets)
+                bwd_targets = list(reversed(trunk_unit_heads[max(0, idx - prefetch_depth) : idx]))
+                if bwd_targets:
+                    unit_head.set_modules_to_backward_prefetch(bwd_targets)
+            if is_global_main_process():
+                logger.info(
+                    f"    - Explicit FSDP2 prefetch depth={prefetch_depth} over {len(trunk_unit_heads)} decoder units"
+                )
         _shard(embed_backbone, reserved=root_reserved)
         sharded += 1
         if split_off and is_global_main_process():
