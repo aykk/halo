@@ -1,44 +1,39 @@
 """Decode attention patch of halo_start_patches: accelerates Gemma 4 TP=2 decode attention in
-FlashAttentionImpl.forward using Hopper SM90 Triton paged split-KV kernels (gemma4_decode_attn.py):
-- Global D=512 (H_q=8, H_kv=1): work-balanced 1-CTA scheduler + 4x128 D-chunked PDL stage 1 + chunked
-  PDL combine (1.49x-1.62x on ragged rollouts, 1.18x-1.41x uniform).
-- Sliding D=256 (H_q=8, H_kv=4, window=1024): simultaneous K+V multi-page BLOCK_N=32 PDL split-KV for
-  M<=24 and 34<=M<=56 (1.16x-1.38x), falling through to FA4 tile=(64,64) (halo_fa4_tile_patch.py) at
-  M=25..33 and M>=57 where FA4_64x64 is fastest and bit-exact.
-
-Runs live HALO_START_SHADOW verification against stock FlashAttentionImpl.forward in eager mode.
+FlashAttentionImpl.forward using native Hopper SM90 CUDA C++ kernels (`gemma4_decode_attn.py`):
+- Global D=512 (H_q=8, H_kv=1): MMA + 3-stage cp.async K==V w_k-absorb + inline WB + PDL combine.
+- Sliding D=256 (H_q=8, H_kv=4, window=1024): unified zero-spill CUDA bat2 across ALL M=1..64.
+Falls back cleanly to stock FlashAttentionImpl.forward (FA4 tile=(64,64)) if CUDA ext is unavailable.
 """
 
 from __future__ import annotations
 
-import math
-
 import gemma4_decode_attn as gda
 import halo_start_patches
 import torch
+from _common import Shadow
 
 MAX_ROWS = 64
-ATTN_TOLERANCE = 2e-2
-SHADOW_FIRST, SHADOW_EVERY, SHADOW_REPORT = 300, 20, 100
 STATE: dict = {"fused": 0, "global": 0, "global_keqv": 0, "sliding": 0, "stock": 0}
-SHADOW: dict = {"checks": 0, "bad": 0, "max_rel_l2": 0.0, "rows": set(), "on": False}
+_SHADOW = Shadow(
+    "attn",
+    STATE,
+    tol=2e-2,
+    first=300,
+    every=20,
+    report_every=100,
+    extra_fn=lambda: (
+        f" (g={STATE['global']},g_keqv={STATE['global_keqv']},s={STATE['sliding']},"
+        f"cuda_ext={gda.get_cuda_ext(allow_compile=False) is not None})"
+    ),
+)
+SHADOW = _SHADOW.data
+report = _SHADOW.report
 _WORKSPACES: dict[int, gda.DecodeAttnWorkspace] = {}
 K_NORM_BY_LAYER_NAME: dict[str, torch.nn.Module] = {}
 
 
-def report() -> None:
-    rows = sorted(SHADOW["rows"]) or [0]
-    cuda_ok = gda.get_cuda_ext(allow_compile=False) is not None
-    halo_start_patches.say(
-        f"attn shadow checks {SHADOW['checks']} bad {SHADOW['bad']} max_rel_l2 {SHADOW['max_rel_l2']!r} "
-        f"rows {rows[0]}-{rows[-1]} fused {STATE['fused']} "
-        f"(g={STATE['global']},g_keqv={STATE['global_keqv']},s={STATE['sliding']},cuda_ext={cuda_ok}) "
-        f"stock {STATE['stock']}"
-    )
-
-
 def warmup(device: torch.device | None = None) -> None:
-    """Eagerly compile the SM90 CUDA attention ext and pre-allocate workspace before CUDA graph capture."""
+    """Eagerly compile the SM90 CUDA attention ext (calling warmup_smem) and allocate workspace before CG capture."""
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         return
     dev = device if device is not None else torch.device("cuda")
@@ -50,13 +45,11 @@ def warmup(device: torch.device | None = None) -> None:
 
 def _get_workspace(device: torch.device) -> gda.DecodeAttnWorkspace | None:
     idx = device.index or 0
-    ws = _WORKSPACES.get(idx)
-    if ws is None:
+    if (ws := _WORKSPACES.get(idx)) is None:
         if torch.cuda.is_current_stream_capturing():
             return None
         gda.warmup_cuda_ext()
-        ws = gda.DecodeAttnWorkspace(device, max_m=MAX_ROWS, max_hq=8, max_splits=32, max_d=512, max_work=384)
-        _WORKSPACES[idx] = ws
+        ws = _WORKSPACES[idx] = gda.DecodeAttnWorkspace(device, max_m=MAX_ROWS, max_hq=8, max_splits=32, max_d=512)
     return ws
 
 
@@ -65,17 +58,9 @@ def apply(module) -> None:
     decoder_type = module.AttentionType.DECODER
 
     def patched_forward(
-        self,
-        layer,
-        query: torch.Tensor,
-        key: torch.Tensor,
-        value: torch.Tensor,
-        kv_cache: torch.Tensor,
-        attn_metadata,
-        output: torch.Tensor | None = None,
-        output_scale: torch.Tensor | None = None,
-        output_block_scale: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+        self, layer, query, key, value, kv_cache, attn_metadata,
+        output=None, output_scale=None, output_block_scale=None,
+    ) -> torch.Tensor:  # fmt: skip
         if (
             attn_metadata is None
             or output is None
@@ -135,31 +120,21 @@ def apply(module) -> None:
             )
 
         ws = _get_workspace(query.device)
-        if ws is None:
+        if ws is None or gda.get_cuda_ext(allow_compile=False) is None:
             STATE["stock"] += 1
             return stock_forward(
                 self, layer, query, key, value, kv_cache, attn_metadata, output, output_scale, output_block_scale
             )
 
-        q_act = query[:m]
-        out_act = output[:m]
+        q_act, out_act = query[:m], output[:m]
         if is_global:
             kn_ref = getattr(layer, "_halo_k_norm_mod_ref", None) or getattr(self, "_halo_k_norm_mod_ref", None)
-            if kn_ref is not None:
-                k_norm_w = kn_ref[0].weight
-            else:
-                kn_mod = K_NORM_BY_LAYER_NAME.get(getattr(layer, "layer_name", ""))
-                k_norm_w = kn_mod.weight if kn_mod is not None else None
+            kn_mod = kn_ref[0] if kn_ref is not None else K_NORM_BY_LAYER_NAME.get(getattr(layer, "layer_name", ""))
+            k_norm_w = kn_mod.weight if kn_mod is not None else None
             gda.launch_wb_global_d512(
-                q_act,
-                kv_cache,
-                attn_metadata.block_table,
-                attn_metadata.seq_lens,
-                out_act,
-                ws,
-                scale=self.scale,
-                k_norm_weight=k_norm_w,
-            )
+                q_act, kv_cache, attn_metadata.block_table, attn_metadata.seq_lens, out_act, ws,
+                scale=self.scale, k_norm_weight=k_norm_w,
+            )  # fmt: skip
             STATE["global"] += 1
             if k_norm_w is not None:
                 STATE["global_keqv"] += 1
@@ -170,44 +145,24 @@ def apply(module) -> None:
                 )
         else:
             gda.launch_sliding_d256(
-                q_act,
-                kv_cache,
-                attn_metadata.block_table,
-                attn_metadata.seq_lens,
-                out_act,
-                ws,
-                scale=self.scale,
-                window_size=self.sliding_window[0] + 1,
-            )
+                q_act, kv_cache, attn_metadata.block_table, attn_metadata.seq_lens, out_act, ws,
+                scale=self.scale, window_size=self.sliding_window[0] + 1,
+            )  # fmt: skip
             STATE["sliding"] += 1
 
         STATE["fused"] += 1
         if STATE["fused"] == 1:
-            cuda_ok = gda.get_cuda_ext(allow_compile=False) is not None
             halo_start_patches.say(
                 f"attn fused path in use (first call: {m} rows, D={self.head_size}, "
-                f"bs={kv_cache.shape[2]}, keqv={STATE['global_keqv'] > 0}, cuda_ext={cuda_ok})"
+                f"bs={kv_cache.shape[2]}, keqv={STATE['global_keqv'] > 0}, cuda_ext=True)"
             )
 
-        capturing = torch.cuda.is_current_stream_capturing()
-        if (
-            not capturing
-            and halo_start_patches.shadow_on(SHADOW, STATE["fused"], report)
-            and (SHADOW["checks"] < SHADOW_FIRST or STATE["fused"] % SHADOW_EVERY == 0)
-        ):
+        if _SHADOW.should_check(STATE["fused"], capturing=torch.cuda.is_current_stream_capturing()):
             ref_out = torch.empty_like(output)
             stock_forward(
                 self, layer, query, key, value, kv_cache, attn_metadata, ref_out, output_scale, output_block_scale
             )
-            ref_act = ref_out[:m]
-            rel_l2 = float((out_act.float() - ref_act.float()).norm() / ref_act.float().norm().clamp_min(1e-30))
-            bad = not math.isfinite(rel_l2) or rel_l2 > ATTN_TOLERANCE
-            SHADOW["checks"] += 1
-            SHADOW["bad"] += bad
-            SHADOW["rows"].add(m)
-            SHADOW["max_rel_l2"] = rel_l2 if not math.isfinite(rel_l2) else max(SHADOW["max_rel_l2"], rel_l2)
-            if bad or SHADOW["checks"] % SHADOW_REPORT == 1:
-                report()
+            _SHADOW.record_rel_l2(m, out_act, ref_out[:m])
 
         return output
 
