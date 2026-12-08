@@ -1,8 +1,8 @@
-# Packed rounds for Gemma 4 in async GRPO
+# Packed rounds and fused Hopper kernels for Gemma 4 in async GRPO
 
-<!-- Facts for the public writeup, drawn from competition/PLAN.md on branch `work` and the logs it names. aykk and
-Ted put them in their own words before publishing. Every number says where it was measured. Lines marked OPEN are
-not settled. -->
+<!-- Facts for the public writeup, drawn from competition/PLAN.md, competition/HANDOFF.md and
+competition/HILLCLIMB_LOG.md on branches `work` and `gemma-wave4-slim` and the logs they name. aykk and Ted put them in their own words before
+publishing. Every number says where it was measured. Lines marked OPEN are not settled. -->
 
 Team lead: @aykk. Team: @aykk, @Ungter. Track `opt-gemma`, category `async-rl`, measured on H200.
 
@@ -13,18 +13,38 @@ forward, its checkpoint recompute and the no-grad recompute. Halo can pack a rou
 budget and run one flattened call per bin (`packed_microbatch_tokens`), but it refused Gemma 4, whose attention builds
 a dense mask and reads no document boundaries off a varlen kernel.
 
-Three changes: 10 files and 220 added lines under `halo/`, and 21 in the entry script. The judged comparison below ran
-the first two, 8 files and 97 added lines. The third came after it and was never judged.
+The head on `gemma-wave4-slim` changes 26 files under `halo/` and `scripts/training` (4,980 lines added, 100 removed)
+against the base commit. The judged comparison below ran changes 1 and 2 at an earlier commit; nothing after it has
+been judged.
 
 1. Gemma 4 packs. Its forward hands the restarting `position_ids` of a flattened row to the mask builders, and the
    mask keeps every query inside its own document. A family-spec flag (`mask_isolates_packed_rows`) admits it on
    `sdpa` and `sdpa_flex_sliding`; rounds that can carry images are refused; the warm-up adds a call at the budget.
-   `HALO_PACKED_MICROBATCH_TOKENS` gives the budget to a config that sets none, so one command runs per row on the
-   base commit and packed on ours.
+   `HALO_PACKED_MICROBATCH_TOKENS` offers the budget to a config that declares none, and the trainer takes it only
+   where every packing refusal passes (`30035a38`, after the judged run): the kit's own online GRPO rows set
+   `per_device_train_batch_size: 4`, which packing refuses, and the earlier version raised there instead of running
+   per row.
 2. Rows with no loss token leave the loss bins. Such a row adds nothing to the loss or its gradient. The scoring
    passes keep every row, since the importance-sampling metrics read them all.
-3. The environment actors start while the model loads. The entry script starts each rank's Ray actors right after
-   the process group, and the trainer adopts the pool it would have built.
+3. Hopper kernels for the trainer, on by default, added Dec 7 and 8 from `6cf49a51` through Wave 9's `310b2603`:
+   - packed causal and sliding attention on FlashAttention 3's varlen kernel, its document boundaries read off the
+     mask in O(N), and the head-dim-512 global layers on a native TMA and WGMMA CUDA kernel that
+     `torch.utils.cpp_extension` compiles at model load;
+   - fused RMSNorm, QK/V-norm with RoPE, sandwich norms with the residual and `layer_scalar`, router pre-norm and
+     top-k, and GeGLU for Gemma 4, in Triton and CUDA, which `HALO_GEMMA4_KERNELS=0` turns off;
+   - head log-probs straight from the hidden states, never materializing the logits;
+   - one kernel for the MoE token gather.
+4. OPEN, proposed for dropping from the scored fork: the environment actors start while the model loads. It only
+   shortened start-up, which falls before the scorer's interval.
+5. OPEN, whether to keep: two trainer changes behind variables, off when unset and not run on a GPU.
+   `HALO_UNCHECKPOINTED_BIN_TOKENS` skips activation checkpointing on packed bins up to a size;
+   `HALO_EARLY_ROUND_SCORING` scores a prefetched round's finished episodes during the wait.
+6. OPEN, whether it may count: a start-time patch bundle for the rollout servers (`docker/vllm/start_patches/`,
+   loaded through `--reasoning-parser-plugin` on the public server image), with exact-math decode kernels for the
+   experts, dense MLP and GEMMs, attention, lm_head and sampler, and flash-attention#198's split-KV fix. Rule 2 of
+   `PLAN.md` reads the compose as running the public image with no Halo code mounted; the Discord FAQ allows patches
+   applied at start. Undecided: symmetric patched servers on both sides, or stock servers for the headline with
+   patched numbers reported beside it.
 
 ## Workload
 
@@ -77,6 +97,31 @@ Other measurements, none judged, by their row in `competition/PLAN.md`:
   1.8 and 1.7 s, falls outside it and inside the scorer's interval. The base's second step did not wait on
   generation.
 
+Measured Dec 6 and 7 on parts of the step, on one or two H200, none judged and none end to end (`HILLCLIMB_LOG.md`
+sections 2 and 3, plan rows D6, D14, D15):
+
+- Trainer kernels (change 3), six Gemma 4 layers on one 16,384-token packed bin of 8 documents: 420.1 ms to 217.0 ms
+  (1.936x) and peak memory 78.87 to 60.48 GiB without activation checkpointing; 536.4 ms to 285.0 ms (1.882x) with
+  it. Loss against stock bf16 on a 2,048-token packed batch: 1.43e-5 apart, smallest gradient cosine 0.999409.
+- Head log-probs alone, 8,192 rows over the 262,144-token vocabulary with Gemma's softcap of 30: scoring 27.10 to
+  21.80 ms (1.24x), forward and backward 103.34 to 90.92 ms (1.14x), peak 10.28 to 7.76 GiB, log-probs at most
+  2.86e-6 from the previous kernel. On CPU through Triton's interpreter, with and without softcap and on ragged
+  vocabulary tiles, log-probs sit within 3.8e-6 of the previous kernel and gradients at bf16 precision.
+- MoE token gather alone, 30 layers of one bin: 17.81 to 13.51 ms (1.32x), bit-identical.
+- Rollout server with the start-time bundle (item 6), one server at tensor-parallel 2, decode tokens per second against
+  stock in the same job, every parity gate passed: at 32 sequences 5,195.0 against 3,769.7 (1.378x) with
+  `--async-scheduling` and 5,146.7 (1.365x) without; at 64 sequences 7,559.4 against 5,609.1 (1.348x) with it, and
+  without it 7,638.4 (1.362x) in the second of two rounds and 6,287.5 (1.121x) in the first, which stalled 3.69 s on
+  kernels compiling mid-round. flash-attention#198's fix alone, Dec 6: 1.046x.
+- D6, `prefetch_depth: 2`, head only, 8 steps, servers and trainer in two jobs: steps 5 to 8 took 62.1 s against
+  53.1 s at depth 1, and the two job pairs' weight pushes differed by 10.6 s; at equal pushes it is about 1.03x. Not
+  measured on one node, where the push takes about 2 s.
+- OPEN, not yet written up: Waves 4 to 9 on `gemma-wave4-slim`, Dec 7 and 8, replaced the trainer kernels measured
+  above and the server bundle's kernels; `HILLCLIMB_LOG.md` sections 7 to 12 hold them. Ted's Wave 9 numbers, none
+  judged and none end to end: six layers with activation checkpointing 2.482x at 185.41 ms; one server with
+  `--async-scheduling` at 32 sequences 5,464.8 decode tokens per second, 1.4629x; without it at 64 sequences 7,912.4,
+  1.4204x.
+
 Tried and dropped, each with its log:
 
 - D7, one server at tensor-parallel 4. It did not start in the one-node harness, 3 times of 3.
@@ -95,10 +140,20 @@ Tried and dropped, each with its log:
 
 ## How to reproduce
 
-OPEN: `run.command`. The organizers answered the budget question (Dec 6): the rerun runs the command once a side,
-with launch time left out of its 30 minutes where possible. Our two launches spend about 4.4 min in steps (plan row
-D9a), and 18.4 to about 20 min with one cold and one warm start-up counted. The harness is
-`scripts/benchmarks/async_rl/` (`hf_jobs/modal_aa.py`, `job/one_node.sh`, `job/aa.sh`).
+The server lines and the trainer's launch line are in `competition/SUBMISSION.md`; the trainer line is `run.command`.
+The organizers answered the budget question (Dec 6): the rerun runs the command once a side, with launch time left out
+of its 30 minutes where possible. Our two launches spend about 4.4 min in steps (plan row D9a), and 18.4 to about 20
+min with one cold and one warm start-up counted. The harness is `scripts/benchmarks/async_rl/` (`hf_jobs/modal_aa.py`,
+`job/one_node.sh`, `job/aa.sh`).
+
+OPEN:
+- The step count and depth. The scorer's default window starts at step 3 and refuses a window past the last step, so
+  the 2-step config scores only with `--from-step 2`; `--max_steps=4` puts the default window on steps 3 and 4.
+  `prefetch_depth: 2` shows only from step 5 of 8 or more.
+- At `prefetch_depth: 2` the 96-episode config (`gemma4-26b-codeforces-short-pd2.yaml`) puts up to 96 sequences on
+  an engine, past the 64 every server patch handles; the 64-episode rerun config stays within it.
+- How the judges run our config on the base side, which does not hold `scripts/benchmarks/async_rl/configs/`.
+- The command has not run from a fresh clone on either side.
 
 ## Limits
 
@@ -111,20 +166,34 @@ D9a), and 18.4 to about 20 min with one cold and one warm start-up counted. The 
 - The gain moves with the workload's size. The two other sizes read, neither judged, are in the list above.
 - The judged comparison ran in one container holding both images' files. Earlier profiles ran as two HF jobs, one per
   image. Nothing ran through `docker-compose.vllm.yml`.
+- The packed attention kernels run on Hopper only. The head log-prob kernel runs on Hopper for a bf16 head with one
+  target a row and no bias, logit scale or LoRA; it was measured on an H200 on Gemma 4's softcapped head only.
 
 ## What it builds on
 
 - Halo's packed micro-batches, already in Halo for families on varlen attention. Change 1 admits one more family.
+- FlashAttention 3's varlen kernel, for the packed attention of change 3.
+- Milakov and Gimelshein, "Online normalizer calculation for softmax" (arXiv:1805.02867), for the head log-prob
+  kernel's single-pass softmax.
+- OPEN, with item 6: vLLM 0.32.0's own kernels, whose math the server patches reimplement (`fused_moe_kernel`,
+  `moe_align_block_size`, `gelu_tanh_and_mul`, `moe_sum`, the V2 sampler's `gumbel_sample` and log-prob kernels), and
+  flash-attention#198 (vLLM #59362). The kernel files the final bundle loads (`p9*`, `p10*`, `gemma4_decode_*`,
+  `qkv_norm_rope_cache.py`) declare no sources.
 - Third-party: `google/gemma-4-26B-A4B-it`, `open-r1/codeforces`, vLLM 0.32.0 inside Halo's public images
   `halo:hopper-1.3.0` and `halo:vllm-0.32.0-1.3.0`.
 
 ## Platforms used
 
 - Modal: every Gemma comparison from Dec 4 on, in one container of 8 H200 (`hf_jobs/modal_aa.py`), and the server
-  screens on 2 H200 (`hf_jobs/modal_spec_bench.py`). $178.21 metered by Dec 5.
+  screens on 2 H200 (`hf_jobs/modal_spec_bench.py`). $177.71 metered by Dec 6, 20:30 ET (`modal billing summary`).
+  On Dec 7 the kernel rounds, trainer kernel benchmarks and server comparisons of passes 5 to 8, about $22 to $25 by
+  Ted's estimate.
 - Hugging Face Jobs: the Qwen3-4B development runs, the CPU and GPU test gates, and the Gemma profiles and rehearsal
-  on `h200x4` and `h200x8`, before the move to Modal. About $147 of 150 credits (estimate from balances read).
-- Hugging Face Hub: the dataset above.
-- OPEN, for the manifest: `agents` (Claude Code on one side; Empryo with Claude Mythos 5.2 and GPT 6.2 Astra on the
-  other, by that side's own account), `builds_on`, `run.gpus`, `final_review`, and the second acknowledgment line in
+  on `h200x4` and `h200x8`, before the move to Modal, about $147 of one account's 150 credits (estimate from balances
+  read); then, on a second account, the kernel rounds of passes 1 to 4, the server comparisons of Dec 6 and 7 and D6,
+  about $60 by Ted's estimate.
+- Hugging Face Hub: the dataset above, and the logs in `42dotzip/halo-async-rl-artifacts`.
+- OPEN, for the manifest: confirm `agents` (drafted from the records: Claude Code on Claude Fable 5.2 and Claude Opus
+  5.5 on one side; Empryo on Claude Opus 5.5, Claude Mythos 5.2 and GPT 6.2 Astra on the other; Gemini neon for the
+  packing plan) and `builds_on`, `final_review`, `optimization.post`, and the second acknowledgment line in
   `competition/SUBMISSION.md`.
