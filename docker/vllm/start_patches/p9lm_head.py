@@ -103,7 +103,8 @@ _p9lm_ws_fused_tma_kernel(
     float* __restrict__ summary_local, int32_t* __restrict__ done_cnt, float* __restrict__ rank_f32,
     int M, int K, int valid_vocab, int vocab_start, int pad_m, float soft_cap, uint32_t dtype_flags
 ) {
-    constexpr int TILES_PER_CTA = 8, EP_THREADS = 768, EP_WARPS = 24, RED_WARPS = 28, J = MP / 8;
+    constexpr int TILES_PER_CTA = 8, MMA_WGS = (MP == 128) ? 2 : 1, MMA_N = (MP == 128) ? 64 : MP;
+    constexpr int EP_WGS = 7 - MMA_WGS, EP_THREADS = EP_WGS * 128, EP_WARPS = EP_WGS * 4, RED_WARPS = 28, J = MMA_N / 8;
     constexpr int W_ELEMS = 128 * 64, X_ELEMS = MP * 64, ST_ELEMS = W_ELEMS + X_ELEMS, TX_BYTES = ST_ELEMS * 2, EP_ELEMS = MP * 128;
 
     extern __shared__ __align__(1024) uint8_t smem_raw[];
@@ -122,9 +123,9 @@ _p9lm_ws_fused_tma_kernel(
 
     if (tid == 0) {
         #pragma unroll
-        for (int s = 0; s < STAGES; ++s) { mb_init(&mb_k_full[s], 1); mb_init(&mb_k_empty[s], 4); }
-        mb_init(&mb_ep_full[0], 4); mb_init(&mb_ep_empty[0], 1);
-        mb_init(&mb_ep_full[1], 4); mb_init(&mb_ep_empty[1], 1);
+        for (int s = 0; s < STAGES; ++s) { mb_init(&mb_k_full[s], 1); mb_init(&mb_k_empty[s], 4 * MMA_WGS); }
+        mb_init(&mb_ep_full[0], 4 * MMA_WGS); mb_init(&mb_ep_empty[0], 1);
+        mb_init(&mb_ep_full[1], 4 * MMA_WGS); mb_init(&mb_ep_empty[1], 1);
         fence_proxy_async();
     }
     if (tid < m_loc) {
@@ -147,7 +148,7 @@ _p9lm_ws_fused_tma_kernel(
     __syncthreads();
 
     if (wg == 0) {
-        if constexpr (MP == 64) reg_dec<32>();
+        if constexpr (MP == 64 || MP == 128) reg_dec<32>();
         if (lt == 0) {
             uint64_t h_x = make_evict_last_policy();
             int gstep = 0;
@@ -160,12 +161,16 @@ _p9lm_ws_fused_tma_kernel(
                     mb_expect_tx(&mb_k_full[s], TX_BYTES);
                     tma_load_2d(sW, &w_tmap, ks << 6, r0, &mb_k_full[s]);
                     tma_load_2d_hint(sW + W_ELEMS, &x_tmap, ks << 6, row_base, &mb_k_full[s], h_x);
+                    if constexpr (MP == 128)
+                        tma_load_2d_hint(sW + W_ELEMS + 4096, &x_tmap, ks << 6, row_base + 64, &mb_k_full[s], h_x);
                     ++gstep;
                 }
             }
         }
-    } else if (wg == 1) {
-        if constexpr (MP == 64) reg_inc<96>();
+    } else if (wg <= MMA_WGS) {
+        if constexpr (MP == 64 || MP == 128) reg_inc<96>();
+        const int mwg = wg - 1, my_m_off = mwg * 64;
+        const int my_m_loc = (m_loc > my_m_off) ? ((m_loc - my_m_off < MMA_N) ? (m_loc - my_m_off) : MMA_N) : 0;
         const int w_in_wg = lt >> 5, lane = lt & 31, nr0 = w_in_wg * 16 + (lane >> 2), nr1 = nr0 + 8;
         int gstep = 0;
         for (int t = 0; t < TILES_PER_CTA; ++t) {
@@ -178,12 +183,12 @@ _p9lm_ws_fused_tma_kernel(
                 int s = gstep % STAGES, ph = (gstep / STAGES) & 1;
                 mb_wait(&mb_k_full[s], ph);
                 const __nv_bfloat16* sW0 = s_ring + s * ST_ELEMS;
-                uint64_t dA0 = desc128(sW0), dA1 = desc128(sW0 + 4096), dB = desc128(sW0 + W_ELEMS);
+                uint64_t dA0 = desc128(sW0), dA1 = desc128(sW0 + 4096), dB = desc128(sW0 + W_ELEMS + mwg * 4096);
                 wg_fence();
                 #pragma unroll
                 for (int k = 0; k < 4; ++k) {
-                    wgmma_ss_64xMP<MP>(acc0, dA0 + 2 * k, dB + 2 * k);
-                    wgmma_ss_64xMP<MP>(acc1, dA1 + 2 * k, dB + 2 * k);
+                    wgmma_ss_64xMP<MMA_N>(acc0, dA0 + 2 * k, dB + 2 * k);
+                    wgmma_ss_64xMP<MMA_N>(acc1, dA1 + 2 * k, dB + 2 * k);
                 }
                 wg_commit();
                 if (ks > 0) { wg_wait<1>(); if (lane == 0) mb_arrive(&mb_k_empty[prev_s]); }
@@ -193,15 +198,15 @@ _p9lm_ws_fused_tma_kernel(
             if (lane == 0) mb_arrive(&mb_k_empty[prev_s]);
             int eslot = t & 1, eph = (t >> 1) & 1;
             if (t >= 2) mb_wait(&mb_ep_empty[eslot], eph ^ 1);
-            __nv_bfloat16* ep = s_ep + eslot * EP_ELEMS;
+            __nv_bfloat16* ep = s_ep + eslot * EP_ELEMS + my_m_off * 128;
             #pragma unroll
             for (int j = 0; j < J; ++j) {
                 int m0 = j * 8 + (lane & 3) * 2, m1 = m0 + 1;
-                if (m0 < m_loc) {
+                if (m0 < my_m_loc) {
                     ep[m0 * 128 + nr0] = __float2bfloat16_rn(acc0[4*j+0]); ep[m0 * 128 + nr1] = __float2bfloat16_rn(acc0[4*j+2]);
                     ep[m0 * 128 + nr0 + 64] = __float2bfloat16_rn(acc1[4*j+0]); ep[m0 * 128 + nr1 + 64] = __float2bfloat16_rn(acc1[4*j+2]);
                 }
-                if (m1 < m_loc) {
+                if (m1 < my_m_loc) {
                     ep[m1 * 128 + nr0] = __float2bfloat16_rn(acc0[4*j+1]); ep[m1 * 128 + nr1] = __float2bfloat16_rn(acc0[4*j+3]);
                     ep[m1 * 128 + nr0 + 64] = __float2bfloat16_rn(acc1[4*j+1]); ep[m1 * 128 + nr1 + 64] = __float2bfloat16_rn(acc1[4*j+3]);
                 }
@@ -211,13 +216,22 @@ _p9lm_ws_fused_tma_kernel(
             if (lane == 0) mb_arrive(&mb_ep_full[eslot]);
         }
     } else {
-        const int etid = tid - 256, ewarp = etid >> 5, lane = etid & 31;
+        if constexpr (MP == 128) reg_dec<56>();
+        const int etid = tid - (1 + MMA_WGS) * 128, ewarp = etid >> 5, lane = etid & 31;
         for (int t = 0; t < TILES_PER_CTA; ++t) {
             int r0 = chunk_base + t * 128; if (r0 >= valid_vocab) break;
             int eslot = t & 1, eph = (t >> 1) & 1;
             mb_wait(&mb_ep_full[eslot], eph);
             const __nv_bfloat16* ep = s_ep + eslot * EP_ELEMS;
-            if constexpr (WRITE_LOGITS) { if (etid == 0) { tma_store_2d(&out_tmap, r0, row_base, ep); tma_store_commit(); } }
+            if constexpr (WRITE_LOGITS) {
+                if (etid == 0) {
+                    tma_store_2d(&out_tmap, r0, row_base, ep);
+                    if constexpr (MP == 128) {
+                        if (m_loc > 64) tma_store_2d(&out_tmap, r0, row_base + 64, ep + 64 * 128);
+                    }
+                    tma_store_commit();
+                }
+            }
             const bool full_tile = (r0 + 128 <= valid_vocab);
             for (int row = ewarp; row < m_loc; row += EP_WARPS) {
                 int c0 = lane * 4;
@@ -341,11 +355,12 @@ void run_p9lm_ws_impl(
     torch::Tensor& dc, torch::Tensor& rf32, int vv, int vstart, int pad_m, float sc
 ) {
     int M = X.size(0), N = W.size(0), K = X.size(1), chunks = (vv + 1023) / 1024;
+    constexpr uint32_t BOX_M = (MP == 128) ? 64 : MP;
     const CUtensorMap& wm = get_cached_tmap_2d(W.data_ptr(), N, K, (uint64_t)W.stride(0) * 2, 128, 64, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_NONE, 0);
-    const CUtensorMap& xm = get_cached_tmap_2d(X.data_ptr(), M, K, (uint64_t)X.stride(0) * 2, MP, 64, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B, 2);
+    const CUtensorMap& xm = get_cached_tmap_2d(X.data_ptr(), M, K, (uint64_t)X.stride(0) * 2, BOX_M, 64, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, CU_TENSOR_MAP_SWIZZLE_128B, CU_TENSOR_MAP_L2_PROMOTION_L2_256B, 2);
     CUtensorMap om{};
     if constexpr (WL)
-        om = get_cached_tmap_2d(out.data_ptr(), M, N, (uint64_t)out.stride(0) * 2, MP, 128, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, CU_TENSOR_MAP_SWIZZLE_NONE, CU_TENSOR_MAP_L2_PROMOTION_NONE, 1);
+        om = get_cached_tmap_2d(out.data_ptr(), M, N, (uint64_t)out.stride(0) * 2, BOX_M, 128, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, CU_TENSOR_MAP_SWIZZLE_NONE, CU_TENSOR_MAP_L2_PROMOTION_NONE, 1);
     auto int_flag = [](const torch::Tensor& t, uint32_t bit) -> uint32_t {
         if (t.scalar_type() == torch::kInt64) return bit;
         TORCH_CHECK(t.scalar_type() == torch::kInt32, "expected int32/int64, got ", t.scalar_type());
@@ -376,7 +391,8 @@ void launch_p9lm_ws(
         else    (hf ? run_p9lm_ws_impl<MP_, ST_, false, true> : run_p9lm_ws_impl<MP_, ST_, false, false>)(X,W,out,map_t,temp,seed,pos,forced,pf32,pi32,sum_loc,dc,rf32,vv,vstart,pad_m,sc);
     if (M <= 16)      { DISP(16, 8); }
     else if (M <= 32) { DISP(32, 8); }
-    else              { DISP(64, 7); }
+    else if (M <= 64) { DISP(64, 7); }
+    else              { DISP(128, 4); }
     #undef DISP
 }
 
@@ -387,7 +403,7 @@ void warmup_smem() {
         set_max_smem(_p9lm_ws_fused_tma_kernel<MP_, ST_, true,  true>,  sm(MP_, ST_)); \
         set_max_smem(_p9lm_ws_fused_tma_kernel<MP_, ST_, false, false>, sm(MP_, ST_)); \
         set_max_smem(_p9lm_ws_fused_tma_kernel<MP_, ST_, false, true>,  sm(MP_, ST_));
-    REG(16, 8); REG(32, 8); REG(64, 7);
+    REG(16, 8); REG(32, 8); REG(64, 7); REG(128, 4);
     #undef REG
 }
 
@@ -400,9 +416,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
 
 def get_cuda_ext(*, allow_compile: bool = True):
     return load_sm90_cuda_ext(
-        "halo_p9lm_v10_ext", CUDA_SM90_HDR + _P9LM_WS_CUDA_SRC,
+        "halo_p9lm_v11_ext", CUDA_SM90_HDR + _P9LM_WS_CUDA_SRC,
         disable_env="HALO_P9LM_DISABLE_CUDA_EXT", build_dir_env="HALO_P9LM_CUDA_BUILD_DIR",
-        default_build_dir="/tmp/halo_p9lm_v10_ext",
+        default_build_dir="/tmp/halo_p9lm_v11_ext",
         extra_cuda_cflags=("-O3", "--use_fast_math"), allow_compile=allow_compile,
     )  # fmt: skip
 
@@ -436,6 +452,10 @@ def can_use_p9lm_ws(
 
 
 def run_lm_head(x: torch.Tensor, w: torch.Tensor, *, out: torch.Tensor | None = None, **_unused) -> torch.Tensor:
+    if x.shape[0] > 64:
+        if out is not None:
+            return torch.matmul(x, w.T, out=out)
+        return torch.nn.functional.linear(x, w)
     return p9g_hopper.run({"x": x, "w": w}, out=out)
 
 
