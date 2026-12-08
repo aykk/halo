@@ -341,3 +341,49 @@ Combined multi-stream CUDA-graph `p10d || (router + p10m)` overlap, unified 3-CT
 ### 7.4 Wave-4 Commits & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
 - Commits on `gemma-wave4-slim` (unpushed): `5ce30fc2` (code-slimmer), `aab4075a` (decode-moe-fusion), `b7b17395` (trainer-rocket), `b3814fc7` (decode-attn-cuda).
 - HF uploads: `archive/competition-artifacts/` & `archive/kernels-candidates-795c23e6/` (`@21ae5de8`), `wave4-verify/code-slimmer/` (`@d588766e`), `wave4-verify/decode-moe-fusion/` (`@9465f818`), `wave4-verify/trainer-rocket/` (`@c64f936d`), `wave4-verify/decode-attn-cuda/` (`@7b92dee4`), `server-ab/p-all8-wave4/server_ab_wave4_m64.log` (`@98a55b2e`), `server-ab/p-all8-wave4/server_ab_wave4_m32.log` (`@111b0d0c`).
+
+---
+
+## 8. Wave-5 Breakthroughs — SM90a WGMMA Trainer, TMA Prefill MoE, 24-Warp Sliding & −90.0% Total Diff (`0bcbd64f`..`3a937868`)
+
+Wave-5 pushed live 2× H200 decode past **`1.458×` (`5,465.1 tok/s`, peak `5,511.2`) @ `M=32`** and **`1.389×` (`7,786.8 tok/s`, peak `7,820.8`) @ `M=64`**, pushed real Halo 6L trainer to **`2.565×` (`gc=False`) / `2.391×` (`gc=True`)**, cut `docker/vllm/start_patches/*.py` by **`−63.6%`** (`11,746 → 4,281` lines), and cut total repo diff vs `db5cca3` by **`−90.0%`** (`+156,878 → +15,694`, with **`0` upstream `db5cca3` files deleted**).
+
+### 8.1 Cumulative Codebase Slimming (`795c23e6` → `3a937868`)
+
+| Scope | Wave-3 (`795c23e6`) | Wave-4 (`b3814fc7`) | **Wave-5 (`3a937868`)** | Cumulative Delta |
+|---|---:|---:|---:|---:|
+| **Total repo diff vs `db5cca3`** | `340 files, +156,878` | `120 files, +17,475` | **`115 files, +15,694 / -124`** | **−141,184 (−90.0%)** (`0` upstream dels) |
+| **`docker/vllm/start_patches/*.py`** | `30 files, 11,746` | `21 files, 5,003` | **`21 files, 4,281`** | **−7,465 (−63.6%)** |
+| ├─ Shared `_common` + vocab/gemm/router | `19 files, 6,121` | `10 files, 1,578` | **`10 files, 1,250`** | −4,871 (−79.6%) |
+| ├─ MoE/MLP/layer fusion | `6 files, 3,054` | `6 files, 1,960` | **`6 files, 1,461`** | −1,593 (−52.2%) |
+| └─ Attention/QKV/LM-head | `5 files, 2,571` | `5 files, 1,465` | **`5 files, 1,570`** | −1,001 (−38.9%) |
+| `halo/` owned 6 trainer files | `6 files, 4,577` | `6 files, 4,570` | **`6 files, 4,000`** | **−577 (−12.6% total / −17.4% added)** |
+| `server_ab` payload (`launch.py --dry-run`) | `164,344 B` | `87,868 B` | **`83,776 B`** | **−49.0%** |
+
+### 8.2 Trainer Wave-5 (`53ab63b5`, Real 1× H200 Independent Verification)
+
+Replaced all 3 spilling Triton `d=512` kernels with native SM90a 2-WG WGMMA CUDA kernels (`0` spills, zero Triton imports, zero-copy unpermuted `dO` load), added 1-launch `w=1` token-major fused QKV Norm+RoPE (sliding & global `k_eq_v`), zero-barrier `w=1` Router Top-K, `T4 v4` split-recompute `head_logprobs` (`−2.54 GiB`), and cut `−570` LOC across the 6 `halo/` files.
+- **Tests & Conventions:** All 4 repo suites (`test_sdpa_flex_sliding`, `test_moe_permute`, `test_head_logprob_tiles`, `test_gemma4_kernels`), `test_import_layering` (0 `halo/` fails), `test_env_var_catalogue` (0 `halo/` fails), `test_mutable_module_state_names`, `test_class_forwards_through_helper`, `ruff check/format` — **100% PASS**.
+- **6L Gemma 4 26B-A4B FP32 Oracle Parity (`gc=False` & `gc=True`):** `loss=6.935011` (`vs_stock |diff|=3.81e-6, min_cos=0.999409, med_cos=0.999768`; `med_cos vs fp32 = 0.996977 > stock 0.996961`).
+- **Real Halo `EPGemma4MoELayer` (`grouped_mm=True`) 6L `T=16,384` Speed & VRAM:**
+  - **`gc=False`:** `362.05 ms` (`92.01 GiB`) → **`141.15 ms`** (`72.86 GiB`) = **`2.565×`** (`−1,104.5 ms/30L`, **`−19.14 GiB` VRAM**).
+  - **`gc=True`:** `468.27 ms` (`67.75 GiB`) → **`195.89 ms`** (`63.74 GiB`) = **`2.391×`** (`−1,361.9 ms/30L`, **`−4.01 GiB` VRAM**).
+- **Components:** Global `d=512` SM90a WGMMA + fused QKV: **`8.128 ms/L`** (`40.64 ms/5L`, **`1.66×`** vs Wave-4 `13.48 ms`); `T4 v4`: `fb 94.36 → 83.81 ms`, `−2.54 GiB` VRAM (`lp_max=2.86e-6, dw_rel=1.62e-4`); `T5c`: `1.35×` bit-exact.
+
+### 8.3 Live 2× H200 TP=2 Decode Server Wave-5 (`0bcbd64f` + `92cf3ca2` + `3a937868`)
+
+Combined SM90 24-warp (`80 regs, 0 spills`) `sliding_d256_bat2` (`84.2%` HBM3e), vectorized `float2`/`LDS.64`/SFU `global_d512_wb_keqv`, Hopper SM90 TMA+WGMMA fused prefill MoE (`M >= 128`, 14/14 wins up to `1.707×`), `p10d_side` stream-flip overlap (`router+p10m` on `main_s` with unbroken 8-kernel Hopper PDL chain, `p10d` `OVERLAP_CONFIG` on `side_s`), and `5-CTA/SM BO=64` decode Down.
+- **Live 2× H200 TP=2 `M=32` (`4×8`, `server-ab/p-all8-wave5/server_ab_wave5_m32.log`, 21/21 gates PASS, `failed: []`):**
+  - `stock` (6 bookends): **`3,747.9 tok/s`** (`[3737.6, 3711.9, 3769.8, 3759.0, 3757.5, 3751.7]`)
+  - **`p-all8`**: **`5,465.1 tok/s`** (**`1.4582×`** over stock, peak **`5,511.2 tok/s`**, `[5416.2, 5467.8, 5511.2]` — **+260.9 tok/s / +5.03 pp over Wave-4**, **+9.29 pp over Wave-3**, **+34.3 pp over D15**!)
+  - **`p-all8+async`**: **`5,442.3 tok/s`** (**`1.4521×`** over stock, `[5451.3, 5410.3, 5465.2]`)
+  - Profile (`366` steps): **`busy_us = 5,397.5 us/step`** (`window = 5,484.0 us/step`, `busy_share = 98.42%`, **`overlap = 1.380×`** — `751.6 ms` overlapped!).
+- **Live 2× H200 TP=2 `M=64` (`8×8`, `server-ab/p-all8-wave5/server_ab_wave5_m64.log`, 34/34 eager+CG gates PASS, `failed: []`):**
+  - `stock` (4 bookends): **`5,604.4 tok/s`** (`[5628.7, 5578.5, 5573.6, 5636.8]`)
+  - **`p-all8`**: **`7,786.8 tok/s`** (**`1.3894×`** over stock, `[7802.2, 7771.3]` — **+204.4 tok/s / +2.40 pp over Wave-4**, **+823.9 tok/s / +14.80 pp over Wave-3**!)
+  - **`p-all8+async`**: **`7,781.5 tok/s`** (**`1.3885×`**, peak **`7,820.8 tok/s`**, `[7742.2, 7820.8]` — **`2.076×`** over `M=32` stock!)
+  - Profile (`244` decode steps + 4 prefill chunks): `busy_share = 98.68%`, `overlap = 1.274×`, `sliding_d256_bat2 67.51 → 63.60 us/L`, `global_d512_wb_keqv 35.66 → 32.99 us/L`, `_p10m_slot_sum 6.80 → 5.27 us/L`, `0` stock `fused_moe_kernel` calls.
+
+### 8.4 Wave-5 Commits & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
+- Commits on `gemma-wave4-slim` (unpushed): `eddf585b` (Wave-4 docs), `0bcbd64f` (code-slimmer + true Stock-vs-Head 8× H200 `--head-server-patches` harness), `53ab63b5` (trainer-rocket Wave-5), `92cf3ca2` (decode-attn-cuda Wave-5), `3a937868` (decode-moe-fusion Wave-5).
+- HF uploads: `wave5-verify/code-slimmer/` (`@726748ec`), `wave5-verify/trainer-rocket/` (`@23f09e63`), `wave5-verify/decode-attn-cuda/` (`@9e71c4c9`), `wave5-verify/decode-moe-fusion/` (`@bdb4fe85`), `server-ab/p-all8-wave5/server_ab_wave5_m64.log` (`@2d9256b5`), `server-ab/p-all8-wave5/server_ab_wave5_m32.log` (`@b9dd07e1`).
