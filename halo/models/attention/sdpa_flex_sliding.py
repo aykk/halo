@@ -87,16 +87,12 @@ _DOCUMENTS_ATTR = "_flex_sliding_documents"
 # ``custom_mask_type`` of the mem-efficient kernel: causal from each document's first query and key.
 _CAUSAL_FROM_TOP_LEFT = 1
 
-# Minimum head width to route packed Hopper calls directly to O(N) varlen masks + FA3 / Triton d=512.
+# Minimum head width to route packed Hopper calls directly to O(N) varlen masks + FA3 / Hopper d=512.
 _HOPPER_VARLEN_MIN_HEAD_DIM = 256
-
-# Closure code objects of transformers' standard packed/sliding causal masks, matched structurally so any custom
-# overlay (block_sequence_ids, or_mask_function, and_mask_function) falls back to sdpa_mask unchanged.
+_DUMMY_IDS = torch.empty((1, 1), dtype=torch.long)
 _AND_MASKS_CODE = and_masks(causal_mask_function).__code__
-_REMAP_POSITIONS_CODE = remap_positions_for_packed_sequence(
-    causal_mask_function, torch.empty((1, 1), dtype=torch.long)
-).__code__
-_PACKED_MASK_CODE = packed_sequence_mask_function(torch.empty((1, 1), dtype=torch.long)).__code__
+_REMAP_POSITIONS_CODE = remap_positions_for_packed_sequence(causal_mask_function, _DUMMY_IDS).__code__
+_PACKED_MASK_CODE = packed_sequence_mask_function(_DUMMY_IDS).__code__
 _SLIDING_OVERLAY_CODE = (
     inspect.getclosurevars(sliding_window_causal_mask_function(2)).nonlocals["mask_functions"][0].__code__
 )
@@ -125,14 +121,12 @@ class _PackedCausalMask:
     lpt_cache: dict[tuple[bool, int], tuple[torch.Tensor, torch.Tensor]] = field(default_factory=dict)
 
     def to_dense_bool_mask(self) -> torch.Tensor:
-        """Materialize the exact ``[B, 1, S, S]`` boolean mask only when a fallback path requires it."""
         device = self.cu_seqlens.device
         doc_ids = torch.zeros(self.batch_size * self.seq_len, dtype=torch.int32, device=device)
         if self.cu_seqlens.numel() > 2:
             doc_ids.index_fill_(0, self.cu_seqlens[1:-1].long(), 1)
             doc_ids = doc_ids.cumsum(0)
-        doc_ids = doc_ids.view(self.batch_size, self.seq_len)
-        pos = torch.arange(self.seq_len, device=device)
+        doc_ids, pos = doc_ids.view(self.batch_size, self.seq_len), torch.arange(self.seq_len, device=device)
         allowed = (doc_ids[:, :, None] == doc_ids[:, None, :]) & (pos[None, :] <= pos[:, None])
         if self.local_size is not None:
             allowed &= (pos[:, None] - pos[None, :]) < self.local_size
@@ -160,20 +154,6 @@ def _is_sliding_window_causal(mask_function, local_size: int | None) -> bool:
     )
 
 
-def _cu_seqlens_from_packed_ids(packed_ids: torch.Tensor, batch_size: int, seq_len: int) -> tuple[torch.Tensor, int]:
-    if batch_size == 1:
-        ids = packed_ids[0]
-        splits = (ids[1:] != ids[:-1]).nonzero(as_tuple=True)[0] + 1
-        cu_seqlens = torch.cat([ids.new_zeros(1), splits, ids.new_tensor([seq_len])]).to(torch.int32)
-    else:
-        boundaries = torch.ones((batch_size, seq_len), dtype=torch.bool, device=packed_ids.device)
-        boundaries[:, 1:] = packed_ids[:, 1:] != packed_ids[:, :-1]
-        rows, cols = boundaries.nonzero(as_tuple=True)
-        starts = (rows * seq_len + cols).to(torch.int32)
-        cu_seqlens = torch.cat([starts, starts.new_tensor([batch_size * seq_len])])
-    return cu_seqlens, int(cu_seqlens.diff().max().item())
-
-
 def _extract_packed_documents(
     mask_function, batch_size: int, seq_len: int, local_size: int | None, device: torch.device
 ) -> tuple[torch.Tensor, int] | None:
@@ -185,23 +165,31 @@ def _extract_packed_documents(
     if getattr(mask_function, "__code__", None) is not _AND_MASKS_CODE:
         return None
     parts = inspect.getclosurevars(mask_function).nonlocals.get("mask_functions", ())
-    if len(parts) != 2:
-        return None
-    remapped, packed_fn = parts
     if (
-        getattr(remapped, "__code__", None) is not _REMAP_POSITIONS_CODE
-        or getattr(packed_fn, "__code__", None) is not _PACKED_MASK_CODE
+        len(parts) != 2
+        or getattr(parts[0], "__code__", None) is not _REMAP_POSITIONS_CODE
+        or getattr(parts[1], "__code__", None) is not _PACKED_MASK_CODE
     ):
         return None
-    inner_fn = inspect.getclosurevars(remapped).nonlocals.get("mask_function")
+    inner_fn = inspect.getclosurevars(parts[0]).nonlocals.get("mask_function")
     if not (
         inner_fn is causal_mask_function if local_size is None else _is_sliding_window_causal(inner_fn, local_size)
     ):
         return None
-    packed_ids = inspect.getclosurevars(packed_fn).nonlocals.get("packed_sequence_mask")
+    packed_ids = inspect.getclosurevars(parts[1]).nonlocals.get("packed_sequence_mask")
     if not isinstance(packed_ids, torch.Tensor) or packed_ids.shape != (batch_size, seq_len):
         return None
-    return _cu_seqlens_from_packed_ids(packed_ids, batch_size, seq_len)
+    if batch_size == 1:
+        ids = packed_ids[0]
+        splits = (ids[1:] != ids[:-1]).nonzero(as_tuple=True)[0] + 1
+        cu = torch.cat([ids.new_zeros(1), splits, ids.new_tensor([seq_len])]).to(torch.int32)
+    else:
+        bounds = torch.ones((batch_size, seq_len), dtype=torch.bool, device=packed_ids.device)
+        bounds[:, 1:] = packed_ids[:, 1:] != packed_ids[:, :-1]
+        rows, cols = bounds.nonzero(as_tuple=True)
+        starts = (rows * seq_len + cols).to(torch.int32)
+        cu = torch.cat([starts, starts.new_tensor([batch_size * seq_len])])
+    return cu, int(cu.diff().max().item())
 
 
 def _flex_sliding_mask(
@@ -221,7 +209,7 @@ def _flex_sliding_mask(
 ):
     """Build an O(N) ``_PackedCausalMask`` on Hopper CUDA for unpadded causal/sliding rows; else ``sdpa_mask``."""
     config, dtype, dev = kwargs.get("config"), kwargs.get("dtype"), torch.device(device)
-    half_precision = dtype in (torch.bfloat16, torch.float16) or (
+    half_ok = dtype in (torch.bfloat16, torch.float16) or (
         dev.type == "cuda"
         and torch.is_autocast_enabled("cuda")
         and torch.get_autocast_dtype("cuda") in (torch.bfloat16, torch.float16)
@@ -235,7 +223,7 @@ def _flex_sliding_mask(
         and q_offset == 0
         and kv_offset == 0
         and q_length == kv_length > 0
-        and half_precision
+        and half_ok
         and config is not None
         and not getattr(config, "num_kv_shared_layers", 0)
         and resolve_head_dim(config) >= _HOPPER_VARLEN_MIN_HEAD_DIM
@@ -521,7 +509,6 @@ def _fa3_varlen_causal_attention(
     scaling: float,
     sliding_window: int | None,
 ) -> torch.Tensor:
-    """Hopper FA3 varlen causal/sliding attention over packed documents. Returns ``[B, S, H, D]``."""
     batch, heads, seq, dim = query.shape
     q3, k3, v3 = (
         t.transpose(1, 2).reshape(batch * seq, t.shape[1], dim).contiguous()
@@ -554,8 +541,6 @@ def _varlen_causal_attention(
     """The KV heads repeat per query group as SDPA repeats them. Returns ``[B, S, H, D]``."""
     batch, heads, seq, dim = query.shape
     query, key, value = to_autocast_dtype(query, key, value)
-    if supports_hopper_d512_attention(query, key, value):
-        return hopper_d512_varlen_causal_attention(query, key, value, documents[0], scaling)
 
     def tokens(tensor: torch.Tensor) -> torch.Tensor:
         tokens_first, group = tensor.transpose(1, 2), heads // tensor.shape[1]
@@ -647,7 +632,7 @@ def flex_sliding_attention(
     keqv_perm = bool(kwargs.pop("_gemma4_keqv_perm", False))
     if isinstance(attention_mask, _PackedCausalMask):
         packed = attention_mask
-        packed_eligible = (
+        if (
             query.is_cuda
             and not dropout
             and not kwargs.get("output_attentions", False)
@@ -657,8 +642,7 @@ def flex_sliding_attention(
             and query.shape[-2] == packed.seq_len
             and key.shape[-2] == packed.seq_len
             and query.shape[-1] == value.shape[-1]
-        )
-        if packed_eligible:
+        ):
             q_cast, k_cast, v_cast = to_autocast_dtype(query, key, value)
             if (
                 not keqv_perm
@@ -667,29 +651,18 @@ def flex_sliding_attention(
                 and _get_fa3_varlen_fn() is not None
             ):
                 window = sliding_window if sliding_window is not None else packed.local_size
-                return (
-                    _fa3_varlen_causal_attention(
-                        q_cast, k_cast, v_cast, packed.cu_seqlens, packed.max_seqlen, scale, window
-                    ),
-                    None,
-                )
-            if (
-                sliding_window is None
-                and packed.local_size is None
-                and supports_hopper_d512_attention(q_cast, k_cast, v_cast, keqv_perm=keqv_perm)
-            ):
-                return (
-                    hopper_d512_varlen_causal_attention(
-                        q_cast,
-                        k_cast,
-                        v_cast,
-                        packed.cu_seqlens,
-                        scale,
-                        lpt_cache=packed.lpt_cache,
-                        keqv_perm=keqv_perm,
-                    ),
-                    None,
-                )
+                return _fa3_varlen_causal_attention(
+                    q_cast, k_cast, v_cast, packed.cu_seqlens, packed.max_seqlen, scale, window
+                ), None
+            if sliding_window is None and packed.local_size is None:
+                if keqv_perm and supports_hopper_d512_attention(q_cast, k_cast, v_cast, keqv_perm=True):
+                    return hopper_d512_varlen_causal_attention(
+                        q_cast, k_cast, v_cast, packed.cu_seqlens, scale, lpt_cache=packed.lpt_cache
+                    ), None
+                if not keqv_perm and q_cast.shape[-1] > FLASH_MAX_HEAD_DIM:
+                    return _varlen_causal_attention(
+                        q_cast, k_cast, v_cast, (packed.cu_seqlens, packed.max_seqlen), scale
+                    ), None
         attention_mask = packed.to_dense_bool_mask()
 
     boolean_mask = attention_mask is None or attention_mask.dtype == torch.bool
@@ -804,30 +777,22 @@ def warm_flex_sliding_kernels(
                 out.sum().backward()
     _warmed_deterministic = torch.are_deterministic_algorithms_enabled()
     if is_hopper_gpu() and not _warmed_deterministic:
-        all_calls = attention_calls(model)
         cu_seqlens = torch.tensor([0, 128, 193], device=device, dtype=torch.int32)
-        for call in sorted(all_calls, key=str):
+        keqv = getattr(getattr(model.config, "text_config", model.config), "attention_k_eq_v", False)
+        for call in sorted(attention_calls(model), key=str):
             scale = call.head_dim**-0.5 if call.scaling is None else call.scaling
-            if (
-                call.head_dim == HOPPER_D512_HEAD_DIM
-                and call.v_head_dim == HOPPER_D512_HEAD_DIM
-                and dtype == torch.bfloat16
-            ):
-                warm_hopper_d512_attention(call.heads, call.kv_heads, scaling=scale, device=device, keqv_perm=False)
-                cfg_text = getattr(model.config, "text_config", model.config)
-                if getattr(cfg_text, "attention_k_eq_v", False):
-                    warm_hopper_d512_attention(call.heads, call.kv_heads, scaling=scale, device=device, keqv_perm=True)
+            if call.head_dim == call.v_head_dim == HOPPER_D512_HEAD_DIM and dtype == torch.bfloat16 and keqv:
+                warm_hopper_d512_attention(call.heads, call.kv_heads, scaling=scale, device=device)
             elif (
-                call.head_dim <= FLASH_MAX_HEAD_DIM
-                and call.head_dim == call.v_head_dim
+                call.head_dim == call.v_head_dim <= FLASH_MAX_HEAD_DIM
                 and dtype in (torch.bfloat16, torch.float16)
                 and _get_fa3_varlen_fn() is not None
             ):
-                q = torch.zeros((1, call.heads, 193, call.head_dim), device=device, dtype=dtype, requires_grad=True)
-                k = torch.zeros((1, call.kv_heads, 193, call.head_dim), device=device, dtype=dtype, requires_grad=True)
-                v = torch.zeros((1, call.kv_heads, 193, call.head_dim), device=device, dtype=dtype, requires_grad=True)
-                out = _fa3_varlen_causal_attention(q, k, v, cu_seqlens, 128, scale, call.window)
-                out.sum().backward()
+                q, k, v = (
+                    torch.zeros((1, h, 193, call.head_dim), device=device, dtype=dtype, requires_grad=True)
+                    for h in (call.heads, call.kv_heads, call.kv_heads)
+                )
+                _fa3_varlen_causal_attention(q, k, v, cu_seqlens, 128, scale, call.window).sum().backward()
     logger.info(
         f"Compiled the {SDPA_FLEX_SLIDING} FlexAttention kernels of {len(calls)} call(s) (training and forward-only)"
     )

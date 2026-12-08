@@ -10,9 +10,7 @@ import triton.language as tl
 from halo.kernels.histogram import sync_free_bincount
 
 _BLOCK_H = 1024
-_GATHER_BLOCK_H = 256
-_GATHER_ROWS = 8
-_GATHER_WARPS = 2
+_GATHER_BLOCK_H, _GATHER_ROWS, _GATHER_WARPS = 256, 8, 2
 # index_select reads an index of up to this many rows with a kernel of its own, and a longer one through gather's.
 _SMALL_INDEX_ROWS = 16
 
@@ -21,9 +19,7 @@ _SMALL_INDEX_ROWS = 16
 def _gather_permute_fwd_kernel(
     src_ptr, idx_ptr, out_ptr, n_sorted, HIDDEN: tl.constexpr, BLOCK_H: tl.constexpr, ROWS: tl.constexpr
 ):
-    """Unmasked vectorized token gather for hidden widths divisible by ``BLOCK_H``."""
-    row0 = tl.program_id(0).to(tl.int64) * ROWS
-    cols = tl.program_id(1) * BLOCK_H + tl.arange(0, BLOCK_H)
+    row0, cols = tl.program_id(0).to(tl.int64) * ROWS, tl.program_id(1) * BLOCK_H + tl.arange(0, BLOCK_H)
     for r in tl.static_range(ROWS):
         row = row0 + r
         if row < n_sorted:
