@@ -291,7 +291,7 @@ def _p7d_down_kernel(act_ptr, w2_ptr, out_ptr, M, N, K, stride_am, stride_wk, st
 def run(inputs: dict, state, bh: int = 32, bk: int = 64, split: int = 4, s1: int = 6, warps1: int = 4, ba: int = 256,
         ba_small: int = 64, warps2: int = 4, bo: int = 32, bo_big: int = 64, br: int = 128, s3: int = 6,
         s3_big: int = 3, warps3: int = 4, pf: int = 4, evict3: bool = True, peel_n_big: bool = False,
-        pdl: bool = True) -> torch.Tensor:  # fmt: skip
+        pdl: bool = True, out: torch.Tensor | None = None) -> torch.Tensor:  # fmt: skip
     x = inputs["x"]
     if x.stride(1) != 1:
         x = x.contiguous()
@@ -329,7 +329,11 @@ def run(inputs: dict, state, bh: int = 32, bk: int = 64, split: int = 4, s1: int
 
     part = torch.empty((s, m, 2 * n), dtype=torch.float32, device=x.device)
     act = torch.empty((m, n), dtype=torch.bfloat16, device=x.device)
-    out = torch.empty((m, k), dtype=torch.bfloat16, device=x.device)
+    if out is None:
+        out = torch.empty((m, k), dtype=torch.bfloat16, device=x.device)
+    else:
+        assert out.shape == (m, k) and out.dtype == torch.bfloat16 and out.stride(1) == 1
+        assert m * out.stride(0) < 2**31, "int32 output offsets"
 
     _p7d_gate_up_split_kernel[(slabs, s, token_tiles)](
         x, w13, w2, part, m, n, k, s, blocks, x.stride(0), w13.stride(0), share1, total, BH=bh, BK=bk, BT=bt,

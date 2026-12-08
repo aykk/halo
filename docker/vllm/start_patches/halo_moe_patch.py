@@ -18,10 +18,10 @@ reports the relative l2 gap and any check over MOE_TOLERANCE, in eager calls onl
 import math
 
 import halo_start_patches
-import p7m_hybrid
+import p10m_hopper
 import torch
 
-CONFIG = p7m_hybrid.CONFIGS[3]
+CONFIG = p10m_hopper.CONFIGS[0]
 MAX_ROWS, MAX_PAIRS = 64, 512
 MOE_TOLERANCE = 2e-2
 SHADOW_FIRST, SHADOW_EVERY, SHADOW_REPORT = 300, 10, 100
@@ -63,7 +63,6 @@ def apply(module) -> None:
             and topk_ids.shape[0] * topk_ids.shape[1] <= MAX_PAIRS
             and topk_ids.dtype == torch.int32
             and topk_weights.dtype == torch.float32
-            and w2.shape[2] <= p7m_hybrid.NA + p7m_hybrid.NB
             and global_num_experts in (-1, w1.shape[0])
             and hidden_states.is_cuda
         )
@@ -77,7 +76,7 @@ def apply(module) -> None:
                                global_num_experts, expert_map, a1q_scale, a2_scale, workspace13, workspace2,
                                expert_tokens_meta, apply_router_weight_on_input)  # fmt: skip
         inputs = {"x": hidden_states, "w13": w1, "w2": w2, "topk_weights": topk_weights, "topk_ids": topk_ids}
-        p7m_hybrid.run(inputs, None, out=output, **CONFIG)
+        p10m_hopper.run(inputs, None, out=output, **CONFIG)
         STATE["fused"] += 1
         if STATE["fused"] == 1:
             halo_start_patches.say(f"moe fused path in use (first call: {hidden_states.shape[0]} rows)")

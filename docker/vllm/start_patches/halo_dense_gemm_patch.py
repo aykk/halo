@@ -10,11 +10,11 @@ against stock F.linear in eager calls only.
 import math
 
 import halo_start_patches
-import p7g_shape_opt2
+import p9g_hopper
 import torch
 
-CONFIG = p7g_shape_opt2.CONFIGS[5]
-MAX_ROWS = 48
+CONFIG = p9g_hopper.CONFIGS[0]
+MAX_ROWS = 64
 GEMM_TOLERANCE = 2e-2
 SHADOW_FIRST, SHADOW_EVERY, SHADOW_REPORT = 300, 20, 100
 STATE: dict = {"fused": 0, "stock": 0}
@@ -52,7 +52,7 @@ def gemma4_decode_linear(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     ):
         STATE["stock"] += 1
         return torch.nn.functional.linear(x, w)
-    out = p7g_shape_opt2.run({"x": x, "w": w}, None, **CONFIG)
+    out = p9g_hopper.run({"x": x, "w": w}, None, **CONFIG)
     STATE["fused"] += 1
     if STATE["fused"] == 1:
         halo_start_patches.say(f"gemm fused path in use (first call: {x.shape[0]} rows, [{w.shape[0]}x{w.shape[1]}])")

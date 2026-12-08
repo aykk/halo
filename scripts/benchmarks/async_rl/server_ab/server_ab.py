@@ -57,9 +57,21 @@ PATCHES = HERE / "start_patches"
 sys.path.insert(0, str(PATCHES))
 from halo_start_patches import fa4_file, fa4_fixed, fa4_status  # noqa: E402
 
-PLUGIN_VARIANTS = {"p-fa4": "fa4", "p-vocab": "vocab", "p-all": "fa4,vocab", "p-mlp": "mlp", "p-all3": "fa4,vocab,mlp",
-                   "p-moe": "moe", "p-all4": "fa4,vocab,mlp,moe", "p-gemm": "gemm",
-                   "p-all5": "fa4,vocab,mlp,moe,gemm"}  # fmt: skip
+PLUGIN_VARIANTS = {
+    "p-fa4": "fa4",
+    "p-vocab": "vocab",
+    "p-vocab-tp": "vocab_tp",
+    "p-all": "fa4,vocab",
+    "p-mlp": "mlp",
+    "p-all3": "fa4,vocab,mlp",
+    "p-moe": "moe",
+    "p-all4": "fa4,vocab,mlp,moe",
+    "p-gemm": "gemm",
+    "p-all5": "fa4,vocab,mlp,moe,gemm",
+    "p-attn": "fa4,attn",
+    "p-layer": "layer",
+    "p-all8": "fa4,vocab,vocab_tp,gemm,attn,layer",
+}
 MODEL = "google/gemma-4-26B-A4B-it"
 REVISION = "4d7ae4984b7db7de8f8457170b3f1a419ee76d52"
 DATASET, CONFIG = "4yk/code-contests-codeforces-verifiable-rl", "r1500-2600"
@@ -69,19 +81,27 @@ EXPERTS, RANK_N = 128, 352
 TILES_DIR = Path("/tmp/moe_tiles")
 PROFILE_DIR = Path("/tmp/vllm-profile")
 # variants whose batch-of-one replies must equal stock's token for token: the forward is stock's
-EXACT_PARITY = ("stock", "p-vocab")
+EXACT_PARITY = ("stock", "p-vocab", "p-vocab-tp")
 PARITY_GAP = 2e-5
 MLP_SHADOW_LINE = re.compile(r"pid (\d+) mlp shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
 MOE_SHADOW_LINE = re.compile(r"pid (\d+) moe shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
 GEMM_SHADOW_LINE = re.compile(r"pid (\d+) gemm shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
+ATTN_SHADOW_LINE = re.compile(r"pid (\d+) attn shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
+LAYER_SHADOW_LINE = re.compile(r"pid (\d+) layer shadow checks (\d+) bad (\d+) max_rel_l2 (\S+) rows (\d+)-(\d+)")
 # the patches whose numerics differ from stock's, checked by shadow only in an eager variant: (patch, module, line)
 FUSED_PATCHES = (
     ("mlp", "halo_dense_mlp_patch applied to vllm.model_executor.models.gemma4", MLP_SHADOW_LINE),
     ("moe", "halo_moe_patch applied to vllm.model_executor.layers.fused_moe.experts.triton_moe", MOE_SHADOW_LINE),
     ("gemm", "halo_dense_gemm_patch applied to vllm.model_executor.models.gemma4", GEMM_SHADOW_LINE),
+    ("attn", "halo_attn_patch applied to vllm.v1.attention.backends.flash_attn", ATTN_SHADOW_LINE),
+    ("layer", "halo_gemma4_layer_patch applied to vllm.model_executor.models.gemma4", LAYER_SHADOW_LINE),
 )
 SHADOW_LINE = re.compile(
     r"pid (\d+) vocab shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) bad_gaps (\d+) max_logprob_gap (\S+) "
+    r"rows (\d+)-(\d+)"
+)
+VOCAB_TP_SHADOW_LINE = re.compile(
+    r"pid (\d+) vocab_tp shadow checks (\d+) ids_differ (\d+) ranks_differ (\d+) bad_gaps (\d+) max_logprob_gap (\S+) "
     r"rows (\d+)-(\d+)"
 )
 # the shadow file: while it exists the vocab patch checks its fused path against stock (parity and warm-up only)
@@ -93,11 +113,11 @@ SCHEDULING = r"async_scheduling=\w+|[Aa]synchronous scheduling is \w+|cudagraph_
 KINDS = (
     ("communication", ("nccl", "allreduce", "all_reduce", "allgather", "cross_device", "custom_ar", "mnnvl", "lamport")),
     ("sampler", ("gumbel", "log_softmax", "_ranks_kernel", "_s4_", "_p6v_", "_p9v_", "penalt", "argmax", "sampl", "thinking")),
-    ("moe", ("fused_moe", "moe_align", "moe_sum", "_moe_", "moe_forward", "routing", "count_and_sort", "expert", "_p7m_")),
-    ("attention", ("flash_attn", "flash_fwd", "flashattention", "fmha", "attention", "rotary", "rope", "kv_cache")),
-    ("gemm", ("nvjet", "gemm_", "_gemm", "cutlass", "xmma", "wgmma", "matmul", "splitk", "_p7d_", "_p7g_")),
+    ("moe", ("fused_moe", "moe_align", "moe_sum", "_moe_", "moe_forward", "routing", "router_", "count_and_sort", "expert", "_p7m_", "_p9mf_", "_p10m_")),
+    ("attention", ("flash_attn", "flash_fwd", "flashattention", "fmha", "attention", "rotary", "rope", "kv_cache", "_wb_", "_dot_simul", "_combine_chunked", "_qkv_norm_rope", "sliding_d256", "combine_cuda", "wb_sched", "_sliding_sc2p")),
+    ("gemm", ("nvjet", "gemm_", "_gemm", "cutlass", "xmma", "wgmma", "matmul", "splitk", "_p7d_", "_p8d_", "_p9df_", "_p10d_", "_p7g_", "_p9g_", "_p9lm_")),
     ("norm and elementwise", ("norm", "elementwise", "vectorized", "act_and_mul", "gelu", "silu", "softcap", "tanh",
-                              "copy", "cat", "fill", "index", "reduce", "memcpy", "memset", "triton_")),
+                              "copy", "cat", "fill", "index", "reduce", "memcpy", "memset", "triton_", "_gemma4_post_")),
 )  # fmt: skip
 EFFORTS = ("low", "medium", "high")
 SERVE = [
@@ -180,7 +200,7 @@ def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) ->
         env["VLLM_TUNED_CONFIG_FOLDER"] = str(tiles.parent)
     if base in PLUGIN_VARIANTS:
         env["HALO_START_PATCHES"] = PLUGIN_VARIANTS[base]
-        if {"vocab", "mlp", "moe"} & set(PLUGIN_VARIANTS[base].split(",")):
+        if {"vocab", "vocab_tp", "mlp", "moe", "gemm", "attn", "layer"} & set(PLUGIN_VARIANTS[base].split(",")):
             env["HALO_START_SHADOW"] = str(SHADOW_FLAG)
             SHADOW_FLAG.touch()
         command += ["--reasoning-parser-plugin", str(PATCHES / "halo_start_plugin.py")]
@@ -198,8 +218,10 @@ def serve(variant: str, tiles: Path | None, log: Path, profile: bool = False) ->
     start = time.time()
     while time.time() - start < 1500:
         if process.poll() is not None:
-            tail = log.read_text(encoding="utf-8", errors="replace")[-2000:]
-            raise RuntimeError(f"the {variant} server exited with {process.returncode} at start: {tail}")
+            full = log.read_text(encoding="utf-8", errors="replace")
+            err_lines = [ln for ln in full.splitlines() if any(k in ln for k in ("ERROR", "Traceback", "ValueError", "TypeError", "RuntimeError", "AttributeError", "KeyError", "AssertionError", "File \"/tmp/payload"))]
+            diag = "\n".join(err_lines[-40:]) if err_lines else full[-2000:]
+            raise RuntimeError(f"the {variant} server exited with {process.returncode} at start:\n{diag}")
         try:
             urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=5)
             print(f"SERVER_AB_READY {variant} {round(time.time() - start)} s", flush=True)
@@ -339,13 +361,20 @@ def patch_gates(variant: str, log: Path) -> list[dict]:
     ]
     shadows = [SHADOW_LINE.search(line) for line in lines]
     shadows = [match for match in shadows if match]
-    fused_lines = [line for patch in ("mlp", "moe") for line in [x for x in lines if f"{patch} shadow" in x][-4:]]
-    for line in [line for line in lines if " shadow " not in line] + [m.string for m in shadows[-4:]] + fused_lines:
+    tp_shadows = [VOCAB_TP_SHADOW_LINE.search(line) for line in lines]
+    tp_shadows = [match for match in tp_shadows if match]
+    fused_lines = [line for patch in ("mlp", "moe", "gemm", "attn", "layer") for line in [x for x in lines if f"{patch} shadow" in x][-4:]]
+    for line in (
+        [line for line in lines if " shadow " not in line]
+        + [m.string for m in shadows[-4:]]
+        + [m.string for m in tp_shadows[-4:]]
+        + fused_lines
+    ):
         print(f"SERVER_AB_PATCH {variant} {line.strip()[:400]}", flush=True)
     gates = []
     if "fa4" in chosen:
         gates.append({"check": "fa4 applied", "pass": any("fa4 applied to" in line for line in lines)})
-    if "vocab" in chosen:
+    if "vocab" in chosen and "vocab_tp" not in chosen:
         last = {match.group(1): match for match in shadows}
         checks = sum(int(match.group(2)) for match in last.values())
         differ = max((int(match.group(3)) + int(match.group(4)) for match in shadows), default=0)
@@ -360,6 +389,22 @@ def patch_gates(variant: str, log: Path) -> list[dict]:
              "pass": checks > 0 and differ == 0 and bad == 0 and representative,
              "checks_reported": checks, "ids_or_ranks_differ": differ, "bad_gaps": bad, "rows_by_worker": workers,
              "max_logprob_gap": max((float(match.group(6)) for match in shadows), default=None)},
+        ]  # fmt: skip
+    if "vocab_tp" in chosen:
+        last = {match.group(1): match for match in tp_shadows}
+        checks = sum(int(match.group(2)) for match in last.values())
+        differ = max((int(match.group(3)) + int(match.group(4)) for match in tp_shadows), default=0)
+        bad = max((int(match.group(5)) for match in tp_shadows), default=0)
+        workers = {pid: f"{match.group(7)}-{match.group(8)}" for pid, match in last.items()}
+        representative = any(int(match.group(8)) >= REPRESENTATIVE_ROWS for match in last.values())
+        gates += [
+            {"check": "vocab_tp patch applied in a worker",
+             "pass": any("halo_vocab_tp_patch applied to vllm.v1.worker.gpu.model_runner" in line for line in lines)},
+            {"check": "vocab_tp fused path in use", "pass": any("vocab_tp fused path in use" in line for line in lines)},
+            {"check": "vocab_tp shadow checks against stock",
+             "pass": checks > 0 and differ == 0 and bad == 0 and representative,
+             "checks_reported": checks, "ids_or_ranks_differ": differ, "bad_gaps": bad, "rows_by_worker": workers,
+             "max_logprob_gap": max((float(match.group(6)) for match in tp_shadows), default=None)},
         ]  # fmt: skip
     for patch, applied, pattern in FUSED_PATCHES:
         if patch not in chosen:

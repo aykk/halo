@@ -40,11 +40,16 @@ COPIES = {BUNDLE / "s4_hostlean.py": KERNELS / "candidates" / "s4_hostlean.py",
           BUNDLE / "d2_splitk3.py": KERNELS / "candidates" / "d2_splitk3.py",
           BUNDLE / "p3c_splitk_bands.py": KERNELS / "candidates" / "p3c_splitk_bands.py",
           BUNDLE / "p8d_bo64.py": KERNELS / "candidates" / "p8d_bo64.py",
+          BUNDLE / "p9d_hopper_final.py": KERNELS / "candidates" / "p9d_hopper_final.py",
+          BUNDLE / "p10d_hopper.py": KERNELS / "candidates" / "p10d_hopper.py",
           BUNDLE / "p3a_padpdl.py": KERNELS / "candidates" / "p3a_padpdl.py",
           BUNDLE / "p7m_hybrid.py": KERNELS / "candidates" / "p7m_hybrid.py",
+          BUNDLE / "p9m_hopper_final.py": KERNELS / "candidates" / "p9m_hopper_final.py",
+          BUNDLE / "p10m_hopper.py": KERNELS / "candidates" / "p10m_hopper.py",
           BUNDLE / "p7g_shape_opt2.py": KERNELS / "candidates" / "p7g_shape_opt2.py",
+          BUNDLE / "p9g_hopper.py": KERNELS / "candidates" / "p9g_hopper.py",
           BUNDLE / "triton_noise.py": KERNELS / "triton_noise.py"}  # fmt: skip
-VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-all|p-mlp|p-all3|p-moe|p-all4|p-gemm|p-all5)(\+async|\+eager)?"
+VARIANT = r"(stock|tiles|fa4|both|p-fa4|p-vocab|p-vocab-tp|p-all|p-mlp|p-all3|p-moe|p-all4|p-gemm|p-all5|p-attn|p-layer|p-all8)(\+async|\+eager)?"
 
 
 def option(flag: str, default: str) -> str:

@@ -25,14 +25,21 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ALL = ("fa4", "vocab", "mlp", "moe", "gemm")
+ALL = ("fa4", "vocab", "vocab_tp", "mlp", "moe", "gemm", "attn", "layer")
+DEFAULT_PATCHES = ("fa4", "vocab", "vocab_tp", "gemm", "attn", "layer")
 FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
 # vllm module -> the patch module that changes it, per patch
 HOOKS = {
     "vocab": {"vllm.v1.worker.gpu.sample.sampler": "halo_vocab_patch"},
+    "vocab_tp": {"vllm.v1.worker.gpu.model_runner": "halo_vocab_tp_patch"},
     "mlp": {"vllm.model_executor.models.gemma4": "halo_dense_mlp_patch"},
     "moe": {"vllm.model_executor.layers.fused_moe.experts.triton_moe": "halo_moe_patch"},
     "gemm": {"vllm.model_executor.models.gemma4": "halo_dense_gemm_patch"},
+    "attn": {
+        "vllm.vllm_flash_attn.cute.interface": "halo_fa4_tile_patch",
+        "vllm.v1.attention.backends.flash_attn": "halo_attn_patch",
+    },
+    "layer": {"vllm.model_executor.models.gemma4": "halo_gemma4_layer_patch"},
 }
 # a flag file: while it exists, the patches check their fused paths against stock (HALO_VOCAB_SHADOW, the first name)
 SHADOW_ENV = ("HALO_START_SHADOW", "HALO_VOCAB_SHADOW")
@@ -44,7 +51,7 @@ def say(message: str) -> None:
 
 
 def chosen() -> list[str]:
-    raw = os.environ.get("HALO_START_PATCHES", ",".join(ALL))
+    raw = os.environ.get("HALO_START_PATCHES", ",".join(DEFAULT_PATCHES))
     names = [name.strip() for name in raw.split(",") if name.strip()]
     unknown = sorted(set(names) - set(ALL))
     if unknown:

@@ -17,10 +17,10 @@ gpu value while a graph is being captured.
 import math
 
 import halo_start_patches
-import p8d_bo64
+import p10d_hopper
 import torch
 
-CONFIG = p8d_bo64.CONFIGS[2]
+CONFIG = p10d_hopper.CONFIGS[0]
 MAX_ROWS = 64
 # fused against stock: two sets of bf16 roundings, each within 1.25x of stock's own ~4e-3 against fp32 truth
 MLP_TOLERANCE = 2e-2
@@ -62,7 +62,7 @@ def gemma4_dense_mlp(x: torch.Tensor, w13: torch.Tensor, w2: torch.Tensor) -> to
             and x.is_cuda):  # fmt: skip
         STATE["stock"] += 1
         return stock_mlp(x, w13, w2)
-    out = p8d_bo64.run({"x": x, "w13": w13, "w2": w2}, None, **CONFIG)
+    out = p10d_hopper.run({"x": x, "w13": w13, "w2": w2}, None, **CONFIG)
     STATE["fused"] += 1
     if STATE["fused"] == 1:
         halo_start_patches.say(f"mlp fused path in use (first call: {x.shape[0]} rows)")
