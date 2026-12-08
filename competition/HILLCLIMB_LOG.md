@@ -519,3 +519,49 @@ Landed unified **`NHD` + `HND` 2D-TMA `UINT64` Sliding `D=256`** (`sliding_d256_
   - `docker/vllm/start_patches/*.py`: **`21 files, 5,210 lines`** (**`−6,536` LOC / `−55.6%`** vs Wave-4 baseline `11,746` lines; **`−699` LOC** vs Wave-7 `5,909` lines).
   - `halo/` diff vs `db5cca3`: **`24 files changed, +5,168 / -95`** (`−385` net LOC vs Wave-7).
 - HF uploads: `wave8-verify/decode-attn-cuda/smoke_decode_attn_w8.log` (`@043688c4`), `wave8-verify/decode-moe-fusion/smoke_decode_moe_w8.log` (`@aad00d35`), `wave8-verify/trainer-rocket/{trainer_w8_suites_t4v7.log, trainer_w8_6l_oracle_ab.log}` (`@cf185c39`), `server-ab/p-all8-wave8/server_ab_wave8_m64.log` (`@5d3e33a6`), `server-ab/p-all8-wave8/server_ab_wave8_m32.log` (`@ca5858b8`).
+
+---
+
+## 12. Wave-9 Final Polish & Modularity — Record GPU Step Times (`7,172 us` @ M=64, `5,329 us` @ M=32), `1.4629×` M=32, `−1,000` More LOC (`b261ac76`..`ab1254dc`)
+
+Wave-9 closed both live Wave-8 decode micro-regressions (`_p10d_fused_gate_up_act` `−34.8%` via `BH=32 X_FIRST=True` WGMMA `m64n32k16`, `_p9lm_ws_fused_tma` via 8-WG + normal-L2 TMA + branchless `gumbel_fast`), set **new all-time lowest live 2× H200 GPU step times at BOTH `M=64` (`7,172.2 us/step`, `275` steps/2s) and `M=32` (`5,328.7 us/step`, `372` steps/2s, `p-all8+async 1.4629×` record!)**, preserved full trainer speed (`T4 v7` `1.706×` @ `N=16384`, 6L `gc=True` `185.41 ms / 2.482×`), and unified CUDA/TMA/shadow infrastructure across both `halo/kernels/_cuda_ext.py` (`−212` net LOC) and `docker/vllm/start_patches/_common.py` (`−814` LOC → **`4,432` total `start_patches/` LOC, `−62.3%` vs baseline `11,746`**).
+
+### 12.1 Phase 9A Kernel Polish & Trainer Modularity (`b261ac76`, `310b2603`, `de52a0fd`)
+
+- **Dense MLP & MoE (`b261ac76`, `+32/−22` LOC):** Upgraded `_p10d_fused_gate_up_act_tma_kernel` at `mp >= 64, n % 32 == 0` to `BH=32 X_FIRST=True` WGMMA `m64n32k16` (`33` exact CTAs, `128 KB` SMEM vs `196 KB`, row-major store with 0 `tl.trans`), cutting `_p10d_fused_gate_up_act` Self-CUDA `−39%` (`20.90 → 12.76 us/L` isolated; **`25.08 → 16.34 us/L` live @ M=64**, `−262 us/step`!), and pruned dead `LATE_PDL=False` branches in `_p10m_down_tma_kl_t1_kernel`. Independent Gate-2 `modal_smoke.py` (`ap-mL0p6dciC4dMS0cwn91oJr`, `181.6s`): `SMOKE_ALL_OK`, `NHD tma_ws_fired=True`, `M=1,16,32,64 max_diff=0.00e+00`.
+- **8-WG `p9lm_head` Fix (`de52a0fd`, `+54/−28` LOC):** Diagnosed Wave-8's `+8` warp-divergent `BRA` instructions from `fast_log2f` inside ternary `?:` + Hopper HBM3e throttling (`4.13 → 3.90 TB/s`) from `L2::evict_first` on `W`. Upgraded `_p9lm_ws_fused_tma_kernel` (`halo_p9lm_v9_ext`) to 8-WG (`1024t`, `24` epilogue warps + `28`-warp atomic-tail reduce) with `setmaxnreg` (12/12 kernels 0B stack / 0 spills), normal-L2 `tma_load_2d`, branchless `lp_hi`, and cached `x_tmap`. Standalone P1→P2: `M=64 201.93 us` (`−8.75 us` vs W8), `M=32 193.73 us`, 15/15 parity `0` diffs (`max_lp_gap=0.00e+00`). Independent Gate-2 `modal_smoke.py` (`ap-UFh9HvFefmN292W9ccD2Ix`, `134.0s`): `SMOKE_ALL_OK`, `p9lm_head rel_l2=0.00e+00`, `M=1,16,32,64 max_diff=0.00e+00`.
+- **Trainer `_cuda_ext.py` Refactor (`310b2603`, 7 files, `−212` net LOC):** Extracted shared `load_gemma4_cuda_ext`, `CUDA_COMMON_HDR`, and `HOPPER_WGMMA_HDR` into non-sensitive Layer-3 `halo/kernels/_cuda_ext.py` (`174` LOC), trimming duplicated CUDA/PTX/loader boilerplate across all 6 trainer modules (`halo/` diff vs `db5cca3`: `25 files, +4,959 / -98`; all 6 Halo CPU convention tests = `0` `halo/` failures / `1,083` subtests pass).
+  - Independent consolidated 1× H200 Gate-2 (`ap-stUKqtQ5sAoyqhv8d5j4de`, `440.6s`, `W9_SLIM_GATE_ALL_OK`): 4-ext `HALO_GEMMA4_KERNELS=0 → 1` non-poisoning guard + `test_moe_permute` `14/14` + `test_sdpa_flex_sliding` `23/23` + `pytest` `40/40` + norms `15/15` + `d512` `7/7` + `T4 v7` `9/9` + 6L FP32 pinned oracle (`w9=1.77e-2 < stock 1.81e-2`, `min_cos=0.999139`) — **100% PASS**.
+  - Zero-regression H200 speed: `T4 v7` `N=8,192` **`18.78 / 18.26 / 71.35 ms` (`662 TF`, `1.591× / 1.652× / 1.356×, −0.38 GiB`)**, `N=16,384` **`37.80 / 36.83 / 148.41 ms` (`657 TF`, `1.578× / 1.706× / 1.318×, −0.38 GiB`)**; Real Halo 6L `T=16,384` `gc=False` `363.24 → 142.70 ms` (`min 132.94 ms`, **`2.546×`**, `−19.14 GiB`), **`gc=True` `460.26 → 185.41 ms` (`min 179.36 ms`, `2.482×`, `−4.01 GiB`)**.
+
+### 12.2 Phase 9B `start_patches/` Modularity (`ab1254dc`) & Final Live 2× H200 `server_ab`
+
+Unified SM90a CUDA loader (`load_sm90_cuda_ext`), `CUDA_SM90_HDR` (preserving exact normal-L2 vs `evict_first` hints), `get_cached_tmap_2d`, `gelu_tanh_f32`, `can_use_tma_2d`, `stock_dense_mlp`, and `Shadow` across 14 `start_patches/` files (`+544/−1,358` = **`−814` LOC**, `5,246 → 4,432` total lines, `launch --dry-run` payload `96,016 B`), verified by independent Gate-2 `modal_smoke.py` (`ap-VqscTzzjB8El8bdxOnkkuE`, `223.9s`, `SMOKE_ALL_OK`, `NHD tma_ws_fired=True`, `M=1,16,32,64 max_diff=0.00e+00`).
+- **Final Live 2× H200 TP=2 `M=64` (`8×8`, `ab1254dc`, `server-ab/p-all8-wave9/server_ab_wave9_m64.log`, 34/34 eager+CG gates PASS, `failed: []`):**
+  - `stock` (4 bookends): `5,570.3 tok/s` (`[5614.7, 5562.0, 5542.0, 5562.6]`)
+  - **`p-all8`**: **`7,912.4 tok/s`** (**`1.4204×`**, `[7875.2, 7949.5]`, `p-all8+eager` boot `220 s`, `p-all8` `135 s`) | **`p-all8+async`**: `7,858.6 tok/s` (`1.4108×`, `[7846.0, 7871.2]`)
+  - **Profile (`275` steps in 2s — ALL-TIME RECORD vs `272` W8 / `266` W7 / `248` W5):** **`busy_us/step = 7,172.2 us`** (`win/step = 7,267.0 us`, `busy_share = 98.70%`, **`−84.8 us/step` vs W8 `7,257.0 us`**, **`−756.7 us/step` vs W5 `7,928.9 us`**).
+    - Top kernels (`s_tma=100%`, `g_keqv=100%`, `bad=0`): `_p10m_gate_up 81.38 us`, `sliding_d256_tma_ws<2,false,4> 62.44 us`, `_p10m_down_tma_kl_t1 45.64 us`, **`_p10d_fused_gate_up_act 16.34 us`** (down from W8 `25.08 us`, `−34.8%`!), `_p9g 7.45 us`, **`oneshotAllreduce 5.97 us`**, `_p10d_down 11.73 us`, **`_p9lm_ws_fused_tma 230.10 us`** (down `−9.81 us` vs W8 `239.91 us`), `_router_splitk_tma 5.21 us`, `global_d512_tma2d_ws_keqv<3,3> 29.29 us`, `qkv_norm_rope_cache_cuda 2.80 us`, `_p10m_slot_sum 2.14 us`.
+- **Final Live 2× H200 TP=2 `M=32` (`4×8`, `ab1254dc`, `server-ab/p-all8-wave9/server_ab_wave9_m32.log`, 21/21 gates PASS, `failed: []`):**
+  - `stock` (6 bookends): `3,735.6 tok/s` (`[3735.5, 3751.5, 3715.3, 3735.1, 3742.7, 3733.5]`)
+  - **`p-all8+async`**: **`5,464.8 tok/s`** (**`1.4629×` ALL-TIME RECORD `over_stock` at M=32!**, `[5471.1, 5467.1, 5456.2]`, boot `130 s`)
+  - **`p-all8`**: **`5,444.1 tok/s`** (**`1.4574×`**, `[5380.1, 5486.7, 5465.5]`, peak `5,486.7`)
+  - **Profile (`372` steps in 2s — ALL-TIME RECORD vs `370` W6 / `366` W5 / `362` W7 / `330` W8):** **`busy_us/step = 5,328.7 us`** (`win/step = 5,402.4 us`, `busy_share = 98.64%`, **`−154.0 us/step` vs W8 `5,482.7 us`**, **`−68.8 us/step` vs W5 `5,397.5 us`**).
+    - Top kernels: `_p10m_gate_up 69.32 us`, `_p10m_down_tma_kl_t1 44.75 us`, `sliding_d256_tma_ws<4,false,3> 36.69 us`, **`_p10d_fused_gate_up_act 19.32 us`** (vs W8 `21.50`), `_p9g 7.03 us`, `_p10d_down 11.41 us`, **`oneshotAllreduce 4.73 us`** (all-time best!), **`_p9lm_ws_fused_tma 212.28 us`** (vs W8 `218.58`), `_router_splitk_tma 4.29 us`, `global_d512_tma2d_ws_keqv<3,3> 21.24 us`, `qkv_norm_rope_cache_cuda 2.44 us`, `_p10m_slot_sum 1.75 us`.
+- **Complete Live 2× H200 Progression (Waves 5 → 9, per `_p9lm` step):**
+
+| Wave | M=64 `p-all8` / `+async` | M=64 `busy_us/step` | M=32 `p-all8` / `+async` | M=32 `busy_us/step` | `start_patches/*.py` LOC |
+|---|---|---|---|---|---:|
+| Wave-5 (`215afe90`) | `7,786.8 (1.3894×)` / `7,781.5 (1.3885×)` | `7,928.9 us` | `5,465.1 (1.4582×)` / `5,442.3 (1.4521×)` | `5,397.5 us` | `4,281` |
+| Wave-6 (`1656c12a`) | `7,911.1 (1.4101×)` / `7,882.5 (1.4050×)` | `7,718.0 us` | `5,361.4 (1.4349×)` / `5,444.5 (1.4571×)` | `5,371.4 us` | `5,360` |
+| Wave-7 (`c23931c2`) | `7,821.0 (1.3848×)` / `7,909.3 (1.4005×)` | `7,449.7 us` | `5,359.1 (1.4410×)` / `5,336.6 (1.4350×)` | `5,489.6 us` | `5,909` |
+| Wave-8 (`5da36c7d`) | **`8,006.0 (1.4262×)`** / `7,962.0 (1.4184×)` | `7,257.0 us` | `5,176.6 (1.3999×)` / `5,375.5 (1.4537×)` | `5,482.7 us` | `5,210` |
+| **Wave-9 (`ab1254dc`)** | `7,912.4 (1.4204×)` / `7,858.6 (1.4108×)` | **`7,172.2 us`** | `5,444.1 (1.4574×)` / **`5,464.8 (1.4629×)`** | **`5,328.7 us`** | **`4,432`** |
+
+### 12.3 Final Wave-9 Commits, LOC Reduction & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
+- Commits on `gemma-wave4-slim` (unpushed): `6e53268c` (Wave-8 docs), `b261ac76` (decode-moe-fusion Phase 9A), `310b2603` (trainer-rocket Phase 9A, `−212` LOC), `de52a0fd` (decode-attn-cuda Phase 9A), `ab1254dc` (code-slimmer Phase 9B, `−814` LOC).
+- Exact LOC totals at `ab1254dc` vs `db5cca3` (and vs Wave-4 baseline `795c23e6`):
+  - Total repo diff: **`116 files changed, +17,391 / -140`** (**`−88.9%`** vs Wave-4 baseline `+156,878`, **`0` upstream `db5cca3` deletions**, `launch --dry-run` payload `96,016` bytes).
+  - `docker/vllm/start_patches/*.py`: **`21 files, 4,432 lines`** (**`−7,314` LOC / `−62.3%`** vs Wave-4 baseline `11,746` lines; **`−778` LOC** vs Wave-8 `5,210` lines).
+  - `halo/` diff vs `db5cca3`: **`25 files changed, +4,959 / -98`** (`−209` net insertions vs Wave-8).
+- HF uploads: `wave9-verify/decode-moe-fusion/smoke_decode_moe_w9a.log` (`@9c631587`), `wave9-verify/trainer-rocket/trainer_w9a_slim_gate.log` (`@e926dce5`), `wave9-verify/decode-attn-cuda/smoke_decode_attn_w9a.log` (`@a5d25826`), `wave9-verify/code-slimmer/smoke_phase9b.log` (`@cb97375c`), `server-ab/p-all8-wave9/server_ab_wave9_m64.log` (`@03b1cf8e`), `server-ab/p-all8-wave9/server_ab_wave9_m32.log` (`@70247c5f`).
