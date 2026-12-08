@@ -184,16 +184,11 @@ def _extract_packed_documents(
         fast = extract_packed_cu_seqlens_cuda(packed_ids, from_position_ids=False)
         if fast is not None:
             return fast
-    if batch_size == 1:
-        ids = packed_ids[0]
-        splits = (ids[1:] != ids[:-1]).nonzero(as_tuple=True)[0] + 1
-        cu = torch.cat([ids.new_zeros(1), splits, ids.new_tensor([seq_len])]).to(torch.int32)
-    else:
-        bounds = torch.ones((batch_size, seq_len), dtype=torch.bool, device=packed_ids.device)
-        bounds[:, 1:] = packed_ids[:, 1:] != packed_ids[:, :-1]
-        rows, cols = bounds.nonzero(as_tuple=True)
-        starts = (rows * seq_len + cols).to(torch.int32)
-        cu = torch.cat([starts, starts.new_tensor([batch_size * seq_len])])
+    bounds = torch.ones((batch_size, seq_len), dtype=torch.bool, device=packed_ids.device)
+    bounds[:, 1:] = packed_ids[:, 1:] != packed_ids[:, :-1]
+    rows, cols = bounds.nonzero(as_tuple=True)
+    starts = (rows * seq_len + cols).to(torch.int32)
+    cu = torch.cat([starts, starts.new_tensor([batch_size * seq_len])])
     return cu, int(cu.diff().max().item())
 
 
@@ -635,14 +630,17 @@ def flex_sliding_attention(
     per-document attention, the rest on ``sdpa``."""
     scale = query.shape[-1] ** -0.5 if scaling is None else scaling
     keqv_perm = bool(kwargs.pop("_gemma4_keqv_perm", False))
+    base_ok = (
+        query.is_cuda
+        and not dropout
+        and not kwargs.get("output_attentions", False)
+        and getattr(module, "is_causal", False)
+        and all(kwargs.get(name) is None for name in _SDPA_ONLY_KWARGS)
+    )
     if isinstance(attention_mask, _PackedCausalMask):
         packed = attention_mask
         if (
-            query.is_cuda
-            and not dropout
-            and not kwargs.get("output_attentions", False)
-            and getattr(module, "is_causal", False)
-            and all(kwargs.get(name) is None for name in _SDPA_ONLY_KWARGS)
+            base_ok
             and query.shape[0] == packed.batch_size
             and query.shape[-2] == packed.seq_len
             and key.shape[-2] == packed.seq_len
@@ -671,14 +669,7 @@ def flex_sliding_attention(
         attention_mask = packed.to_dense_bool_mask()
 
     boolean_mask = attention_mask is None or attention_mask.dtype == torch.bool
-    eligible = (
-        query.is_cuda
-        and not dropout
-        and not kwargs.get("output_attentions", False)
-        and boolean_mask
-        and getattr(module, "is_causal", False)
-        and all(kwargs.get(name) is None for name in _SDPA_ONLY_KWARGS)
-    )
+    eligible = base_ok and boolean_mask
     mem_efficient_only = (
         eligible
         and sliding_window is None

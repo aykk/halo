@@ -7,99 +7,51 @@ sync-free GPU LPT-scheduled packed documents.
 
 from __future__ import annotations
 
-import os
-import tempfile
-from pathlib import Path
-
 import torch
-from torch.utils import cpp_extension
 
 from halo.env import env_flag
 from halo.hardware import is_hopper_gpu
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None
+from halo.kernels._cuda_ext import HOPPER_WGMMA_HDR, cuda_ext_failed, load_gemma4_cuda_ext
 
 HOPPER_D512_HEAD_DIM = 512
 HOPPER_D512_ROT_DIM = 128
 _GPU_LPT_MAX_BLOCKS = 2048
-
-_wgmma_ext = None
-_wgmma_ext_failed = False
+_D512_EXT_NAME = "halo_hopper_d512_wgmma_v7"
 _bwd_streams: dict[int, torch.cuda.Stream] = {}
 
-_WGMMA_CUDA_SRC = r"""
-#include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAException.h>
-#include <cuda.h>
-#include <cuda_bf16.h>
-#include <cuda_runtime.h>
-#include <stdint.h>
-
-__device__ __forceinline__ uint32_t smem_u32(const void* p) {
-    return static_cast<uint32_t>(__cvta_generic_to_shared(p));
-}
-template <uint64_t LBO = 8>
-__device__ __forceinline__ uint64_t desc128(const void* p) {
-    uint32_t a = smem_u32(p);
-    return (uint64_t)((a >> 4) & 0x3FFF) | (LBO << 16) | ((uint64_t)64 << 32) | ((uint64_t)1 << 62);
-}
-__device__ __forceinline__ void wg_fence()  { asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory"); }
-__device__ __forceinline__ void wg_commit() { asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory"); }
+_WGMMA_CUDA_SRC = (
+    HOPPER_WGMMA_HDR
+    + r"""
 __device__ __forceinline__ void math_sync() { asm volatile("bar.sync 1, 256;\n" ::: "memory"); }
-template <int N> __device__ __forceinline__ void wg_wait() { asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory"); }
-template <int R> __device__ __forceinline__ void reg_inc() { asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;\n" :: "n"(R) : "memory"); }
-template <int R> __device__ __forceinline__ void reg_dec() { asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" :: "n"(R) : "memory"); }
-__device__ __forceinline__ void mbar_init(uint64_t* mb, int cnt) { asm volatile("mbarrier.init.shared.b64 [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(cnt)); }
-__device__ __forceinline__ void mbar_arrive(uint64_t* mb) { asm volatile("mbarrier.arrive.shared.b64 _, [%0];\n" :: "r"(smem_u32(mb))); }
-__device__ __forceinline__ void mbar_expect_tx(uint64_t* mb, uint32_t bytes) { asm volatile("mbarrier.arrive.expect_tx.shared.b64 _, [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(bytes)); }
-__device__ __forceinline__ void mbar_wait(uint64_t* mb, int phase) {
-    uint32_t a = smem_u32(mb);
-    asm volatile("{\n.reg .pred P1;\nL_W:\nmbarrier.try_wait.parity.shared.b64 P1, [%0], %1;\n@!P1 bra L_W;\n}\n" :: "r"(a), "r"(phase) : "memory");
-}
 __device__ __forceinline__ void tma_4d(void* dst, const CUtensorMap* tm, uint64_t* mb, int c0, int c1, int c2, int c3) {
     asm volatile("cp.async.bulk.tensor.4d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%3, %4, %5, %6}], [%2];\n"
         :: "r"(smem_u32(dst)), "l"(tm), "r"(smem_u32(mb)), "r"(c0), "r"(c1), "r"(c2), "r"(c3) : "memory");
 }
-__device__ __forceinline__ uint32_t pbf2(float a, float b) { __nv_bfloat162 v = __floats2bfloat162_rn(a, b); return *reinterpret_cast<const uint32_t*>(&v); }
 __device__ __forceinline__ void st_swiz64(__nv_bfloat16* s, int r, int c, uint32_t v) {
     *reinterpret_cast<uint32_t*>(s + r * 64 + (((c >> 3) ^ (r & 7)) * 8 + (c & 7))) = v;
 }
 
-#define _W16(x) "+f"(x[0]),"+f"(x[1]),"+f"(x[2]),"+f"(x[3]),"+f"(x[4]),"+f"(x[5]),"+f"(x[6]),"+f"(x[7]), \
-                "+f"(x[8]),"+f"(x[9]),"+f"(x[10]),"+f"(x[11]),"+f"(x[12]),"+f"(x[13]),"+f"(x[14]),"+f"(x[15])
-#define _W32(x) "+f"(x[0]),"+f"(x[1]),"+f"(x[2]),"+f"(x[3]),"+f"(x[4]),"+f"(x[5]),"+f"(x[6]),"+f"(x[7]), \
-                "+f"(x[8]),"+f"(x[9]),"+f"(x[10]),"+f"(x[11]),"+f"(x[12]),"+f"(x[13]),"+f"(x[14]),"+f"(x[15]), \
-                "+f"(x[16]),"+f"(x[17]),"+f"(x[18]),"+f"(x[19]),"+f"(x[20]),"+f"(x[21]),"+f"(x[22]),"+f"(x[23]), \
-                "+f"(x[24]),"+f"(x[25]),"+f"(x[26]),"+f"(x[27]),"+f"(x[28]),"+f"(x[29]),"+f"(x[30]),"+f"(x[31])
-
 __device__ __forceinline__ void mma_ss_64x64(float d[32], uint64_t a, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31}, %32, %33, 1, 1, 1, 0, 0;\n" : _W32(d) : "l"(a), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {" _A0_31 "}, %32, %33, 1, 1, 1, 0, 0;\n" : _W32(d) : "l"(a), "l"(b));
 }
 __device__ __forceinline__ void mma_ss_64x64_tb(float d[32], uint64_t a, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31}, %32, %33, 1, 1, 1, 0, 1;\n" : _W32(d) : "l"(a), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {" _A0_31 "}, %32, %33, 1, 1, 1, 0, 1;\n" : _W32(d) : "l"(a), "l"(b));
 }
 __device__ __forceinline__ void mma_ss_64x32(float d[16], uint64_t a, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n32k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15}, %16, %17, 1, 1, 1, 0, 0;\n" : _W16(d) : "l"(a), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n32k16.f32.bf16.bf16 {" _A0_15 "}, %16, %17, 1, 1, 1, 0, 0;\n" : _W16(d) : "l"(a), "l"(b));
 }
 __device__ __forceinline__ void mma_ss_64x128_tb(float d0[32], float d1[32], uint64_t a, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63}, %64, %65, 1, 1, 1, 0, 1;\n" : _W32(d0), _W32(d1) : "l"(a), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {" _A0_31 "," _A32_63 "}, %64, %65, 1, 1, 1, 0, 1;\n" : _W32(d0), _W32(d1) : "l"(a), "l"(b));
 }
 __device__ __forceinline__ void mma_ss_64x192_tb(float d0[32], float d1[32], float d2[32], uint64_t a, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n192k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63,%64,%65,%66,%67,%68,%69,%70,%71,%72,%73,%74,%75,%76,%77,%78,%79,%80,%81,%82,%83,%84,%85,%86,%87,%88,%89,%90,%91,%92,%93,%94,%95}, %96, %97, 1, 1, 1, 0, 1;\n" : _W32(d0), _W32(d1), _W32(d2) : "l"(a), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n192k16.f32.bf16.bf16 {" _A0_31 "," _A32_63 "," _A64_95 "}, %96, %97, 1, 1, 1, 0, 1;\n" : _W32(d0), _W32(d1), _W32(d2) : "l"(a), "l"(b));
 }
 __device__ __forceinline__ void mma_rs_64x64(float d[32], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31}, {%32,%33,%34,%35}, %36, 1, 1, 1, 1;\n" : _W32(d) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {" _A0_31 "}, {%32,%33,%34,%35}, %36, 1, 1, 1, 1;\n" : _W32(d) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "l"(b));
 }
 __device__ __forceinline__ void mma_rs_64x192(float d0[32], float d1[32], float d2[32], uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n192k16.f32.bf16.bf16 "
-        "{%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,"
-        "%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63,"
-        "%64,%65,%66,%67,%68,%69,%70,%71,%72,%73,%74,%75,%76,%77,%78,%79,%80,%81,%82,%83,%84,%85,%86,%87,%88,%89,%90,%91,%92,%93,%94,%95}, "
-        "{%96,%97,%98,%99}, %100, 1, 1, 1, 1;\n" : _W32(d0), _W32(d1), _W32(d2) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n192k16.f32.bf16.bf16 {" _A0_31 "," _A32_63 "," _A64_95 "}, {%96,%97,%98,%99}, %100, 1, 1, 1, 1;\n"
+        : _W32(d0), _W32(d1), _W32(d2) : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "l"(b));
 }
 template <int SA, int SB, bool KEQV_B>
 __device__ __forceinline__ void mma_ss_8x4(float acc[16], const __nv_bfloat16* sA, const __nv_bfloat16* sB) {
@@ -129,20 +81,11 @@ __device__ __forceinline__ void st_tile(float a[32], void* base, int64_t r0, int
         }
     }
 }
-
-static CUtensorMap make_tma_4d(const void* ptr, int T, int H, int tiles, int64_t st, int64_t sh, int box_rows) {
-    CUtensorMap tm{};
-    uint64_t gdim[4] = {64, (uint64_t)T, (uint64_t)tiles, (uint64_t)H};
-    uint64_t gstr[3] = {(uint64_t)(st * 2), 128ULL, (uint64_t)(sh * 2)};
+static CUtensorMap make_tma_4d(const torch::Tensor& t, int tiles, int box_rows) {
+    uint64_t gdim[4] = {64, (uint64_t)t.size(0), (uint64_t)tiles, (uint64_t)t.size(1)};
+    uint64_t gstr[3] = {(uint64_t)(t.stride(0) * 2), 128ULL, (uint64_t)(t.stride(1) * 2)};
     uint32_t bdim[4] = {64, (uint32_t)box_rows, 1, 1};
-    uint32_t estr[4] = {1, 1, 1, 1};
-    CUresult err = cuTensorMapEncodeTiled(
-        &tm, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 4, const_cast<void*>(ptr), gdim, gstr, bdim, estr,
-        CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
-        CU_TENSOR_MAP_L2_PROMOTION_L2_128B, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
-    );
-    TORCH_CHECK(err == CUDA_SUCCESS, "cuTensorMapEncodeTiled failed: ", (int)err);
-    return tm;
+    return make_tma_tiled(t.data_ptr(), 4, gdim, gstr, bdim);
 }
 
 __global__ void build_lpt_gpu_kernel(
@@ -207,8 +150,7 @@ __global__ void d512_preproc_d_kernel(const __nv_bfloat16* __restrict__ O, const
         float2 ov = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(op + c)), dv = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(dp + c));
         s += ov.x * dv.x + ov.y * dv.y;
     }
-    #pragma unroll
-    for (int off = 16; off > 0; off >>= 1) s += __shfl_xor_sync(0xffffffff, s, off);
+    s = warp_sum(s);
     if (lane == 0) D[(int64_t)hq * T + t] = s;
 }
 
@@ -261,14 +203,15 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_fwd_kernel(
             mbar_expect_tx(mb_q, 64 * 1024);
             #pragma unroll
             for (int t = 0; t < 8; ++t) tma_4d(sQ + t * 4096, &tmQ, mb_q, 0, ds + q0, t, hq);
-            int ke_ph[2] = {0, 0}, ve_ph = 0;
-            if (n_iters > 0) {
-                mbar_expect_tx(mb_kf + 0, 64 * 1024);
-                tma_4d(sK0 + 0 * 4096, &tmK, mb_kf + 0, 0, ds, 0, hk);
-                tma_4d(sK0 + 1 * 4096, &tmK, mb_kf + 0, 0, ds, 1, hk);
+            auto load_kv = [&](__nv_bfloat16* dst, uint64_t* m, int n0) {
+                mbar_expect_tx(m, 64 * 1024);
+                tma_4d(dst + 0 * 4096, &tmK, m, 0, ds + n0, 0, hk);
+                tma_4d(dst + 1 * 4096, &tmK, m, 0, ds + n0, 1, hk);
                 #pragma unroll
-                for (int t = 2; t < 8; ++t) tma_4d(sK0 + t * 4096, &tmV, mb_kf + 0, 0, ds, t, hk);
-            }
+                for (int t = 2; t < 8; ++t) tma_4d(dst + t * 4096, &tmV, m, 0, ds + n0, t, hk);
+            };
+            int ke_ph[2] = {0, 0}, ve_ph = 0;
+            if (n_iters > 0) load_kv(sK0, mb_kf + 0, 0);
             for (int it = 0; it < n_iters; ++it) {
                 int n0 = it * 64;
                 if (it > 0) { mbar_wait(mb_ve, ve_ph); ve_ph ^= 1; }
@@ -277,14 +220,9 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_fwd_kernel(
                 tma_4d(sVrot + 1 * 4096, &tmV, mb_vf, 0, ds + n0, 1, hk);
                 int nx = it + 1;
                 if (nx < n_iters) {
-                    int nst = nx & 1, nn0 = nx * 64;
+                    int nst = nx & 1;
                     if (nx >= 2) { mbar_wait(mb_ke + nst, ke_ph[nst]); ke_ph[nst] ^= 1; }
-                    auto *dst = nst ? sK1 : sK0;
-                    mbar_expect_tx(mb_kf + nst, 64 * 1024);
-                    tma_4d(dst + 0 * 4096, &tmK, mb_kf + nst, 0, ds + nn0, 0, hk);
-                    tma_4d(dst + 1 * 4096, &tmK, mb_kf + nst, 0, ds + nn0, 1, hk);
-                    #pragma unroll
-                    for (int t = 2; t < 8; ++t) tma_4d(dst + t * 4096, &tmV, mb_kf + nst, 0, ds + nn0, t, hk);
+                    load_kv(nst ? sK1 : sK0, mb_kf + nst, nx * 64);
                 }
             }
         }
@@ -332,16 +270,15 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_fwd_kernel(
             if (ca) { if (gn0 > my_gm || gn0 >= dl) v0 = -1e30f; if (gn1 > my_gm || gn1 >= dl) v1 = -1e30f; }
             s[2*j+0] = v0; s[2*j+1] = v1; rm = fmaxf(rm, fmaxf(v0, v1));
         }
-        rm = fmaxf(rm, __shfl_xor_sync(0xffffffff, rm, 1)); rm = fmaxf(rm, __shfl_xor_sync(0xffffffff, rm, 2));
+        rm = shfl4_max(rm);
         float al = exp2f(m_my - rm); m_my = rm;
         float sl = 0.0f; uint32_t pv[8];
         #pragma unroll
         for (int j = 0; j < 8; ++j) {
             float p0 = exp2f(s[2*j+0] - m_my), p1 = exp2f(s[2*j+1] - m_my);
-            sl += p0 + p1; pv[j] = pbf2(p0, p1);
+            sl += p0 + p1; pv[j] = f2_to_u1(p0, p1);
         }
-        sl += __shfl_xor_sync(0xffffffff, sl, 1); sl += __shfl_xor_sync(0xffffffff, sl, 2);
-        l_my = l_my * al + sl;
+        l_my = l_my * al + shfl4_sum(sl);
 
         math_sync();
         #pragma unroll
@@ -359,28 +296,17 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_fwd_kernel(
         }
 
         uint64_t dP = desc128<8>(sP);
-        if (wg == 0) {
-            mbar_wait(mb_vf, vf_ph); vf_ph ^= 1;
-            uint64_t dB0 = desc128<512>(sVrot), dB1 = desc128<512>(sKc + 2 * 4096);
-            wg_fence();
-            #pragma unroll
-            for (int k = 0; k < 4; ++k) {
-                mma_ss_64x128_tb(a0, a1, dP + 2 * k, dB0 + 128 * k);
-                mma_ss_64x128_tb(a2, a3, dP + 2 * k, dB1 + 128 * k);
-            }
-            wg_commit(); wg_wait<0>();
-            if (lt == 0) { mbar_arrive(mb_ke + st); mbar_arrive(mb_ve); }
-        } else {
-            uint64_t dB0 = desc128<512>(sKc + 4 * 4096), dB1 = desc128<512>(sKc + 6 * 4096);
-            wg_fence();
-            #pragma unroll
-            for (int k = 0; k < 4; ++k) {
-                mma_ss_64x128_tb(a0, a1, dP + 2 * k, dB0 + 128 * k);
-                mma_ss_64x128_tb(a2, a3, dP + 2 * k, dB1 + 128 * k);
-            }
-            wg_commit(); wg_wait<0>();
-            if (lt == 0) mbar_arrive(mb_ke + st);
+        if (wg == 0) { mbar_wait(mb_vf, vf_ph); vf_ph ^= 1; }
+        uint64_t dB0 = desc128<512>(wg == 0 ? sVrot : sKc + 4 * 4096);
+        uint64_t dB1 = desc128<512>(sKc + (wg == 0 ? 2 : 6) * 4096);
+        wg_fence();
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            mma_ss_64x128_tb(a0, a1, dP + 2 * k, dB0 + 128 * k);
+            mma_ss_64x128_tb(a2, a3, dP + 2 * k, dB1 + 128 * k);
         }
+        wg_commit(); wg_wait<0>();
+        if (lt == 0) { mbar_arrive(mb_ke + st); if (wg == 0) mbar_arrive(mb_ve); }
     }
 
     if ((lane & 3) == 0) {
@@ -390,17 +316,10 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_fwd_kernel(
     math_sync();
     float il0 = sA[r0], il1 = sA[r1];
     int64_t row0 = ((int64_t)(ds + gm0) * Hq + hq) * 512, row1 = ((int64_t)(ds + gm1) * Hq + hq) * 512;
-    if (wg == 0) {
-        st_tile<true>(a0, O, row0, row1, gm0 < dl, gm1 < dl, 0, lane, il0, il1);
-        st_tile<true>(a1, O, row0, row1, gm0 < dl, gm1 < dl, 256, lane, il0, il1);
-        st_tile<true>(a2, O, row0, row1, gm0 < dl, gm1 < dl, 128, lane, il0, il1);
-        st_tile<true>(a3, O, row0, row1, gm0 < dl, gm1 < dl, 192, lane, il0, il1);
-    } else {
-        st_tile<true>(a0, O, row0, row1, gm0 < dl, gm1 < dl, 64, lane, il0, il1);
-        st_tile<true>(a1, O, row0, row1, gm0 < dl, gm1 < dl, 320, lane, il0, il1);
-        st_tile<true>(a2, O, row0, row1, gm0 < dl, gm1 < dl, 384, lane, il0, il1);
-        st_tile<true>(a3, O, row0, row1, gm0 < dl, gm1 < dl, 448, lane, il0, il1);
-    }
+    st_tile<true>(a0, O, row0, row1, gm0 < dl, gm1 < dl, wg ? 64 : 0, lane, il0, il1);
+    st_tile<true>(a1, O, row0, row1, gm0 < dl, gm1 < dl, wg ? 320 : 256, lane, il0, il1);
+    st_tile<true>(a2, O, row0, row1, gm0 < dl, gm1 < dl, wg ? 384 : 128, lane, il0, il1);
+    st_tile<true>(a3, O, row0, row1, gm0 < dl, gm1 < dl, wg ? 448 : 192, lane, il0, il1);
 }
 
 // 3-WG Warp-Specialized (WG2 TMA producer, WG0/WG1 math) + BN=32 ST2 + mma_rs_64x64/192 BWD_DQ (0 spills).
@@ -501,7 +420,7 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_bwd_dq_kernel(
             float dp0 = (wg == 0) ? sTmpF[b + 0] : (acc[4*j + 2] - Di1), dp1 = (wg == 0) ? sTmpF[b + 1] : (acc[4*j + 3] - Di1);
             float p0 = exp2f(s0 * sl2 - my_lse), p1 = exp2f(s1 * sl2 - my_lse);
             if (ca) { if (gn0 > my_gm || gn0 >= dl) p0 = 0.0f; if (gn1 > my_gm || gn1 >= dl) p1 = 0.0f; }
-            my_ds[j] = pbf2(p0 * dp0, p1 * dp1);
+            my_ds[j] = f2_to_u1(p0 * dp0, p1 * dp1);
             sDS[wg * 512 + (lt << 2) + j] = my_ds[j];
         }
         math_sync();
@@ -654,8 +573,8 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_bwd_dkv_kernel(
                 float dp0 = (wg == 0) ? sTmpF[b] : (acc[4*j+2] - sD[c0]), dp1 = (wg == 0) ? sTmpF[b+1] : (acc[4*j+3] - sD[c0+1]);
                 float p0 = exp2f(s0 * sl2 - sL[c0]), p1 = exp2f(s1 * sl2 - sL[c0+1]);
                 if (ed) { if (my_gn > gm0 || gm0 >= dl) p0 = 0.0f; if (my_gn > gm1 || gm1 >= dl) p1 = 0.0f; }
-                pv[j] = pbf2(p0, p1);
-                dsv[j] = pbf2(p0 == 0.0f ? 0.0f : p0 * dp0 * scale, p1 == 0.0f ? 0.0f : p1 * dp1 * scale);
+                pv[j] = f2_to_u1(p0, p1);
+                dsv[j] = f2_to_u1(p0 == 0.0f ? 0.0f : p0 * dp0 * scale, p1 == 0.0f ? 0.0f : p1 * dp1 * scale);
             }
             math_sync();
             #pragma unroll
@@ -696,32 +615,25 @@ __global__ __launch_bounds__(384, 1) void d512_keqv_bwd_dkv_kernel(
     st_tile<OUT_BF16>(dv3, dVo, sl0 * 512, sl1 * 512, gn0 < dl, gn1 < dl, base_v + 128, lane, 1.0f, 1.0f);
 }
 
-constexpr int _FWD_SM = 26 * 8192 + 16384 + 1024;
-constexpr int _DQ_SM  = 224 * 1024;
-constexpr int _DKV_SM = 26 * 8192 + 16384 + 2048;
-#define _BF(x) reinterpret_cast<const __nv_bfloat16*>((x).data_ptr())
+constexpr int _FWD_SM = 26 * 8192 + 16384 + 1024, _DQ_SM = 224 * 1024, _DKV_SM = 26 * 8192 + 16384 + 2048;
 #define _I32(x) (x).data_ptr<int32_t>()
-#define _STRM at::cuda::getCurrentCUDAStream().stream()
 
 void init_smem() {
-    cudaFuncSetAttribute(d512_keqv_fwd_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, _FWD_SM);
-    cudaFuncSetAttribute(d512_keqv_bwd_dq_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, _DQ_SM);
-    cudaFuncSetAttribute(d512_keqv_bwd_dkv_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _DKV_SM);
-    cudaFuncSetAttribute(d512_keqv_bwd_dkv_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _DKV_SM);
+    auto set = [](auto fn, int sm) { cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, sm); };
+    set(d512_keqv_fwd_kernel, _FWD_SM); set(d512_keqv_bwd_dq_kernel, _DQ_SM);
+    set(d512_keqv_bwd_dkv_kernel<true>, _DKV_SM); set(d512_keqv_bwd_dkv_kernel<false>, _DKV_SM);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 void build_lpt_gpu(torch::Tensor cu, int max_blks, torch::Tensor qd, torch::Tensor ql, torch::Tensor kd, torch::Tensor kl) {
-    int p2 = 1;
-    while (p2 < max_blks) p2 <<= 1;
+    int p2 = 1; while (p2 < max_blks) p2 <<= 1;
     build_lpt_gpu_kernel<<<1, 256, p2 * sizeof(uint64_t), _STRM>>>(_I32(cu), cu.size(0) - 1, max_blks, _I32(qd), _I32(ql), _I32(kd), _I32(kl));
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 void fwd_keqv(torch::Tensor Q, torch::Tensor K, torch::Tensor V, torch::Tensor O, torch::Tensor LSE, torch::Tensor cu, torch::Tensor qd, torch::Tensor ql, double scale) {
     int T = Q.size(0), Hq = Q.size(1), Hk = K.size(1);
-    auto tmQ = make_tma_4d(Q.data_ptr(), T, Hq, 8, Q.stride(0), Q.stride(1), 64);
-    auto tmK = make_tma_4d(K.data_ptr(), T, Hk, 2, K.stride(0), K.stride(1), 64);
-    auto tmV = make_tma_4d(V.data_ptr(), T, Hk, 8, V.stride(0), V.stride(1), 64);
-    d512_keqv_fwd_kernel<<<dim3(qd.size(0), Hq), 384, _FWD_SM, _STRM>>>(tmQ, tmK, tmV, reinterpret_cast<__nv_bfloat16*>(O.data_ptr()), LSE.data_ptr<float>(), _I32(cu), _I32(qd), _I32(ql), T, Hq, Hq / Hk, (float)scale);
+    d512_keqv_fwd_kernel<<<dim3(qd.size(0), Hq), 384, _FWD_SM, _STRM>>>(
+        make_tma_4d(Q, 8, 64), make_tma_4d(K, 2, 64), make_tma_4d(V, 8, 64),
+        _BFM(O), LSE.data_ptr<float>(), _I32(cu), _I32(qd), _I32(ql), T, Hq, Hq / Hk, (float)scale);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 void preproc_d(torch::Tensor O, torch::Tensor dO, torch::Tensor D) {
@@ -730,28 +642,27 @@ void preproc_d(torch::Tensor O, torch::Tensor dO, torch::Tensor D) {
 }
 void bwd_dq_keqv(torch::Tensor Q, torch::Tensor K, torch::Tensor V, torch::Tensor dO, torch::Tensor dQ, torch::Tensor LSE, torch::Tensor Dp, torch::Tensor cu, torch::Tensor qd, torch::Tensor ql, double scale) {
     int T = Q.size(0), Hq = Q.size(1), Hk = K.size(1);
-    auto tmQ = make_tma_4d(Q.data_ptr(), T, Hq, 8, Q.stride(0), Q.stride(1), 64);
-    auto tmDO = make_tma_4d(dO.data_ptr(), T, Hq, 8, dO.stride(0), dO.stride(1), 64);
-    auto tmK32 = make_tma_4d(K.data_ptr(), T, Hk, 2, K.stride(0), K.stride(1), 32);
-    auto tmV32 = make_tma_4d(V.data_ptr(), T, Hk, 8, V.stride(0), V.stride(1), 32);
-    d512_keqv_bwd_dq_kernel<<<dim3(qd.size(0), Hq), 384, _DQ_SM, _STRM>>>(tmQ, tmDO, tmK32, tmV32, reinterpret_cast<__nv_bfloat16*>(dQ.data_ptr()), LSE.data_ptr<float>(), Dp.data_ptr<float>(), _I32(cu), _I32(qd), _I32(ql), T, Hq, Hq / Hk, (float)scale);
+    d512_keqv_bwd_dq_kernel<<<dim3(qd.size(0), Hq), 384, _DQ_SM, _STRM>>>(
+        make_tma_4d(Q, 8, 64), make_tma_4d(dO, 8, 64), make_tma_4d(K, 2, 32), make_tma_4d(V, 8, 32),
+        _BFM(dQ), LSE.data_ptr<float>(), Dp.data_ptr<float>(), _I32(cu), _I32(qd), _I32(ql), T, Hq, Hq / Hk, (float)scale);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 void bwd_dkv_keqv(torch::Tensor Q, torch::Tensor K, torch::Tensor V, torch::Tensor dO, torch::Tensor dK, torch::Tensor dV, torch::Tensor LSE, torch::Tensor Dp, torch::Tensor cu, torch::Tensor kd, torch::Tensor kl, int splits, double scale) {
     int T = Q.size(0), Hq = Q.size(1), Hk = K.size(1), group = Hq / Hk;
-    auto tmQ = make_tma_4d(Q.data_ptr(), T, Hq, 8, Q.stride(0), Q.stride(1), 64);
-    auto tmK = make_tma_4d(K.data_ptr(), T, Hk, 2, K.stride(0), K.stride(1), 64);
-    auto tmV = make_tma_4d(V.data_ptr(), T, Hk, 8, V.stride(0), V.stride(1), 64);
-    auto tmDO = make_tma_4d(dO.data_ptr(), T, Hq, 8, dO.stride(0), dO.stride(1), 64);
-    if (splits == 1) d512_keqv_bwd_dkv_kernel<true><<<dim3(kd.size(0), Hk * splits), 384, _DKV_SM, _STRM>>>(tmQ, tmK, tmV, tmDO, dK.data_ptr(), dV.data_ptr(), LSE.data_ptr<float>(), Dp.data_ptr<float>(), _I32(cu), _I32(kd), _I32(kl), T, Hk, group, splits, group / splits, (float)scale);
-    else             d512_keqv_bwd_dkv_kernel<false><<<dim3(kd.size(0), Hk * splits), 384, _DKV_SM, _STRM>>>(tmQ, tmK, tmV, tmDO, dK.data_ptr(), dV.data_ptr(), LSE.data_ptr<float>(), Dp.data_ptr<float>(), _I32(cu), _I32(kd), _I32(kl), T, Hk, group, splits, group / splits, (float)scale);
+    auto launch = [&](auto bf16_tag) {
+        d512_keqv_bwd_dkv_kernel<decltype(bf16_tag)::value><<<dim3(kd.size(0), Hk * splits), 384, _DKV_SM, _STRM>>>(
+            make_tma_4d(Q, 8, 64), make_tma_4d(K, 2, 64), make_tma_4d(V, 8, 64), make_tma_4d(dO, 8, 64),
+            dK.data_ptr(), dV.data_ptr(), LSE.data_ptr<float>(), Dp.data_ptr<float>(),
+            _I32(cu), _I32(kd), _I32(kl), T, Hk, group, splits, group / splits, (float)scale);
+    };
+    (splits == 1) ? launch(std::true_type{}) : launch(std::false_type{});
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 void reduce_splits(torch::Tensor PK, torch::Tensor PV, torch::Tensor OK, torch::Tensor OV) {
     int sp = PK.size(0);
     int64_t nk4 = OK.numel() / 4, nv4 = OV.numel() / 4;
-    d512_reduce_splits_kernel<<<(nk4 + 255) / 256, 256, 0, _STRM>>>(PK.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(OK.data_ptr()), nk4, sp);
-    d512_reduce_splits_kernel<<<(nv4 + 255) / 256, 256, 0, _STRM>>>(PV.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(OV.data_ptr()), nv4, sp);
+    d512_reduce_splits_kernel<<<(nk4 + 255) / 256, 256, 0, _STRM>>>(PK.data_ptr<float>(), _BFM(OK), nk4, sp);
+    d512_reduce_splits_kernel<<<(nv4 + 255) / 256, 256, 0, _STRM>>>(PV.data_ptr<float>(), _BFM(OV), nv4, sp);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -760,47 +671,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("reduce_splits", &reduce_splits);
 }
 """
+)
 
 
 def _get_wgmma_ext():
-    global _wgmma_ext, _wgmma_ext_failed
-    if not env_flag("HALO_GEMMA4_KERNELS", True):
-        return None
-    if _wgmma_ext is not None:
-        return _wgmma_ext
-    if _wgmma_ext_failed or not is_hopper_gpu():
-        _wgmma_ext_failed = True
-        return None
-    try:
-        build_dir = Path(tempfile.gettempdir()) / "halo_hopper_d512_wgmma_v6"
-        build_dir.mkdir(parents=True, exist_ok=True)
-        prev = os.environ.get("TORCH_CUDA_ARCH_LIST")
-        with open(build_dir / ".build.lock", "w") as lf:
-            if fcntl is not None:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
-                ext = cpp_extension.load_inline(
-                    name="halo_hopper_d512_wgmma_v6",
-                    cpp_sources="",
-                    cuda_sources=_WGMMA_CUDA_SRC,
-                    build_directory=str(build_dir),
-                    extra_cuda_cflags=["-O3", "--use_fast_math", "--expt-relaxed-constexpr"],
-                    extra_ldflags=["-lcuda"],
-                    verbose=False,
-                )
-                ext.init_smem()
-                _wgmma_ext = ext
-            finally:
-                os.environ.pop("TORCH_CUDA_ARCH_LIST", None) if prev is None else os.environ.__setitem__(
-                    "TORCH_CUDA_ARCH_LIST", prev
-                )
-                if fcntl is not None:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-        return _wgmma_ext
-    except Exception:
-        _wgmma_ext_failed = True
-        return None
+    return load_gemma4_cuda_ext(_D512_EXT_NAME, _WGMMA_CUDA_SRC, hopper_only=True, init_fn="init_smem")
 
 
 def _cached_lpt_table(
@@ -901,21 +776,19 @@ class _HopperD512KeqvAttention(torch.autograd.Function):
         overlap = need_q and need_kv and not torch.cuda.is_current_stream_capturing()
         aux_stream = None
         dq3 = None
-        if overlap:
-            cur_stream = torch.cuda.current_stream(dev)
-            aux_stream = _bwd_streams.get(dev.index)
-            if aux_stream is None:
-                aux_stream = torch.cuda.Stream(device=dev)
-                _bwd_streams[dev.index] = aux_stream
-            aux_stream.wait_stream(cur_stream)
-            with torch.cuda.stream(aux_stream):
-                dq3 = torch.empty((total, h, 512), device=dev, dtype=torch.bfloat16)
-                ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd_ql[0], qd_ql[1], scale)
-            for t in (q3, k3, v3, do3, lse, delta, cu, qd_ql[0], qd_ql[1], dq3):
-                t.record_stream(aux_stream)
-        elif need_q:
+        if need_q:
             dq3 = torch.empty((total, h, 512), device=dev, dtype=torch.bfloat16)
-            ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd_ql[0], qd_ql[1], scale)
+            if overlap:
+                cur_stream = torch.cuda.current_stream(dev)
+                if (aux_stream := _bwd_streams.get(dev.index)) is None:
+                    aux_stream = _bwd_streams[dev.index] = torch.cuda.Stream(device=dev)
+                aux_stream.wait_stream(cur_stream)
+                with torch.cuda.stream(aux_stream):
+                    ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd_ql[0], qd_ql[1], scale)
+                for t in (q3, k3, v3, do3, lse, delta, cu, qd_ql[0], qd_ql[1], dq3):
+                    t.record_stream(aux_stream)
+            else:
+                ext.bwd_dq_keqv(q3, k3, v3, do3, dq3, lse, delta, cu, qd_ql[0], qd_ql[1], scale)
         if need_kv:
             grp = h // hk
             sp = 4 if grp % 4 == 0 else (2 if grp % 2 == 0 else 1)
@@ -946,7 +819,7 @@ def supports_hopper_d512_attention(
         keqv_perm
         and is_hopper_gpu()
         and env_flag("HALO_GEMMA4_KERNELS", True)
-        and not _wgmma_ext_failed
+        and not cuda_ext_failed(_D512_EXT_NAME)
         and query.is_cuda
         and query.dtype == key.dtype == value.dtype == torch.bfloat16
         and query.shape[-1] == value.shape[-1] == HOPPER_D512_HEAD_DIM

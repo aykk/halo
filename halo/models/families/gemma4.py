@@ -62,7 +62,12 @@ def _has_scale(norm: torch.nn.Module) -> bool:
 
 
 def _bf16_cuda(x: torch.Tensor) -> bool:
-    return x.is_cuda and x.dtype == torch.bfloat16 and not torch.is_autocast_enabled("cuda")
+    return (
+        isinstance(x, torch.Tensor)
+        and x.is_cuda
+        and x.dtype == torch.bfloat16
+        and not torch.is_autocast_enabled("cuda")
+    )
 
 
 class _MultiLinear(torch.autograd.Function):
@@ -221,7 +226,7 @@ def _can_run_fused_mlp(self, x: torch.Tensor) -> bool:
 
 
 def _can_run_fused_router(self, x: torch.Tensor) -> bool:
-    return x is getattr(_PRE_SCALED_ROUTER_INPUT, "tensor", None) or _bf16_cuda(x)
+    return (x is not None and x is getattr(_PRE_SCALED_ROUTER_INPUT, "tensor", None)) or _bf16_cuda(x)
 
 
 def _can_fuse_router_prenorm(self, x: torch.Tensor, eps: float) -> bool:
@@ -431,22 +436,8 @@ def _patch_text_model_packed_masks() -> None:
     stock = owner.forward
     if getattr(stock, _PATCHED_ATTR, False):
         return
-    expected = (
-        "self",
-        "input_ids",
-        "attention_mask",
-        "position_ids",
-        "cache",
-        "inputs_embeds",
-        "per_layer_inputs",
-        "use_cache",
-        "logits_to_keep",
-        "kwargs",
-    )
-    verify_upstream_parameters(stock, expected, "apply_gemma4_patches")
 
-    @functools.wraps(stock)
-    def forward(
+    def _packed_forward(
         self,
         input_ids=None,
         attention_mask=None,
@@ -503,6 +494,8 @@ def _patch_text_model_packed_masks() -> None:
             **kwargs,
         )
 
+    verify_upstream_parameters(stock, tuple(inspect.signature(_packed_forward).parameters), "apply_gemma4_patches")
+    forward = functools.wraps(stock)(_packed_forward)
     setattr(forward, _PATCHED_ATTR, True)
     patch_layer_forward(owner, forward)
     if is_global_main_process():
@@ -585,6 +578,10 @@ def gemma4_kernels_enabled() -> bool:
     return env_flag("HALO_GEMMA4_KERNELS", True)
 
 
+def _arg(args: tuple, kwargs: dict, idx: int, name: str):
+    return args[idx] if len(args) > idx else kwargs.get(name)
+
+
 def apply_gemma4_patches() -> None:
     if not gemma4_kernels_enabled():
         return
@@ -595,7 +592,7 @@ def apply_gemma4_patches() -> None:
             gemma4_modeling.Gemma4RMSNorm,
             ("self", "hidden_states"),
             _gemma4_rmsnorm_forward,
-            lambda s, a, kw: _can_run_fused_rmsnorm(s, a[0] if a else kw["hidden_states"]),
+            lambda s, a, kw: _can_run_fused_rmsnorm(s, _arg(a, kw, 0, "hidden_states")),
             "Patched Gemma4RMSNorm.forward",
         ),
         (
@@ -604,10 +601,8 @@ def apply_gemma4_patches() -> None:
             _gemma4_attention_forward,
             lambda s, a, kw: _can_run_fused_attention(
                 s,
-                a[0] if a else kw["hidden_states"],
-                (a[4] if len(a) > 4 else kw.get("cache"))
-                if (len(a) > 4 or kw.get("cache") is not None)
-                else kw.get("past_key_values"),
+                _arg(a, kw, 0, "hidden_states"),
+                _arg(a, kw, 4, "cache") if (len(a) > 4 or kw.get("cache") is not None) else kw.get("past_key_values"),
             ),
             "Patched Gemma4TextAttention.forward",
         ),
@@ -615,21 +610,21 @@ def apply_gemma4_patches() -> None:
             gemma4_modeling.Gemma4TextMLP,
             ("self", "x"),
             _gemma4_mlp_forward,
-            lambda s, a, kw: _can_run_fused_mlp(s, a[0] if a else kw["x"]),
+            lambda s, a, kw: _can_run_fused_mlp(s, _arg(a, kw, 0, "x")),
             "Patched Gemma4TextMLP.forward",
         ),
         (
             gemma4_modeling.Gemma4TextRouter,
             ("self", "hidden_states"),
             _gemma4_router_forward,
-            lambda s, a, kw: _can_run_fused_router(s, a[0] if a else kw["hidden_states"]),
+            lambda s, a, kw: _can_run_fused_router(s, _arg(a, kw, 0, "hidden_states")),
             "Patched Gemma4TextRouter.forward",
         ),
         (
             gemma4_modeling.Gemma4TextDecoderLayer,
             dec_p,
             _gemma4_decoder_layer_forward,
-            lambda s, a, kw: _can_run_fused_decoder_layer(s, a[0] if a else kw["hidden_states"]),
+            lambda s, a, kw: _can_run_fused_decoder_layer(s, _arg(a, kw, 0, "hidden_states")),
             "Patched Gemma4TextDecoderLayer.forward",
         ),
         (
@@ -637,10 +632,7 @@ def apply_gemma4_patches() -> None:
             ("self", "x", "position_ids", "layer_type"),
             _gemma4_rotary_forward,
             lambda s, a, kw: _can_run_fused_rotary(
-                s,
-                a[0] if len(a) > 0 else kw.get("x"),
-                a[1] if len(a) > 1 else kw.get("position_ids"),
-                a[2] if len(a) > 2 else kw.get("layer_type"),
+                s, _arg(a, kw, 0, "x"), _arg(a, kw, 1, "position_ids"), _arg(a, kw, 2, "layer_type")
             ),
             "Patched Gemma4TextRotaryEmbedding.forward",
         ),

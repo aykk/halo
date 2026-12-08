@@ -4,23 +4,13 @@ one ``log Z`` (a sampled token and its candidates). A LoRA adapter's delta joins
 
 from __future__ import annotations
 
-import os
-import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 
 import torch
-from torch.utils import cpp_extension
 
-from halo.env import env_flag
-from halo.hardware import is_hopper_gpu
+from halo.kernels._cuda_ext import HOPPER_WGMMA_HDR, load_gemma4_cuda_ext
 from halo.kernels.fp32_matmul import gemm_dtype, mm_fp32
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None
 
 # The working set is a few [seq, vocab] fp32 tiles (4096 × 16384 × 4 B = 256 MiB each); tiles sized well below this
 # leave the sweep launch-bound on large-vocabulary models.
@@ -30,73 +20,28 @@ VOCAB_TILE = 16384
 # Hopper SM90a ping-pong WGMMA sweep tiles: vchunk=65536 saturates 670+ TF forward; direct bf16 grad_weight caps
 # gl_buf at <=1 GiB (vtile=65536 for N<=8192, 32768 for N<=16384).
 _HOPPER_FWD_VCHUNK, _HOPPER_BWD_DIRECT_SEQ, _HOPPER_BWD_SEQ_TILE = 65536, 16384, 8192
+_HEAD_EXT_NAME = "halo_head_logprobs_hopper_v3"
 
-_head_hopper_ext = None
-_head_hopper_ext_failed = False
-
-_HEAD_HOPPER_CUDA_SRC = r"""
-#include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAException.h>
-#include <cuda.h>
-#include <cuda_bf16.h>
-#include <cuda_runtime.h>
-#include <stdint.h>
-
-__device__ __forceinline__ uint32_t smem_u32(const void* p) { return static_cast<uint32_t>(__cvta_generic_to_shared(p)); }
-__device__ __forceinline__ uint64_t desc128(const void* p) {
-    uint32_t a = smem_u32(p);
-    return (uint64_t)((a >> 4) & 0x3FFF) | ((uint64_t)8 << 16) | ((uint64_t)64 << 32) | ((uint64_t)1 << 62);
-}
-__device__ __forceinline__ void wg_fence()  { asm volatile("wgmma.fence.sync.aligned;\n" ::: "memory"); }
-__device__ __forceinline__ void wg_commit() { asm volatile("wgmma.commit_group.sync.aligned;\n" ::: "memory"); }
-template <int N> __device__ __forceinline__ void wg_wait() { asm volatile("wgmma.wait_group.sync.aligned %0;\n" :: "n"(N) : "memory"); }
-template <int R> __device__ __forceinline__ void reg_inc() { asm volatile("setmaxnreg.inc.sync.aligned.u32 %0;\n" :: "n"(R) : "memory"); }
-template <int R> __device__ __forceinline__ void reg_dec() { asm volatile("setmaxnreg.dec.sync.aligned.u32 %0;\n" :: "n"(R) : "memory"); }
-__device__ __forceinline__ void mbar_init(uint64_t* mb, int cnt) { asm volatile("mbarrier.init.shared.b64 [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(cnt)); }
-__device__ __forceinline__ void mbar_arrive(uint64_t* mb) { asm volatile("mbarrier.arrive.shared.b64 _, [%0];\n" :: "r"(smem_u32(mb))); }
-__device__ __forceinline__ void mbar_expect_tx(uint64_t* mb, uint32_t bytes) { asm volatile("mbarrier.arrive.expect_tx.shared.b64 _, [%0], %1;\n" :: "r"(smem_u32(mb)), "r"(bytes)); }
-__device__ __forceinline__ void mbar_wait(uint64_t* mb, int phase) {
-    uint32_t a = smem_u32(mb);
-    asm volatile("{\n.reg .pred P1;\nL_W:\nmbarrier.try_wait.parity.shared.b64 P1, [%0], %1;\n@!P1 bra L_W;\n}\n" :: "r"(a), "r"(phase) : "memory");
-}
+_HEAD_HOPPER_CUDA_SRC = (
+    HOPPER_WGMMA_HDR
+    + r"""
 __device__ __forceinline__ void tma_3d(void* dst, const CUtensorMap* tm, uint64_t* mb, int c0, int c1, int c2) {
     asm volatile("cp.async.bulk.tensor.3d.shared::cluster.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%3, %4, %5}], [%2];\n"
         :: "r"(smem_u32(dst)), "l"(tm), "r"(smem_u32(mb)), "r"(c0), "r"(c1), "r"(c2) : "memory");
 }
-
-#define _W32(x) "+f"(x[0]),"+f"(x[1]),"+f"(x[2]),"+f"(x[3]),"+f"(x[4]),"+f"(x[5]),"+f"(x[6]),"+f"(x[7]), \
-                "+f"(x[8]),"+f"(x[9]),"+f"(x[10]),"+f"(x[11]),"+f"(x[12]),"+f"(x[13]),"+f"(x[14]),"+f"(x[15]), \
-                "+f"(x[16]),"+f"(x[17]),"+f"(x[18]),"+f"(x[19]),"+f"(x[20]),"+f"(x[21]),"+f"(x[22]),"+f"(x[23]), \
-                "+f"(x[24]),"+f"(x[25]),"+f"(x[26]),"+f"(x[27]),"+f"(x[28]),"+f"(x[29]),"+f"(x[30]),"+f"(x[31])
-
 __device__ __forceinline__ void mma_ss_64x256_nn(float d0[32], float d1[32], float d2[32], float d3[32], uint64_t a, uint64_t b) {
-    asm volatile("wgmma.mma_async.sync.aligned.m64n256k16.f32.bf16.bf16 "
-        "{%0,%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12,%13,%14,%15,%16,%17,%18,%19,%20,%21,%22,%23,%24,%25,%26,%27,%28,%29,%30,%31,"
-        "%32,%33,%34,%35,%36,%37,%38,%39,%40,%41,%42,%43,%44,%45,%46,%47,%48,%49,%50,%51,%52,%53,%54,%55,%56,%57,%58,%59,%60,%61,%62,%63,"
-        "%64,%65,%66,%67,%68,%69,%70,%71,%72,%73,%74,%75,%76,%77,%78,%79,%80,%81,%82,%83,%84,%85,%86,%87,%88,%89,%90,%91,%92,%93,%94,%95,"
-        "%96,%97,%98,%99,%100,%101,%102,%103,%104,%105,%106,%107,%108,%109,%110,%111,%112,%113,%114,%115,%116,%117,%118,%119,%120,%121,%122,%123,%124,%125,%126,%127}, "
-        "%128, %129, 1, 1, 1, 0, 0;\n" : _W32(d0), _W32(d1), _W32(d2), _W32(d3) : "l"(a), "l"(b));
+    asm volatile("wgmma.mma_async.sync.aligned.m64n256k16.f32.bf16.bf16 {" _A0_31 "," _A32_63 "," _A64_95 "," _A96_127 "}, %128, %129, 1, 1, 1, 0, 0;\n"
+        : _W32(d0), _W32(d1), _W32(d2), _W32(d3) : "l"(a), "l"(b));
 }
 // Branchless FP32 exact tanh: 1 - 2 / (1 + exp2f(min(raw * (2*LOG2E/softcap), 80.0f))), err <= 2.4e-7 across (-inf, +inf).
 __device__ __forceinline__ float exact_tanh_fast_f32(float raw, float c_exp) {
     float e = exp2f(fminf(raw * c_exp, 80.0f));
     return 1.0f - __fdividef(2.0f, 1.0f + e);
 }
-
 static CUtensorMap make_tma_3d(const void* ptr, int R, int K, int64_t row_stride, int box_rows) {
-    CUtensorMap tm{};
-    uint64_t gdim[3] = {64, (uint64_t)R, (uint64_t)(K / 64)};
-    uint64_t gstr[2] = {(uint64_t)(row_stride * 2), 128ULL};
+    uint64_t gdim[3] = {64, (uint64_t)R, (uint64_t)(K / 64)}, gstr[2] = {(uint64_t)(row_stride * 2), 128ULL};
     uint32_t bdim[3] = {64, (uint32_t)box_rows, 1};
-    uint32_t estr[3] = {1, 1, 1};
-    CUresult err = cuTensorMapEncodeTiled(
-        &tm, CU_TENSOR_MAP_DATA_TYPE_BFLOAT16, 3, const_cast<void*>(ptr), gdim, gstr, bdim, estr,
-        CU_TENSOR_MAP_INTERLEAVE_NONE, CU_TENSOR_MAP_SWIZZLE_128B,
-        CU_TENSOR_MAP_L2_PROMOTION_L2_128B, CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE
-    );
-    TORCH_CHECK(err == CUDA_SUCCESS, "cuTensorMapEncodeTiled failed: ", (int)err);
-    return tm;
+    return make_tma_tiled(ptr, 3, gdim, gstr, bdim);
 }
 
 constexpr int _PP_ST5 = 5;
@@ -159,15 +104,6 @@ __device__ __forceinline__ void pp_wgmma_tile(
     if (lt == 0) mbar_arrive(mb_turn + (wg ^ 1));
     if (k_tiles >= 2) { wg_wait<1>(); rel(st_m2); }
     wg_wait<0>(); rel(st_m1);
-}
-
-__device__ __forceinline__ float shfl4_max(float v) {
-    v = fmaxf(v, __shfl_xor_sync(0xffffffff, v, 1));
-    return fmaxf(v, __shfl_xor_sync(0xffffffff, v, 2));
-}
-__device__ __forceinline__ float shfl4_sum(float v) {
-    v += __shfl_xor_sync(0xffffffff, v, 1);
-    return v + __shfl_xor_sync(0xffffffff, v, 2);
 }
 
 template <bool HAS_CAP, bool ENTROPY>
@@ -408,12 +344,10 @@ __global__ void head_fwd_reduce_chunks_kernel(
 constexpr int _PP_SM = 202 * 1024;
 
 void init_smem() {
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<true, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<true, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<false, true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
-    cudaFuncSetAttribute(head_fwd_pp256_kernel<false, false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
-    cudaFuncSetAttribute(head_bwd_pp256_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
-    cudaFuncSetAttribute(head_bwd_pp256_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM);
+    auto set = [](auto fn) { cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, _PP_SM); };
+    set(head_fwd_pp256_kernel<true, true>); set(head_fwd_pp256_kernel<true, false>);
+    set(head_fwd_pp256_kernel<false, true>); set(head_fwd_pp256_kernel<false, false>);
+    set(head_bwd_pp256_kernel<true>); set(head_bwd_pp256_kernel<false>);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -421,28 +355,25 @@ std::vector<torch::Tensor> head_fwd_pp(
     torch::Tensor H, torch::Tensor W, torch::Tensor targets,
     int vchunk, double inv_t, bool has_cap, double softcap, bool do_ent
 ) {
-    int N = H.size(0), K = H.size(1), V = W.size(0);
-    int n_vchunks = (V + vchunk - 1) / vchunk;
+    int N = H.size(0), K = H.size(1), V = W.size(0), n_vchunks = (V + vchunk - 1) / vchunk;
     auto o_f = H.options().dtype(torch::kFloat32);
     auto c_max = torch::empty({n_vchunks, N}, o_f), c_sum = torch::empty({n_vchunks, N}, o_f);
     auto c_sumz = do_ent ? torch::empty({n_vchunks, N}, o_f) : torch::empty({0}, o_f);
-    auto tlogit = torch::zeros({N}, o_f);
-    auto out_lp = torch::empty({N}, o_f), out_lz = torch::empty({N}, o_f);
+    auto tlogit = torch::zeros({N}, o_f), out_lp = torch::empty({N}, o_f), out_lz = torch::empty({N}, o_f);
     auto out_ent = do_ent ? torch::empty({N}, o_f) : torch::zeros({N}, o_f);
     float inv_cap = has_cap ? (float)(1.0 / softcap) : 0.0f;
-    auto stream = at::cuda::getCurrentCUDAStream();
     int grid = min(132, ((N + 127) >> 7) * n_vchunks);
-    CUtensorMap tmH64 = make_tma_3d(H.data_ptr(), N, K, K, 64);
-    CUtensorMap tmW128 = make_tma_3d(W.data_ptr(), V, K, K, 128);
-    if (has_cap && do_ent)
-        head_fwd_pp256_kernel<true, true><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
-    else if (has_cap)
-        head_fwd_pp256_kernel<true, false><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
-    else if (do_ent)
-        head_fwd_pp256_kernel<false, true><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
-    else
-        head_fwd_pp256_kernel<false, false><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
-    head_fwd_reduce_chunks_kernel<<<(N + 255) / 256, 256, 0, stream>>>(
+    CUtensorMap tmH64 = make_tma_3d(H.data_ptr(), N, K, K, 64), tmW128 = make_tma_3d(W.data_ptr(), V, K, K, 128);
+    auto launch = [&](auto cap, auto ent) {
+        head_fwd_pp256_kernel<decltype(cap)::value, decltype(ent)::value><<<grid, 384, _PP_SM, _STRM>>>(
+            tmH64, tmW128, targets.data_ptr<int64_t>(), c_max.data_ptr<float>(), c_sum.data_ptr<float>(),
+            c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(), N, V, K, vchunk, n_vchunks, (float)inv_t, inv_cap, (float)softcap);
+    };
+    if (has_cap && do_ent) launch(std::true_type{}, std::true_type{});
+    else if (has_cap)      launch(std::true_type{}, std::false_type{});
+    else if (do_ent)       launch(std::false_type{}, std::true_type{});
+    else                   launch(std::false_type{}, std::false_type{});
+    head_fwd_reduce_chunks_kernel<<<(N + 255) / 256, 256, 0, _STRM>>>(
         c_max.data_ptr<float>(), c_sum.data_ptr<float>(), c_sumz.data_ptr<float>(), tlogit.data_ptr<float>(),
         out_lp.data_ptr<float>(), out_lz.data_ptr<float>(), out_ent.data_ptr<float>(), N, n_vchunks, do_ent);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -456,64 +387,26 @@ void head_bwd_pp(
 ) {
     int N = H.size(0), K = H.size(1), VW = W_tile.size(0);
     float inv_cap = has_cap ? (float)(1.0 / softcap) : 0.0f;
-    auto stream = at::cuda::getCurrentCUDAStream();
     int grid = min(132, ((N + 127) >> 7) * ((VW + 255) >> 8));
-    CUtensorMap tmH64 = make_tma_3d(H.data_ptr(), N, K, K, 64);
-    CUtensorMap tmW128 = make_tma_3d(W_tile.data_ptr(), VW, K, K, 128);
-    if (has_cap)
-        head_bwd_pp256_kernel<true><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(gl_out.data_ptr()), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
-    else
-        head_bwd_pp256_kernel<false><<<grid, 384, _PP_SM, stream>>>(tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(), reinterpret_cast<__nv_bfloat16*>(gl_out.data_ptr()), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
+    CUtensorMap tmH64 = make_tma_3d(H.data_ptr(), N, K, K, 64), tmW128 = make_tma_3d(W_tile.data_ptr(), VW, K, K, 128);
+    auto launch = [&](auto cap) {
+        head_bwd_pp256_kernel<decltype(cap)::value><<<grid, 384, _PP_SM, _STRM>>>(
+            tmH64, tmW128, targets.data_ptr<int64_t>(), log_z.data_ptr<float>(), grad_lp.data_ptr<float>(),
+            _BFM(gl_out), N, VW, K, v0, gl_out.stride(0), (float)inv_t, inv_cap, (float)softcap);
+    };
+    has_cap ? launch(std::true_type{}) : launch(std::false_type{});
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.def("init_smem", &init_smem);
-    m.def("head_fwd_pp", &head_fwd_pp);
-    m.def("head_bwd_pp", &head_bwd_pp);
+    m.def("init_smem", &init_smem); m.def("head_fwd_pp", &head_fwd_pp); m.def("head_bwd_pp", &head_bwd_pp);
 }
 """
+)
 
 
 def _get_head_hopper_ext():
-    global _head_hopper_ext, _head_hopper_ext_failed
-    if not env_flag("HALO_GEMMA4_KERNELS", True):
-        return None
-    if _head_hopper_ext is not None:
-        return _head_hopper_ext
-    if _head_hopper_ext_failed or not is_hopper_gpu():
-        _head_hopper_ext_failed = True
-        return None
-    try:
-        build_dir = Path(tempfile.gettempdir()) / "halo_head_logprobs_hopper_v2"
-        build_dir.mkdir(parents=True, exist_ok=True)
-        prev = os.environ.get("TORCH_CUDA_ARCH_LIST")
-        with open(build_dir / ".build.lock", "w") as lf:
-            if fcntl is not None:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                os.environ["TORCH_CUDA_ARCH_LIST"] = "9.0a"
-                ext = cpp_extension.load_inline(
-                    name="halo_head_logprobs_hopper_v2",
-                    cpp_sources="",
-                    cuda_sources=_HEAD_HOPPER_CUDA_SRC,
-                    build_directory=str(build_dir),
-                    extra_cuda_cflags=["-O3", "--use_fast_math", "--expt-relaxed-constexpr"],
-                    extra_ldflags=["-lcuda"],
-                    verbose=False,
-                )
-                ext.init_smem()
-                _head_hopper_ext = ext
-            finally:
-                os.environ.pop("TORCH_CUDA_ARCH_LIST", None) if prev is None else os.environ.__setitem__(
-                    "TORCH_CUDA_ARCH_LIST", prev
-                )
-                if fcntl is not None:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-        return _head_hopper_ext
-    except Exception:
-        _head_hopper_ext_failed = True
-        return None
+    return load_gemma4_cuda_ext(_HEAD_EXT_NAME, _HEAD_HOPPER_CUDA_SRC, hopper_only=True, init_fn="init_smem")
 
 
 def _hopper_head_ext_for(hidden, weight, targets, bias, logit_scale, low_rank):

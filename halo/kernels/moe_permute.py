@@ -3,46 +3,22 @@ reduce through ``inv_map`` in fp32 instead of the bf16 CAS-loop ``index_add_`` t
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
-
 import torch
 import triton
 import triton.language as tl
-from torch.utils import cpp_extension
 
-from halo.env import env_flag
+from halo.kernels._cuda_ext import CUDA_COMMON_HDR, load_gemma4_cuda_ext
 from halo.kernels.histogram import sync_free_bincount
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None
 
 _BLOCK_H = 1024
 _GATHER_BLOCK_H, _GATHER_ROWS, _GATHER_WARPS = 256, 8, 2
 # index_select reads an index of up to this many rows with a kernel of its own, and a longer one through gather's.
 _SMALL_INDEX_ROWS = 16
-_moe_cuda_ext = None
-_moe_cuda_ext_failed = False
+_MOE_EXT_NAME = "halo_moe_permute_cuda_v3"
 
-_MOE_CUDA_SRC = r"""
-#include <torch/extension.h>
-#include <ATen/cuda/CUDAContext.h>
-#include <c10/cuda/CUDAException.h>
-#include <cuda_bf16.h>
-#include <cuda_runtime.h>
-#include <stdint.h>
-
-__device__ __forceinline__ uint4 ld_cs_u4(const void* p) {
-    uint4 v; asm volatile("ld.global.cs.v4.u32 {%0,%1,%2,%3}, [%4];\n" : "=r"(v.x),"=r"(v.y),"=r"(v.z),"=r"(v.w) : "l"(p)); return v;
-}
-__device__ __forceinline__ uint4 ld_ca_u4(const void* p) {
-    uint4 v; asm volatile("ld.global.ca.v4.u32 {%0,%1,%2,%3}, [%4];\n" : "=r"(v.x),"=r"(v.y),"=r"(v.z),"=r"(v.w) : "l"(p)); return v;
-}
-__device__ __forceinline__ void st_cs_u4(void* p, uint4 v) {
-    asm volatile("st.global.cs.v4.u32 [%0], {%1,%2,%3,%4};\n" :: "l"(p), "r"(v.x),"r"(v.y),"r"(v.z),"r"(v.w));
-}
+_MOE_CUDA_SRC = (
+    CUDA_COMMON_HDR
+    + r"""
 __device__ __forceinline__ void red_add_f32(float* p, float v) {
     asm volatile("red.global.add.f32 [%0], %1;\n" :: "l"(p), "f"(v) : "memory");
 }
@@ -123,27 +99,21 @@ __global__ void unperm_bwd_ch32_kernel(
             uint4 ov; uint32_t *oa = reinterpret_cast<uint32_t*>(&ov);
             #pragma unroll
             for (int k = 0; k < 4; ++k) {
-                float2 gf = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&ga[k]));
-                __nv_bfloat162 out2 = __floats2bfloat162_rn(gf.x * w, gf.y * w);
-                oa[k] = *reinterpret_cast<const uint32_t*>(&out2);
+                float2 gf = u1_to_f2(ga[k]);
+                oa[k] = f2_to_u1(gf.x * w, gf.y * w);
                 if constexpr (NEED_WG) {
-                    float2 ef = __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&ea[k]));
+                    float2 ef = u1_to_f2(ea[k]);
                     dot += gf.x * ef.x + gf.y * ef.y;
                 }
             }
             st_cs_u4(op_base + row * h8, ov);
         }
         if constexpr (NEED_WG) {
-            #pragma unroll
-            for (int off = 16; off > 0; off >>= 1) dot += __shfl_xor_sync(0xffffffff, dot, off);
+            dot = warp_sum(dot);
             if (lane == 0) red_add_f32(grad_w + row, dot);
         }
     }
 }
-
-#define _STRM at::cuda::getCurrentCUDAStream().stream()
-#define _BF(x) reinterpret_cast<const __nv_bfloat16*>((x).data_ptr())
-#define _BFM(x) reinterpret_cast<__nv_bfloat16*>((x).data_ptr())
 
 void build_inv_map_cuda(torch::Tensor sorted_tok, torch::Tensor inv_map, int64_t recv_n, int width) {
     int64_t n = sorted_tok.size(0);
@@ -158,55 +128,30 @@ void unperm_bwd_ch32(torch::Tensor go, torch::Tensor eo, torch::Tensor w, torch:
     int h8 = go.size(1) / 8;
     bool aligned_g = (gs % 8 == 0) && (reinterpret_cast<uintptr_t>(go.data_ptr()) % 16 == 0);
     dim3 grid((n + 7) / 8, (h8 + 31) / 32);
-    if (need_wg) {
-        gw.zero_();
-        if (aligned_g) unperm_bwd_ch32_kernel<true, true><<<grid, 128, 0, _STRM>>>(_BF(go), _BF(eo), w.data_ptr<float>(), tidx.data_ptr<int64_t>(), _BFM(ge), gw.data_ptr<float>(), n, h8, gs);
-        else           unperm_bwd_ch32_kernel<true, false><<<grid, 128, 0, _STRM>>>(_BF(go), _BF(eo), w.data_ptr<float>(), tidx.data_ptr<int64_t>(), _BFM(ge), gw.data_ptr<float>(), n, h8, gs);
-    } else {
-        if (aligned_g) unperm_bwd_ch32_kernel<false, true><<<grid, 128, 0, _STRM>>>(_BF(go), _BF(eo), w.data_ptr<float>(), tidx.data_ptr<int64_t>(), _BFM(ge), nullptr, n, h8, gs);
-        else           unperm_bwd_ch32_kernel<false, false><<<grid, 128, 0, _STRM>>>(_BF(go), _BF(eo), w.data_ptr<float>(), tidx.data_ptr<int64_t>(), _BFM(ge), nullptr, n, h8, gs);
-    }
+    if (need_wg) gw.zero_();
+    auto launch = [&](auto wg_tag, auto al_tag) {
+        unperm_bwd_ch32_kernel<decltype(wg_tag)::value, decltype(al_tag)::value><<<grid, 128, 0, _STRM>>>(
+            _BF(go), _BF(eo), w.data_ptr<float>(), tidx.data_ptr<int64_t>(), _BFM(ge),
+            decltype(wg_tag)::value ? gw.data_ptr<float>() : nullptr, n, h8, gs);
+    };
+    if (need_wg && aligned_g) launch(std::true_type{}, std::true_type{});
+    else if (need_wg)         launch(std::true_type{}, std::false_type{});
+    else if (aligned_g)       launch(std::false_type{}, std::true_type{});
+    else                      launch(std::false_type{}, std::false_type{});
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.def("build_inv_map_cuda", &build_inv_map_cuda);
-    m.def("unperm_bwd_ch32", &unperm_bwd_ch32);
+    m.def("build_inv_map_cuda", &build_inv_map_cuda); m.def("unperm_bwd_ch32", &unperm_bwd_ch32);
 }
 """
+)
 
 
 def _get_moe_cuda_ext():
-    global _moe_cuda_ext, _moe_cuda_ext_failed
-    if not env_flag("HALO_GEMMA4_KERNELS", True):
-        return None
-    if _moe_cuda_ext is not None:
-        return _moe_cuda_ext
-    if _moe_cuda_ext_failed or not torch.cuda.is_available():
-        _moe_cuda_ext_failed = True
-        return None
-    try:
-        build_dir = Path(tempfile.gettempdir()) / "halo_moe_permute_cuda_v2"
-        build_dir.mkdir(parents=True, exist_ok=True)
-        with open(build_dir / ".build.lock", "w") as lf:
-            if fcntl is not None:
-                fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-            try:
-                _moe_cuda_ext = cpp_extension.load_inline(
-                    name="halo_moe_permute_cuda_v2",
-                    cpp_sources="",
-                    cuda_sources=_MOE_CUDA_SRC,
-                    build_directory=str(build_dir),
-                    extra_cuda_cflags=["-O3", "--use_fast_math"],
-                    verbose=False,
-                )
-            finally:
-                if fcntl is not None:
-                    fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
-        return _moe_cuda_ext
-    except Exception:
-        _moe_cuda_ext_failed = True
-        return None
+    return load_gemma4_cuda_ext(
+        _MOE_EXT_NAME, _MOE_CUDA_SRC, arch="auto", extra_cuda_cflags=("-O3", "--use_fast_math")
+    )
 
 
 @triton.jit(do_not_specialize=["n_sorted"])
