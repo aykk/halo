@@ -565,3 +565,52 @@ Unified SM90a CUDA loader (`load_sm90_cuda_ext`), `CUDA_SM90_HDR` (preserving ex
   - `docker/vllm/start_patches/*.py`: **`21 files, 4,432 lines`** (**`−7,314` LOC / `−62.3%`** vs Wave-4 baseline `11,746` lines; **`−778` LOC** vs Wave-8 `5,210` lines).
   - `halo/` diff vs `db5cca3`: **`25 files changed, +4,959 / -98`** (`−209` net insertions vs Wave-8).
 - HF uploads: `wave9-verify/decode-moe-fusion/smoke_decode_moe_w9a.log` (`@9c631587`), `wave9-verify/trainer-rocket/trainer_w9a_slim_gate.log` (`@e926dce5`), `wave9-verify/decode-attn-cuda/smoke_decode_attn_w9a.log` (`@a5d25826`), `wave9-verify/code-slimmer/smoke_phase9b.log` (`@cb97375c`), `server-ab/p-all8-wave9/server_ab_wave9_m64.log` (`@03b1cf8e`), `server-ab/p-all8-wave9/server_ab_wave9_m32.log` (`@70247c5f`).
+
+---
+
+## 13. Real 8× H200 End-to-End Async-RL (`2+2` Interleaved, `gemma4-26b-codeforces-short-pd2.yaml`)
+
+Full one-node 8× H200 (4 FSDP2 trainer GPUs + 2× TP=2 vLLM rollout servers) interleaved `base head head base` comparison comparing untouched `db5cca3` + stock vLLM against `gemma-wave4-slim @ dac619ac` + all 6 Wave-9 vLLM patches (`fa4,vocab,vocab_tp,gemm,attn,layer`) + `--async-scheduling` + `HALO_PACKED_MICROBATCH_TOKENS=16384` + `HALO_UNCHECKPOINTED_BIN_TOKENS=6144` (`--from-step 5`, `8` steps × `96` multi-turn Codeforces episodes/step).
+
+*(Note: an initial 1-launch `head` smoke at `HALO_UNCHECKPOINTED_BIN_TOKENS=12288` (`ap-cRB9g9kDAuhTmdDHFdVcZp`, HF `@914d1b77`) ran steps 1–3 cleanly at `~35s/step` with `is_ratio_mean=0.9998–1.0000` and hit a `7.75 MiB` OOM on step 4 (`22/30` unchecked layers). Lowering only the CLI env flag to `6144` (`11/30` unchecked layers) gave `17–18 GiB` VRAM headroom with zero code changes.)*
+
+### 13.1 `2+2` E2E Scorecard (`ap-E4iExWJQ8CwdKp0splN8es`, `4,549.1 s`, Exit `0`)
+
+| Launch | Side | `samples/s/GPU` | Cluster `samples/s` | Steady Step (5–8) | Engine `tok/s` | Reward (5–8) | Logprob Gap | Gen Len | Sync Med | Trainer Peak VRAM |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1-base` | Stock `db5cca3` | `0.11116` | `0.8892` | `107.96 s` | `3,296` | `-0.5982` | `0.000904` | `2,990.7` | `2.412 s` | `79.8 GiB` |
+| `4-base` | Stock `db5cca3` | `0.11183` | `0.8946` | `107.31 s` | `3,333` | `-0.6006` | `0.000966` | `2,955.0` | `2.360 s` | `79.8 GiB` |
+| **`base` Median** | **Stock** | **`0.11149`** | **`0.8919`** | **`107.64 s`** | **`3,315`** | **`-0.5994`** | **`0.000935`** | **`2,972.9`** | **`2.386 s`** | **`79.8 GiB`** |
+| `2-head` | Wave-9 `dac619ac` | `0.48859` | `3.9087` | `24.56 s` | `12,091` | `-0.5842` | `0.000943` | `2,969.5` | `2.504 s` | `122.8 GiB` |
+| `3-head` | Wave-9 `dac619ac` | **`0.58569`** | **`4.6856`** | **`20.49 s`** | **`13,166`** | **`-0.5693`** | `0.000977` | `2,957.6` | `2.502 s` | `121.4 GiB` |
+| **`head` Median** | **Wave-9** | **`0.53714`** | **`4.2971`** | **`22.53 s`** | **`12,629`** | **`-0.5767`** | **`0.000960`** | **`2,963.5`** | **`2.503 s`** | **`122.1 GiB`** |
+
+- **Headline E2E Speedup (`head_median / base_median`):** **`4.8178×`** (**`+381.8%`**, `within_noise = False`, `noise_margin = 18.68%`; warm launch `3-head` reaches **`5.25×`** over `base` median and **`3.97×`** cluster vLLM engine `tok/s`!).
+- **All 4/4 Reference Verification Checks (`rl_metrics.py`) PASS:**
+  - `check_workload`: **PASS** (`repeats: {}`, identical config SHA `64e78006`, `96` samples/step, `8` steps, `from_step=5`, `8` GPUs).
+  - `check_reward`: **PASS** (`head_median = -0.5767 >= lowest_allowed -0.6206`).
+  - `check_logprob_gap`: **PASS** (`head_median = 0.000960 <= highest_allowed 0.001059`; `parity_probe_nats = 0.002` identical on all 4 launches; `is_ratio_mean = 1.0000`, `is_ess_frac = 0.9980–0.9981`, `is_masked_frac = 0.0000`, `update_skipped = 0` on every step).
+  - `check_generation_length`: **PASS** (`head_median = 2,963.5 >= lowest_allowed 2,806.4`).
+- **Strict Base/Head Isolation Verified:** `AA_SERVER_PATCH` logged exactly `4` patched API servers / `8` TP=2 worker initializations (`fa4` applied `2×`, `p9lm_ws=True`, `s_tma=1`, `overlap=True`), matching the `2` `head` launches only, while `1-base` and `4-base` ran untouched `/tmp/base/halo` and restored stock vLLM (`0.3%` variance between `1-base` and `4-base`).
+
+### 13.2 Step 5–8 Phase-Time Breakdown (`base` vs `head`) & Next Bottlenecks
+
+| Phase (Steps 5–8 Mean) | `1-base` / `4-base` | `2-head` / `3-head` | Speedup | Share of `3-head` (`20.49 s`) |
+|---|---:|---:|---:|---:|
+| `micro_step_s` (packed fwd+bwd) | `58.87 / 58.53 s` | `10.29 / 9.09 s` | **`6.06×`** | **`44.4%`** |
+| `no_grad_s` (logprob scoring pass) | `23.67 / 23.69 s` | `4.73 / 4.75 s` | **`5.00×`** | **`23.2%`** |
+| `loss_forward_s` (loss fwd pass) | `22.69 / 22.40 s` | `3.90 / 3.57 s` | **`6.03×`** | **`17.4%`** |
+| `sync_s` (NCCL weight sync to vLLM) | `2.24 / 2.22 s` | `2.32 / 2.32 s` | `0.96×` | **`11.3%`** |
+| `rollout_s` (vLLM prefetch wait) | `0.0004 / 0.0003 s` | `2.85 / 0.27 s` (`0.0003 s` med) | — | `1.3%` |
+| `unaccounted` + `build` + `opt` + `misc` | `0.48 / 0.46 s` | `0.47 / 0.48 s` | `1.00×` | `2.3%` |
+
+- **Top Actionable Next-Wave Targets Exposed by E2E Phase Times:**
+  1. **`no_grad_s` (`4.74 s`, `23.2%` of step):** Under `num_iterations=1, beta=0.0`, `is_weights_from_loss_forward` is `0`, so the trainer runs a full separate `4.74 s` no-grad scoring pass before `loss_forward_s` (`3.74 s`).
+  2. **`sync_s` (`2.32 s`, `11.3%` of step, up to `3.37 s` on steps 7–8):** Untouched NCCL weight sync is now the #1 non-forward/backward bottleneck.
+  3. **Peak `M=65..96` Server Decode Queue (`running_max = 93–96`, `waiting_max = 36` on `2-head`):** Under `prefetch_depth=2`, concurrent episodes per server exceed `MAX_DECODE_M = 64`, causing occasional fallback at `M=65..96` (contributing to `2-head` step 5's `11.4 s` rollout wait).
+  4. **Uncheckpointed Bin Headroom (`17–18 GiB` free at `6144`):** Raising `HALO_UNCHECKPOINTED_BIN_TOKENS` from `6144` to `8192–9216` still leaves `~10 GiB` VRAM safety margin while shaving `micro_step_s`.
+
+### 13.3 HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
+- Step-1 smoke log: `e2e-8xh200-wave9/smoke-pd2/e2e_wave9_smoke_pd2.log` (`@914d1b77`).
+- Step-2 `2+2` full log: `e2e-8xh200-wave9/pd2-2x2-6144/e2e_wave9_pd2_2x2.log` (`@e9940584`).
+- Step-2 `2+2` `rl_metrics.py` JSONs (`1-base.json`, `2-head.json`, `3-head.json`, `4-base.json`): `e2e-8xh200-wave9/pd2-2x2-6144/results/` (`@f0e29c0f`).
