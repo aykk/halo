@@ -337,6 +337,13 @@ class TPWorkspace:
         self.forced_ids = torch.empty(max_rows, dtype=torch.int32, device=device)
         self.dummy_forced = torch.full((1,), -1, dtype=torch.int32, device=device)
         self.pdl_ready = pdl_ready(device.index or 0) if device.type == "cuda" else False
+        self._logits_buf: torch.Tensor | None = None
+
+    def get_logits_buf(self, rows: int, cols: int) -> torch.Tensor:
+        """Return a persistent [rows, cols] bf16 slice (16B-aligned, reused across steps)."""
+        if self._logits_buf is None or self._logits_buf.shape[0] < rows or self._logits_buf.shape[1] != cols:
+            self._logits_buf = torch.empty((max(MAX_ROWS, rows), cols), dtype=torch.bfloat16, device=self.partials_f32.device)  # fmt: skip
+        return self._logits_buf[:rows]
 
 
 _TP_WORKSPACES: dict[tuple, TPWorkspace] = {}
@@ -426,3 +433,28 @@ def run_bf16_single_gpu(
         chunk=chunk, warps2=warps2,
     )  # fmt: skip
     return {"sampled": sampled, "logprob": logprob, "rank": rank_f32[:rows].to(torch.int64)}
+
+
+def warmup_tp_phase2(device: torch.device, *, valid_vocab: int = 131072, chunk: int = 1024) -> None:
+    """Eagerly JIT-compile `_p9v_tp_rank_kernel` before live serving to eliminate Round-1 cold stalls."""
+    if device.type != "cuda" or torch.cuda.is_current_stream_capturing():
+        return
+    ws = get_tp_workspace(device)
+    rows = 1
+    logits = torch.zeros((rows, 1024), dtype=torch.bfloat16, device=device)
+    idx_map = torch.zeros(rows, dtype=torch.int32, device=device)
+    temp = torch.ones(rows, dtype=torch.float32, device=device)
+    forced = torch.full((rows,), -1, dtype=torch.int32, device=device)
+    lay = _tp_layout(rows, 1024, chunk)
+    ws.partials_f32[:1].fill_(-1e9)
+    ws.rank_f32[:4].zero_()
+    for tp_size in (1, 2):
+        gs = torch.zeros((tp_size, rows, 8), dtype=torch.float32, device=device)
+        gs[:, :, 1] = 1.0
+        for hf in (False, True):
+            run_tp_phase2(
+                logits, idx_map, temp, gs, ws, lay,
+                tp_size=tp_size, vocab_start=0, valid_vocab=min(valid_vocab, 1024),
+                forced_ids=(forced if hf else None), soft_cap=30.0, use_ptx_tanh=ws.pdl_ready,
+                chunk=chunk, warps2=2,
+            )  # fmt: skip

@@ -142,9 +142,10 @@ def apply(module) -> None:
                 return stock_sample(self, hidden_states, input_batch, grammar_output)
         if tp_size == 1:
             if use_p9lm_ws:
+                logits_out = ws.get_logits_buf(rows, lm_w.shape[0]) if need_logits else None
                 local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(
                     h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                    vocab_start=0, valid_vocab=valid_vocab, write_logits=need_logits, **common_kw,
+                    out=logits_out, vocab_start=0, valid_vocab=valid_vocab, write_logits=need_logits, **common_kw,
                 )  # fmt: skip
                 if not need_logits:
                     sampled, logprob, rank = local_summary[:, 3].to(torch.int64), None, None
@@ -163,9 +164,10 @@ def apply(module) -> None:
         else:
             tp_kw = {"vocab_start": vocab_start, "valid_vocab": valid_vocab, **common_kw}
             if use_p9lm:
+                logits_out = ws.get_logits_buf(rows, lm_w.shape[0]) if need_logits else None
                 local_logits, local_summary, lay = p9lm_head.run_lm_head_and_tp_phase1(
                     h, lm_w, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws,
-                    warps=4, pre_gumbel=True, write_logits=need_logits, **tp_kw,
+                    out=logits_out, warps=4, pre_gumbel=True, write_logits=need_logits, **tp_kw,
                 )  # fmt: skip
             else:
                 local_summary, lay = p9v_tp_fused.run_tp_phase1(local_logits, idx_map, ss.temperature.gpu, ss.seeds.gpu, pos, ws, warps=4, **tp_kw)  # fmt: skip

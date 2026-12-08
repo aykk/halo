@@ -1,7 +1,7 @@
 """Decode attention patch of halo_start_patches: accelerates Gemma 4 TP=2 decode attention in
-FlashAttentionImpl.forward using native Hopper SM90 CUDA C++ kernels (`gemma4_decode_attn.py`):
-- Global D=512 (H_q=8, H_kv=1): MMA + 3-stage cp.async K==V w_k-absorb + inline WB + PDL combine.
-- Sliding D=256 (H_q=8, H_kv=4, window=1024): unified zero-spill CUDA bat2 across ALL M=1..64.
+FlashAttentionImpl.forward using native Hopper SM90a CUDA C++ kernels (`gemma4_decode_attn.py`):
+- Global D=512 (H_q=8, H_kv=1): 2D-TMA WS K==V w_k-absorb + inline WB + 1-wave adaptive PDL combine.
+- Sliding D=256 (H_q=8, H_kv=4, window=1024): unified NHD/HND 2D-TMA WS across ALL M=1..64.
 Falls back cleanly to stock FlashAttentionImpl.forward (FA4 tile=(64,64)) if CUDA ext is unavailable.
 """
 
@@ -13,7 +13,7 @@ import torch
 from _common import Shadow
 
 MAX_ROWS = 64
-STATE: dict = {"fused": 0, "global": 0, "global_keqv": 0, "sliding": 0, "stock": 0}
+STATE: dict = {"fused": 0, "global": 0, "global_keqv": 0, "sliding": 0, "sliding_tma": 0, "stock": 0}
 _SHADOW = Shadow(
     "attn",
     STATE,
@@ -23,7 +23,7 @@ _SHADOW = Shadow(
     report_every=100,
     extra_fn=lambda: (
         f" (g={STATE['global']},g_keqv={STATE['global_keqv']},s={STATE['sliding']},"
-        f"cuda_ext={gda.get_cuda_ext(allow_compile=False) is not None})"
+        f"s_tma={STATE['sliding_tma']},cuda_ext={gda.get_cuda_ext(allow_compile=False) is not None})"
     ),
 )
 SHADOW = _SHADOW.data
@@ -39,11 +39,25 @@ def warmup(device: torch.device | None = None) -> None:
     dev = device if device is not None else torch.device("cuda")
     ws = _get_workspace(dev)
     cuda_ok = gda.warmup_cuda_ext()
+    chosen = halo_start_patches.chosen()
     p9lm_ok = False
-    if "vocab_tp" in halo_start_patches.chosen():
+    if "vocab_tp" in chosen:
         import p9lm_head
+        import p9v_tp_fused
 
         p9lm_ok = p9lm_head.warmup_cuda_ext()
+        p9v_tp_fused.warmup_tp_phase2(dev)
+    if "gemm" in chosen:
+        import p9g_hopper
+
+        for m_w, k_w in ((1, 256), (1, 384), (32, 384), (32, 4096), (48, 384), (64, 384)):
+            p9g_hopper.run(
+                {
+                    "x": torch.zeros((m_w, k_w), dtype=torch.bfloat16, device=dev),
+                    "w": torch.zeros((64, k_w), dtype=torch.bfloat16, device=dev),
+                },
+                **p9g_hopper.CONFIGS[0],
+            )
     if ws is not None:
         halo_start_patches.say(f"attn warmup done (dev={dev}, cuda_ext={cuda_ok}, p9lm_ws={p9lm_ok})")
 
@@ -102,6 +116,8 @@ def apply(module) -> None:
             and len(self.sliding_window) == 2
             and self.sliding_window[0] >= 0
             and self.sliding_window[1] == 0
+            and kv_cache.ndim == 4
+            and gda._can_use_sliding_tma(kv_cache)
         )
         if not (
             (is_global or is_sliding)
@@ -149,17 +165,19 @@ def apply(module) -> None:
                     f"registered={len(K_NORM_BY_LAYER_NAME)}"
                 )
         else:
-            gda.launch_sliding_d256(
+            sl_be = gda.launch_sliding_d256(
                 q_act, kv_cache, attn_metadata.block_table, attn_metadata.seq_lens, out_act, ws,
                 scale=self.scale, window_size=self.sliding_window[0] + 1,
             )  # fmt: skip
             STATE["sliding"] += 1
+            if sl_be == "tma_ws":
+                STATE["sliding_tma"] += 1
 
         STATE["fused"] += 1
         if STATE["fused"] == 1:
             halo_start_patches.say(
                 f"attn fused path in use (first call: {m} rows, D={self.head_size}, "
-                f"bs={kv_cache.shape[2]}, keqv={STATE['global_keqv'] > 0}, cuda_ext=True)"
+                f"bs={kv_cache.shape[2]}, s_tma={STATE['sliding_tma']}, keqv={STATE['global_keqv'] > 0}, cuda_ext=True)"
             )
 
         if _SHADOW.should_check(STATE["fused"], capturing=torch.cuda.is_current_stream_capturing()):

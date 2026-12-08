@@ -6,6 +6,7 @@ Scatters normalized+rotated K and normalized V directly from registers into vLLM
 
 from __future__ import annotations
 
+import gemma4_decode_attn as _gda
 import torch
 import triton
 import triton.language as tl
@@ -145,6 +146,56 @@ def gemma4_decode_qkv_norm_rope_cache(
         k_out = v_out = None
         k_arg = v_arg = q_out
         s_km = s_vm = 0
+
+    if (
+        head_dim in (256, 512)
+        and qkv.dtype == torch.bfloat16
+        and qkv.is_cuda
+        and qkv.stride(1) == 1
+        and qkv.data_ptr() % 16 == 0
+        and qkv.stride(0) % 8 == 0
+        and q_out.dtype == torch.bfloat16
+        and q_out.stride(1) == 1
+        and q_out.data_ptr() % 16 == 0
+        and q_out.stride(0) % 8 == 0
+        and q_norm_weight.dtype == torch.bfloat16
+        and k_norm_weight.dtype == torch.bfloat16
+        and cos_sin_cache.dtype == torch.bfloat16
+        and q_norm_weight.is_contiguous()
+        and k_norm_weight.is_contiguous()
+        and cos_sin_cache.stride(1) == 1
+        and cos_sin_cache.stride(0) % 8 == 0
+        and q_norm_weight.data_ptr() % 16 == 0
+        and k_norm_weight.data_ptr() % 16 == 0
+        and cos_sin_cache.data_ptr() % 16 == 0
+        and positions.is_contiguous()
+        and positions.dtype in (torch.int32, torch.int64)
+        and (
+            not write_cache
+            or (
+                block_size in (16, 32, 64, 128)
+                and kv_arg.data_ptr() % 16 == 0
+                and s_kv_b % 8 == 0
+                and s_kv_h % 8 == 0
+                and s_kv_t % 8 == 0
+                and slot_arg.is_contiguous()
+                and slot_arg.dtype in (torch.int32, torch.int64)
+            )
+        )
+        and (
+            not write_tensors
+            or (k_arg.data_ptr() % 16 == 0 and v_arg.data_ptr() % 16 == 0 and s_km % 8 == 0 and s_vm % 8 == 0)
+        )
+        and (ext := _gda.get_cuda_ext(allow_compile=not torch.cuda.is_current_stream_capturing())) is not None
+    ):
+        ext.launch_qkv_norm_rope_cache(
+            qkv, q_norm_weight, k_norm_weight, positions, cos_sin_cache,
+            q_out, kv_arg, slot_arg, k_arg, v_arg,
+            int(num_slots), int(s_kv_b), int(s_kv_h), int(s_kv_t), int(s_km), int(s_vm),
+            int(num_heads), int(num_kv_heads), int(head_dim), int(block_size), float(eps),
+            bool(fuse_kv), bool(write_cache), bool(write_tensors), bool(rne_before_rope),
+        )  # fmt: skip
+        return (q_out, k_out, v_out) if write_tensors else q_out
 
     h_grid = num_heads + (num_kv_heads if fuse_kv else 2 * num_kv_heads)
     _gemma4_qkv_norm_rope_cache_kernel[(m, h_grid)](
