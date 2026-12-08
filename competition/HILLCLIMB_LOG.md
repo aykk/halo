@@ -387,3 +387,39 @@ Combined SM90 24-warp (`80 regs, 0 spills`) `sliding_d256_bat2` (`84.2%` HBM3e),
 ### 8.4 Wave-5 Commits & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
 - Commits on `gemma-wave4-slim` (unpushed): `eddf585b` (Wave-4 docs), `0bcbd64f` (code-slimmer + true Stock-vs-Head 8× H200 `--head-server-patches` harness), `53ab63b5` (trainer-rocket Wave-5), `92cf3ca2` (decode-attn-cuda Wave-5), `3a937868` (decode-moe-fusion Wave-5).
 - HF uploads: `wave5-verify/code-slimmer/` (`@726748ec`), `wave5-verify/trainer-rocket/` (`@23f09e63`), `wave5-verify/decode-attn-cuda/` (`@9e71c4c9`), `wave5-verify/decode-moe-fusion/` (`@bdb4fe85`), `server-ab/p-all8-wave5/server_ab_wave5_m64.log` (`@2d9256b5`), `server-ab/p-all8-wave5/server_ab_wave5_m32.log` (`@b9dd07e1`).
+
+---
+
+## 9. Wave-6 Moonshots — 1-Launch SM90a TMA+WGMMA `lm_head`, 3-WG WGMMA Trainer & Live 2× H200 `M=64` Record (`7c1e6f90`..`1656c12a`)
+
+Wave-6 pushed live 2× H200 `M=64` decode to a new record **`7,911.1 tok/s` (`1.4101×`, peak `7,925.1 tok/s`, +124.3 tok/s / +2.07 pp over Wave-5)** with **34/34 gates PASS**, pushed real Halo 6L trainer (`T=16,384`) to **`2.630×` (`gc=False`, `138.39 ms`, `SelfCUDA=134.23 ms`)**, and diagnosed a critical live-overlap insight at `M=32` (`p-all8+async 5,444.5 tok/s / 1.4571×`, `p-all8 5,361.4 tok/s / 1.4349×`) guiding Wave-7.
+
+### 9.1 Trainer Wave-6 (`a22e9939`, Real 1× H200 Independent Verification)
+
+Upgraded `hopper_d512_attention.py` to 3-WG warp-specialized SM90a TMA+WGMMA `fwd` (`2.020 → 1.623 ms`) + 3-WG balanced `bwd_dkv` (`2.615 ms`) + **Zero-Sync GPU LPT (`26.4 us`, bit-exact)** eliminating mid-fwd/bwd `cudaStreamSynchronize` stalls; added CUDA `build_inv_map` (`145.8 → 20.0 us`, **7.29×**) + L2-column-tiled `weighted_unpermute_bwd` (`511.6 → 427.6 us`, **1.20×**) in `moe_permute.py`; raised `_TRITON_BWD_DIRECT_SEQ` to `16384` in `head_logprobs.py` (`T4 v5`); and aligned `_PF_BWD_CTAS=264` (`2×132` SMs) in `gemma4_norms.py`.
+- **Tests & Conventions:** All 4 repo suites (`test_moe_permute` 14/14, `test_sdpa_flex_sliding` 23/23, `test_head_logprob_tiles` 6/6, `test_gemma4_kernels` 9/9), CPU convention suites (`0` `halo/` failures), `ruff check/format`, `check_links`, `0` `db5cca3` deletions — **100% PASS**.
+- **Parity (`T=2048` 6L + FP64):** `d512` 16/16 FP64 cases (`o<=1.82e-3, dq/dk/dv<=2.79e-3`), `moe_permute` bit-exact `build_inv_map` + `unperm_bwd` `<1e-4`, `T4 v5` 5/5 (`lp<=3.81e-6, dw<=2.71e-4`), 6L Gemma 4 (`gc=False` & `gc=True`): `out_vs_fp32 w6=1.75e-2 < stock 1.80e-2`, `min_cos vs_fp32=0.999126 > stock 0.998987`, `min_cos vs_stock=0.999103`.
+- **Real Halo `EPGemma4MoELayer` (`grouped_mm=True`) 6L `T=16,384` Speed & VRAM:**
+  - **`gc=False`:** `364.03 ms` (`50.57 GiB`) → **`138.39 ms`** (`31.42 GiB`, `SelfCUDA=134.23 ms`) = **`2.630×`** (`−1,128.2 ms/30L`, **`−19.14 GiB` VRAM**).
+  - **`gc=True`:** `464.34 ms` (`26.31 GiB`) → **`196.76 ms`** (`22.30 GiB`, `SelfCUDA=182.16 ms`) = **`2.360×`** (`−1,337.9 ms/30L`, **`−4.01 GiB` VRAM**).
+- **Components:** Global `d=512` **`6.637 ms/L`** (`33.19 ms/5L`, down from `8.13 ms` Wave-5); `T4 v5` `N=8192`: `score 25.02 → 22.02 ms`, `fb 108.20 → 80.03 ms` (`−2.54 GiB`); `N=16384`: `score 53.89 → 46.50 ms`, `fb 189.67 → 163.69 ms` (`−2.46 GiB`).
+
+### 9.2 Live 2× H200 TP=2 Decode Server Wave-6 (`7c1e6f90` + `bbe5d5a0` + `1656c12a`)
+
+Landed 1-launch 5-WG SM90a TMA+WGMMA fused `lm_head` + softcap + online-LSE + Gumbel-max epilogue (`halo_p9lm_v6c_ext`, multi-dtype `int32/int64` `idx_mapping/pos/seed/forced`, 12/12 instantiations `0` spills), `p9g_hopper` `M=33..64` `_plan` fix, native SM90a CUDA Dual-TMA+WGMMA `m3_gate_up_pdl_kernel` (`halo_p10m_v6_ext`), 2-launch `p10d_hopper` overlap (`_p10d_fused_gate_up_act_tma_kernel`), and `M=65..127` prefill TMA extension.
+- **Live 2× H200 TP=2 `M=64` (`8×8`, `server-ab/p-all8-wave6/server_ab_wave6_m64.log`, 34/34 eager+CG gates PASS, `failed: []`):**
+  - `stock` (4 bookends): **`5,610.2 tok/s`** (`[5593.0, 5611.3, 5629.8, 5606.7]`)
+  - **`p-all8`**: **`7,911.1 tok/s`** (**`1.4101×`** over stock, peak **`7,925.1 tok/s`**, `[7925.1, 7897.0]` — **+124.3 tok/s / +2.07 pp over Wave-5**, **+328.7 tok/s / +4.47 pp over Wave-4**, **+948.2 tok/s / +16.87 pp over Wave-3**!)
+  - **`p-all8+async`**: **`7,882.5 tok/s`** (**`1.4050×`**, `[7872.7, 7892.3]` — **`2.117×`** over `M=32` stock!)
+  - Full `M=1..64` eager+CG shadows (`0` bad across all gates): `vocab_tp` (`p9lm_ws=True`, `halo_p9lm_v6c_ext`) 1,002+1,224+1,218 checks (`0` id/rank diffs, `max_lp_gap=9.54e-7`); `gemm` 19,002/0 bad (`8.40e-4`); `attn` 9,802/0 bad (`1.28e-2`, `g_keqv=100%`); `layer` (`m3_cuda=True`, `overlap=True`) 19,002/0 bad (`4.68e-3`).
+  - Profile (`256` steps, `busy_share=98.67%`, `overlap=1.284×`): `_p9lm_ws_fused_tma_kernel` **`209.62 us/call`** (`2.14%`, 1 launch replacing 3 launches `~467 us` in Wave-5!), `m3_gate_up_pdl_kernel<3>` `82.23 us` (`24.89%`), `sliding_d256_bat2` `64.09 us` (`16.16%`), `_p10m_down_tma_kl_t1` `50.54 us` (`15.30%`), `_p10d_fused_gate_up_act` `18.51 us` + `_p10d_down` `12.09 us`, `oneshotAllreduce` `7.67 us` (`4.72%`), `_p9g_hopper_tma` `7.39 us` (`4.47%`).
+- **Live 2× H200 TP=2 `M=32` (`4×8`, `server-ab/p-all8-wave6/server_ab_wave6_m32.log`, 21/21 gates PASS, `failed: []`):**
+  - `stock` (6 bookends): **`3,736.4 tok/s`** (`[3720.7, 3763.1, 3766.8, 3722.3, 3724.2, 3721.2]`)
+  - **`p-all8+async`**: **`5,444.5 tok/s`** (**`1.4571×`** over stock, peak **`5,473.4 tok/s`**, `[5425.7, 5473.4, 5434.3]` — **+0.50 pp over Wave-5 `p-all8+async` `1.4521×`**)
+  - **`p-all8`**: **`5,361.4 tok/s`** (**`1.4349×`**, `[5369.6, 5331.8, 5382.9]`, `busy_us/step = 5,371.4 us`, `busy_share = 98.79%`, `overlap = 1.373×`)
+  - **Live Overlap Diagnosis (Wave-7 Goldmine):** `_p9lm_ws_fused_tma_kernel` (`186.30 us`, 1 launch vs Wave-5 `182.3 + 214.6 + 1.8 = 398.8 us`) + `mnnvl_lamport_all_gather` (`12.79 → 3.29 us`) delivered **~220–255 us/step** pure speedup at BOTH `M=32` and `M=64`, but under live concurrent `side_s` overlap, `m3_gate_up_pdl_kernel` (`82.23 us` @ `M=64` vs Wave-5 Triton `79.23 us`; `70.60 us` @ `M=32` vs Wave-5 `69.10 us`) + 2-launch `_p10d_fused_gate_up_act` (`18.51+12.09 = 30.60 us` vs Wave-5 3-launch `24.96 us` @ `M=64`; `14.98+11.24 = 26.22 us` vs `20.12 us` @ `M=32`) added SMEM/HBM contention (`65–86 KB` SMEM + early `pdl_launch()` + `max_blocks*11` dead-CTA spin), costing `~100–200 us/step` that Wave-7 can reclaim on top of `7,911 tok/s`!
+
+### 9.3 Wave-6 Commits & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
+- Commits on `gemma-wave4-slim` (unpushed): `215afe90` (Wave-5 docs), `7c1e6f90` (decode-attn-cuda Wave-6 A1+A2), `bbe5d5a0` (decode-moe-fusion Wave-6 B1+B2), `a22e9939` (trainer-rocket Wave-6 T1–T4), `1656c12a` (decode-attn-cuda `p9lm_head` multi-dtype fix).
+- Current repo diff vs `db5cca3` (`1656c12a`): `115 files, +17,338 / -137` (`0` upstream `db5cca3` deletions; `start_patches/*.py` 21 files, `5,360` lines).
+- HF uploads: `wave6-verify/decode-attn-cuda/` (`@1e7d187c`), `wave6-verify/decode-moe-fusion/` (`@ae592427`), `wave6-verify/trainer-rocket/` (`@19cbff5a`), `server-ab/p-all8-wave6/server_ab_wave6_m64.log` (`@c314565f`), `server-ab/p-all8-wave6/server_ab_wave6_m32.log` (`@ef4c4361`).
