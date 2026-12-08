@@ -1,7 +1,7 @@
 # Gemma 4 26B-A4B H200 Kernel Hillclimb Log
 
 Target: `google/gemma-4-26B-A4B-it` (`opt-gemma`, `async-rl`) on `NVIDIA H200` (143,771 MiB, 1980 MHz SM, 3201 MHz mem, 700 W, 4.8 TB/s HBM3e, 989 TFLOPS bf16).
-Branch: `gemma-skip-rows` in `halo-skip`.
+Branch: `gemma-wave4-slim` (branched from `gemma-skip-rows`) in `halo-skip`.
 HF Artifacts Repo: `42dotzip/halo-async-rl-artifacts` (private).
 
 ---
@@ -289,3 +289,55 @@ Profile-grounded leads ranked by expected payoff on top of `353a95d1` (`M=32` `5
 - **Trainer `MoEWeightedUnpermute` `BLOCK_H=256` / 2D atomic & MoE `fused_glu` `bm=64`:** all slower than Halo's stock `BLOCK_H=1024` (`21.4 ms` vs `27.8–31.5 ms`) and `BLOCK_M=1024` (`12.1 ms` vs `16.6 ms`).
 - **`tanh.approx.f32` in trainer `head_logprobs`:** yields `lp_max = 2.3e-4` (too loose for GRPO IS ratios); keep hardware `exp2`-based `_tanh_exp2_f32` (`lp_max = 2.86e-6`).
 - **Rounding `Gemma4Router.proj` logits to `bf16` in decode:** vLLM's `Gemma4Router.proj` is `GateLinear(..., out_dtype=torch.float32)`; bf16 rounding flips rank-8/9 experts on ~8% of batches (`max_rel_l2 = 0.14`). Keep fp32 logits.
+
+---
+
+## 7. Wave-4 Speedup & Codebase Slimming (`5ce30fc2`..`b3814fc7`, Live 2× H200 Verified)
+
+Wave-4 simultaneously pushed decode & trainer throughput past Wave-3 while cutting **88.9%** of the total repository diff vs `db5cca3` and **57.4%** of `docker/vllm/start_patches/*.py` LOC.
+
+### 7.1 Codebase Slimming & Modularity Table (`795c23e6` → `b3814fc7`)
+
+| Scope | Wave-3 Baseline (`795c23e6`) | Wave-4 (`b3814fc7`) | Delta |
+|---|---:|---:|---:|
+| **Total repo diff vs `db5cca3`** | `340 files, +156,878 / -121` | **`120 files, +17,475 / -124`** | **−139,403 (−88.9%)** |
+| `competition/artifacts/` (archived on HF `@21ae5de8`) | `34 files, 47,164` | `0 files, 0` | −47,164 (−100%) |
+| `scripts/benchmarks/async_rl/kernels/candidates/` (archived on HF `@21ae5de8`) | `172 files, 83,265` | `0 files, 0` | −83,265 (−100%) |
+| Obsolete pass 1–4 swarm scripts (`calibrate_h100`, `local_round`, `launch_round`, docs) | `5 files, 2,209` | `0 files, 0` | −2,209 (−100%) |
+| **`docker/vllm/start_patches/*.py` total** | `30 files, 11,746` | **`21 files, 5,003`** | **−6,743 (−57.4%)** |
+| ├─ Shared `_common.py` + vocab/gemm/router (`5ce30fc2`, 10 superseded files deleted) | `19 files, 6,121` | `10 files, 1,578` | −4,543 (−74.2%) |
+| ├─ MoE/MLP/layer fusion (`aab4075a`) | `6 files, 3,054` | `6 files, 1,960` | −1,094 (−35.8%) |
+| └─ Attention/QKV/LM-head (`b3814fc7`) | `5 files, 2,571` | `5 files, 1,465` | −1,106 (−43.0%) |
+| `halo/` owned 6 trainer files (`b7b17395`) | `6 files, 4,577` | `6 files, 4,570` | −7 (added T-L1, fused router, T4 v3, `_MultiLinear`) |
+| `server_ab` payload (`launch.py --dry-run`) | `164,344 bytes` | **`87,868 bytes`** | **−46.5%** |
+
+### 7.2 Trainer Wave-4 (`b7b17395`, Real 1× H200 Independent Verification)
+
+Wired T-L1 exact `w_k`-absorb Global `d=512` (`rot=[0:64]∪[256:320]`, 5-accumulator `dKV`, fused `D+perm` preprocess), register-only zero-atomic `Gemma4TextRouter`, `_MultiLinear` in-place `addmm` `dx` for QKV/GateUp, T4 v3 direct-to-`bf16` `dW` when `N <= 8192`, and T5c L2 eviction hints (`evict_last`/`evict_first`).
+- **Tests & Conventions:** `test_sdpa_flex_sliding.py`, `test_moe_permute.py`, `test_head_logprob_tiles.py`, `test_gemma4_kernels.py`, `test_import_layering.py` (all `halo/`), `test_mutable_module_state_names.py`, `test_class_forwards_through_helper.py`, `ruff check/format`, `scripts.docs.check_links` — **100% PASS**.
+- **6L Gemma 4 26B-A4B FP32 Oracle Parity (`T=2048` packed, `gc=False` & `gc=True`):**
+  - FP32 `6.934843` | Stock BF16 `6.935008` (`|diff|=1.65e-4`)
+  - **Wave-4 (`gc=False` & `gc=True`):** `loss=6.935000` (`|diff vs fp32|=1.57e-4`, `min_cos=0.994574`, `med_cos=0.997008`, `worst_err_ratio=1.03×`; `vs stock BF16: |diff|=7.63e-6, min_cos=0.999415, med_cos=0.999770`; `layer5=('_PackedCausalMask', 512, 128, True)`).
+- **Real Halo `EPGemma4MoELayer` (`grouped_mm=True`) 6L `T=16,384` Speed & VRAM:**
+  - **`gc=False`:** `363.77 ms` (`92.01 GiB`) → **`150.36 ms`** (`72.86 GiB`) = **`2.419×`** (`−1,067.1 ms/30L`, **`−19.15 GiB` VRAM**).
+  - **`gc=True`:** `466.33 ms` (`67.75 GiB`) → **`210.91 ms`** (`63.61 GiB`) = **`2.211×`** (`−1,277.1 ms/30L`, **`−4.14 GiB` VRAM**).
+- **Components:** T-L1 Global `d=512` `14.02 ms/L` (`1.21–1.25×` over Wave-2 `T2 v6`); fused zero-atomic router `0.362 → 0.107 ms/L` (`3.38×`); T4 v3 (`N=8192, V=262k, sc=30.0`): `score 25.56 → 21.87 ms` (`1.17×`), `fb 105.49 → 86.70 ms` (`1.22×`, `−18.79 ms/bin`, `−2.42 GiB`, `lp_max=2.86e-6, dw_rel=1.62e-4`); T5c `GatherPermute`: `17.93 → 13.20 ms` (**`1.36×`**, bit-exact `0.0e+00`).
+
+### 7.3 Live 2× H200 TP=2 Decode Server Wave-4 (`5ce30fc2` + `aab4075a` + `b3814fc7`)
+
+Combined multi-stream CUDA-graph `p10d || (router + p10m)` overlap, unified 3-CTA/SM `p10m_down_tma_kl_t1` (`M=1..128`), `M=1..128` init pre-warmup, TP=2 `MNNVL_ONE_SHOT_THRESHOLD = 2 MiB` (eliminating decode `twoshotAllreduce` at `M=64`), H200 prefill MoE configs (`M>128`), native SM90 CUDA Global `D=512 K==V w_k`-absorb (`0` spills), and unified native SM90 CUDA Sliding `D=256` across all `M=1..64` (deleting all Triton attention kernels).
+- **Live 2× H200 TP=2 `M=32` (`4×8`, `server-ab/p-all8-wave4/server_ab_wave4_m32.log`, 21/21 gates PASS, `failed: []`):**
+  - `stock` (6 bookends): **`3,696.5 tok/s`** (`[3683.4, 3664.7, 3695.3, 3699.9, 3715.2, 3720.3]`)
+  - **`p-all8`**: **`5,204.2 tok/s`** (**`1.4079×`** over stock, peak **`5,263.2 tok/s`**, `[5094.0, 5255.5, 5263.2]`; +4.26 pp over Wave-3 `1.3653×`)
+  - **`p-all8+async`**: **`5,201.7 tok/s`** (**`1.4072×`** over stock, `[5227.5, 5146.5, 5231.1]`; +2.91 pp over Wave-3 `1.3781×`)
+  - Profile (`357` steps): **`busy_us = 5,481.2 us/step`** (**−177.8 us/step** vs Wave-3 `5,659.0 us/step`), `kernel_us/busy_us = 1.280×` multi-stream overlap, `_p10m_slot_sum 33.2 → 6.75 us/L`, `global_d512_wb_keqv 23.47 us/L`.
+- **Live 2× H200 TP=2 `M=64` (`8×8`, `server-ab/p-all8-wave4/server_ab_wave4_m64.log`, 34/34 eager+CG gates PASS, `failed: []`):**
+  - `stock` (4 bookends): **`5,553.2 tok/s`** (`[5521.6, 5475.7, 5631.3, 5584.4]`)
+  - **`p-all8`**: **`7,582.4 tok/s`** (**`1.3654×`**, `[7562.9, 7601.9]` — **zero round-1 drain JIT hitch**, +619.5 tok/s / +12.40 pp vs Wave-3 `[6287.5, 7638.4]` mean `6,962.9`)
+  - **`p-all8+async`**: **`7,661.1 tok/s`** (**`1.3796×`** over `M=64` stock, peak **`7,677.3 tok/s`**, `[7645.0, 7677.3]`; +101.7 tok/s / +3.19 pp over Wave-3 `7,559.4`; **`2.073×`** over `M=32` stock!)
+  - Full `M=1..64` eager shadows (0 bad): `vocab_tp` 0 diffs (`5.95e-7`), `gemm` 0 bad, `attn` 9,802 checks 0 bad (`1.46e-2`, `g_keqv=100%`), `layer` 19,002 checks 0 bad (`4.42e-3`).
+  - Profile: `oneshotAllreduceFusionKernel` served all 61× decode ARs (`6.28 us` vs Wave-3 `10.46 us` twoshot), prefill `fused_moe_kernel 435.5 → 394.0 us` (−9.5%), `kernel_us/busy_us = 1.181×` overlap.
+
+### 7.4 Wave-4 Commits & HF Uploads (`42dotzip/halo-async-rl-artifacts`, private)
+- Commits on `gemma-wave4-slim` (unpushed): `5ce30fc2` (code-slimmer), `aab4075a` (decode-moe-fusion), `b7b17395` (trainer-rocket), `b3814fc7` (decode-attn-cuda).
+- HF uploads: `archive/competition-artifacts/` & `archive/kernels-candidates-795c23e6/` (`@21ae5de8`), `wave4-verify/code-slimmer/` (`@d588766e`), `wave4-verify/decode-moe-fusion/` (`@9465f818`), `wave4-verify/trainer-rocket/` (`@c64f936d`), `wave4-verify/decode-attn-cuda/` (`@7b92dee4`), `server-ab/p-all8-wave4/server_ab_wave4_m64.log` (`@98a55b2e`), `server-ab/p-all8-wave4/server_ab_wave4_m32.log` (`@111b0d0c`).
