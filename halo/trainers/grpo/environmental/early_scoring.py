@@ -14,6 +14,7 @@ from torch.nn.utils.rnn import pad_sequence
 from halo.diagnostics.phase_timers import Phase
 from halo.env import early_round_scoring
 from halo.environments.rollouts.episode_loop import RolloutResult
+from halo.models.attention.prefix_tree import partition_prefix_tree_rows
 from halo.runtime.consensus import rank_max
 from halo.runtime.ranks import is_global_main_process
 from halo.trainers.grpo.environmental.step_batch import StepRows, _row_on_device
@@ -75,6 +76,14 @@ class ScoredEpisode:
 def attended_tokens(row: TurnRow) -> int:
     """The row's attended tokens in the step's batch: its prompt, and its completion where a loss token keeps it."""
     return row.prompt_ids.numel() + (row.completion_ids.numel() if bool(row.loss_mask.any()) else 0)
+
+
+def _row_attended_ids(row: TurnRow) -> list[int]:
+    """Host token ids of ``row``'s attended span, matching :func:`attended_tokens`."""
+    ids = row.prompt_ids.tolist()
+    if bool(row.loss_mask.any()):
+        ids.extend(row.completion_ids.tolist())
+    return ids
 
 
 def same_rows(early: Sequence[TurnRow], step: Sequence[TurnRow]) -> bool:
@@ -223,6 +232,10 @@ class EarlyScoringMixin:
         ]
         if not pending:
             return []
+        if self._uses_prefix_tree_plan():
+            rows_ids = [_row_attended_ids(self._early_episodes[index].rows[j]) for index, j in pending]
+            bins, _ = partition_prefix_tree_rows(rows_ids, None, budget)
+            return [pending[i] for i in sorted(bins[0])]
         lengths = [self._early_episodes[index].tokens[j] for index, j in pending]
         return [pending[i] for i in sorted(first_fit_decreasing(lengths, budget)[0])]
 
@@ -267,7 +280,12 @@ class EarlyScoringMixin:
             )
         self._early_row_scores = scores
 
-    def _plan_unscored_rows(self, step: StepRows, num_dummy_rows: int) -> tuple[MicrobatchPlan, torch.Tensor, list]:
+    def _plan_unscored_rows(
+        self,
+        step: StepRows,
+        num_dummy_rows: int,
+        trained_rows: torch.Tensor | None = None,
+    ) -> tuple[MicrobatchPlan, torch.Tensor, list]:
         """COLLECTIVE (the plan's agreement). The recompute's plan over the rows the wait left, this rank's mask of the
         rows it scored and their log-probs; records the share of rows and of attended tokens scored early."""
         scores, self._early_row_scores = self._early_row_scores or [], None
@@ -275,12 +293,22 @@ class EarlyScoringMixin:
         held = torch.zeros(rows, dtype=torch.bool)
         held[: len(scores)] = torch.tensor([logps is not None for logps in scores], dtype=torch.bool)
         held = held.to(step.attention_mask.device)
-        plan = self._plan_round(step.attention_mask, num_dummy_rows, trained=~held)
+        if trained_rows is None:
+            unscored, keep_early = ~held, held
+        else:
+            trained = trained_rows.to(dtype=torch.bool, device=held.device)
+            unscored, keep_early = ~held & trained, held & trained
+        plan = self._plan_round(
+            step.attention_mask,
+            num_dummy_rows,
+            trained=unscored,
+            input_ids=step.prompt_completion_ids,
+        )
         real = rows - num_dummy_rows
         attended = step.attention_mask[:real].sum(dim=1)
         self._world_metrics.fraction(EARLY_SCORED_ROW_FRAC_KEY, held[:real].sum(), real)
         self._world_metrics.fraction(EARLY_SCORED_TOKEN_FRAC_KEY, attended[held[:real]].sum(), attended.sum())
-        return plan, held, scores
+        return plan, keep_early, scores
 
     @staticmethod
     def _with_early_scores(recompute_logps: torch.Tensor, held: torch.Tensor, scores: list) -> torch.Tensor:

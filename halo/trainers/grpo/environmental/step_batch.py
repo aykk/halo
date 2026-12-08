@@ -212,7 +212,6 @@ class StepBatchMixin:
             skip_zero_loss_no_grad()
             and self._packs_microbatches
             and mode == "train"
-            and not self._early_scoring
             and self._score_centering is None
             and self._routing_injector is None
             and not self.async_config.isr_engine_reference
@@ -237,7 +236,9 @@ class StepBatchMixin:
                 completion_mask=step.completion_mask * trained_rows.unsqueeze(1).to(step.completion_mask.dtype),
             )
             with torch.no_grad():
-                scores = self._score_step(scoring_step, batch_rows, rollout_routing, engine_logps, mode, plan)
+                scores = self._score_step(
+                    scoring_step, batch_rows, rollout_routing, engine_logps, mode, plan, trained_rows=trained_rows
+                )
             scores = self._apply_opsm_stage(scores, local_advantages)
         else:
             plan = (
@@ -418,6 +419,7 @@ class StepBatchMixin:
         engine_logps: list[torch.Tensor | None] | None,
         mode: str,
         plan: MicrobatchPlan | None,
+        trained_rows: torch.Tensor | None = None,
     ) -> StepScores:
         """The policy recompute, the IS weights with forced closes zeroed, and the reference log-probs clamped against
         the policy's. Both forwards run in the deal's order, or one scoring call per bin of a packed round; scores
@@ -432,7 +434,7 @@ class StepBatchMixin:
         recompute_plan, recompute_order, early = plan, order, None
         # Armed at construction and gated on the mode and the packing alone, so every rank plans the left rows too.
         if self._early_scoring and plan is not None and mode == "train":
-            recompute_plan, *early = self._plan_unscored_rows(step, rows.num_dummy_rows)
+            recompute_plan, *early = self._plan_unscored_rows(step, rows.num_dummy_rows, trained_rows=trained_rows)
             recompute_order = torch.tensor(recompute_plan.order, dtype=torch.long, device=step.attention_mask.device)
         with self._phase_timers.span(Phase.NO_GRAD):
             recompute_logps, captured_routing = self._recompute_logps_and_routing(

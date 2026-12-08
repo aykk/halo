@@ -153,3 +153,7 @@ def test_vectorized_routed_experts_tp_sharding_exact(tp_size: int):
 
         assert torch.equal(fast_w13, ref_w13)
         assert torch.equal(fast_w2, ref_w2)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
