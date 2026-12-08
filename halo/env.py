@@ -239,6 +239,12 @@ def early_prefetch_submit() -> bool:
     return env_flag("HALO_EARLY_PREFETCH_SUBMIT")
 
 
+def rollout_prompt_affinity() -> bool:
+    """Whether ``RolloutManager`` routes identical prompts within a round to the same rollout server URL to maximize
+    automatic prefix-cache hits across GRPO siblings; unset keeps per-episode round-robin as base."""
+    return env_flag("HALO_ROLLOUT_PROMPT_AFFINITY")
+
+
 @overload
 def env_str(name: str, default: str) -> str: ...
 @overload

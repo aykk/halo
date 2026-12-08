@@ -21,6 +21,7 @@ import aiohttp
 import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 
+from halo.env import rollout_prompt_affinity
 from halo.environments.environment_base import EnvironmentBase
 from halo.environments.episodes.episode_keys import CONTEXT_OVERFLOW_KEY
 from halo.environments.episodes.reasoning_effort import EpisodeEffort, bind_episode_effort
@@ -660,11 +661,27 @@ class RolloutManager:
         self._url_idx += 1
         return url
 
-    async def _play_leased(self, prompt: str, ctx: dict | None, config: RolloutConfig, adapter: str | None):
+    async def _play_leased(
+        self,
+        prompt: str,
+        ctx: dict | None,
+        config: RolloutConfig,
+        adapter: str | None,
+        preferred_url: str | None = None,
+    ):
         """One episode on a server that holds ``adapter``. A server that answers that it does not is excluded for the
         version and the episode replayed on the next, as it failed on its first request."""
-        for _ in range(len(self.server_urls)):
-            url = self._next_url(adapter)
+        for attempt in range(len(self.server_urls)):
+            url = None
+            if attempt == 0 and preferred_url is not None:
+                if adapter is None or self._adapter_routes is None:
+                    url = preferred_url
+                else:
+                    eligible = self._adapter_routes.eligible(self.server_urls, adapter)
+                    if preferred_url in eligible:
+                        url = preferred_url
+            if url is None:
+                url = self._next_url(adapter)
             ref = self._next_actor().run_episode.remote(prompt=prompt, context=ctx, server_url=url, config=config)
             try:
                 result = await _await_with_deadline(
@@ -699,11 +716,13 @@ class RolloutManager:
         results: list[RolloutResult | None] = [None] * len(prompts)
         errors: list[Exception | None] = [None] * len(prompts)
 
-        async def _run(idx: int, prompt: str, ctx: dict | None):
+        async def _run(idx: int, prompt: str, ctx: dict | None, preferred_url: str | None):
             async with sem:
                 try:
                     with self._episode_config() as (config, adapter):
-                        results[idx] = await self._play_leased(prompt, ctx, config, adapter)
+                        results[idx] = await self._play_leased(
+                            prompt, ctx, config, adapter, preferred_url=preferred_url
+                        )
                 except Exception as e:
                     self._log_failure(idx, e)
                     errors[idx] = e
@@ -713,7 +732,18 @@ class RolloutManager:
 
         # Paired before the first task starts, so a length mismatch submits no episode.
         episodes = list(zip(prompts, contexts, strict=True))
-        tasks = [asyncio.create_task(_run(i, p, c)) for i, (p, c) in enumerate(episodes)]
+        if rollout_prompt_affinity() and len(self.server_urls) > 1:
+            prompt_to_url: dict[str, str] = {}
+            preferred_urls: list[str | None] = []
+            for prompt, _ in episodes:
+                url = prompt_to_url.get(prompt)
+                if url is None:
+                    url = self._next_url()
+                    prompt_to_url[prompt] = url
+                preferred_urls.append(url)
+        else:
+            preferred_urls = [None] * len(episodes)
+        tasks = [asyncio.create_task(_run(i, p, c, preferred_urls[i])) for i, (p, c) in enumerate(episodes)]
         await asyncio.gather(*tasks, return_exceptions=True)
 
         # Typed, never ``str(e)``: the deadline's bare ``TimeoutError`` stringifies to "", and an empty
