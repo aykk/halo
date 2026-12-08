@@ -20,7 +20,7 @@ VOCAB_TILE = 16384
 
 # L2-resident vocab-outer tiling for single-target bf16 CUDA sweeps: keeps W_tile hot in L2, writes grad_weight
 # directly in weight dtype (~2.5 GiB saved at V=262k), and chunks recompute to 4096 rows (-128 MiB raw_buf).
-_TRITON_SEQ_TILE, _TRITON_BWD_DIRECT_SEQ, _TRITON_VOCAB_TILE = 4096, 8192, 8192
+_TRITON_SEQ_TILE, _TRITON_BWD_SEQ_TILE, _TRITON_BWD_DIRECT_SEQ, _TRITON_VOCAB_TILE = 4096, 8192, 16384, 8192
 _TRITON_FWD_BLOCK_W, _TRITON_BWD_BLOCK_W, _TRITON_BWD_ROWS = 2048, 1024, 2
 _LOG2E = tl.constexpr(1.4426950408889634)
 
@@ -226,7 +226,7 @@ def _triton_vocab_outer_backward(
         grad_logprobs.to(torch.float32).contiguous(),
     )
     direct_dw = needs_weight and n_rows <= _TRITON_BWD_DIRECT_SEQ
-    seq_tile = _TRITON_BWD_DIRECT_SEQ if direct_dw else _TRITON_SEQ_TILE
+    seq_tile = _TRITON_BWD_DIRECT_SEQ if direct_dw else _TRITON_BWD_SEQ_TILE
     grad_hidden = torch.empty((n_rows, hidden_dim), device=device, dtype=torch.float32) if needs_hidden else None
     grad_weight = torch.empty(weight.shape, device=device, dtype=weight.dtype) if needs_weight else None
     dw_tile_buf = (
