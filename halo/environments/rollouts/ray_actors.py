@@ -720,9 +720,12 @@ class RolloutManager:
             async with sem:
                 try:
                     with self._episode_config() as (config, adapter):
-                        results[idx] = await self._play_leased(
-                            prompt, ctx, config, adapter, preferred_url=preferred_url
-                        )
+                        if preferred_url is not None:
+                            results[idx] = await self._play_leased(
+                                prompt, ctx, config, adapter, preferred_url=preferred_url
+                            )
+                        else:
+                            results[idx] = await self._play_leased(prompt, ctx, config, adapter)
                 except Exception as e:
                     self._log_failure(idx, e)
                     errors[idx] = e
