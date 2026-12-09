@@ -296,7 +296,31 @@ def _install_fast_weight_reload() -> None:
         halo_start_patches.say(f"layer in-place unquantized layerwise reload skipped: {exc}")
 
 
+def _patch_shared_instance_id(module) -> None:
+    """Keep VllmConfig.instance_id identical across all --api-server-count workers of one server launch."""
+    sid = os.environ.get("HALO_SHARED_INSTANCE_ID", "").strip()
+    cls = getattr(module, "VllmConfig", None)
+    if not sid or cls is None or getattr(cls, "_halo_shared_instance_id", False):
+        return
+    hook_name = "__post_init__" if hasattr(cls, "__post_init__") else ("model_post_init" if hasattr(cls, "model_post_init") else None)  # fmt: skip
+    if hook_name is None:
+        return
+    orig = getattr(cls, hook_name)
+
+    def patched_post_init(self, *args, **kwargs):
+        res = orig(self, *args, **kwargs)
+        self.instance_id = sid
+        return res
+
+    setattr(cls, hook_name, patched_post_init)
+    cls._halo_shared_instance_id = True
+    halo_start_patches.say(f"layer pinned shared VllmConfig.instance_id={sid}")
+
+
 def apply(module) -> None:
+    if hasattr(module, "VllmConfig") and not hasattr(module, "Gemma4Model"):
+        _patch_shared_instance_id(module)
+        return
     from vllm.distributed import tensor_model_parallel_all_reduce
 
     _install_fast_weight_reload()

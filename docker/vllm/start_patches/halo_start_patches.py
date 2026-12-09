@@ -5,6 +5,7 @@ import importlib.abc
 import importlib.util
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -22,7 +23,10 @@ HOOKS = {
         "vllm.vllm_flash_attn.cute.interface": "halo_fa4_tile_patch",
         "vllm.v1.attention.backends.flash_attn": "halo_attn_patch",
     },  # fmt: skip
-    "layer": {"vllm.model_executor.models.gemma4": "halo_gemma4_layer_patch"},
+    "layer": {
+        "vllm.config.vllm": "halo_gemma4_layer_patch",
+        "vllm.model_executor.models.gemma4": "halo_gemma4_layer_patch",
+    },
 }
 SHADOW_ENV = ("HALO_START_SHADOW", "HALO_VOCAB_SHADOW")
 FLAG_EVERY = 32
@@ -155,3 +159,4 @@ def export_env() -> None:
     entries = [e for e in os.environ.get("PYTHONPATH", "").split(os.pathsep) if e and e != str(HERE)]
     os.environ["PYTHONPATH"] = os.pathsep.join([str(HERE), *entries])
     os.environ["HALO_START_PATCHES"] = ",".join(chosen())
+    os.environ.setdefault("HALO_SHARED_INSTANCE_ID", str(time.time_ns()))
