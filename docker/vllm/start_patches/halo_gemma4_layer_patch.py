@@ -154,7 +154,7 @@ def _warmup_decode_kernels(layer) -> None:
                 xm = z(m, h)
                 p10d_hopper.run({"x": xm, "w13": w13_d, "w2": w2_d}, None, **p10d_cfg)
                 gf.gemma4_decode_router_gemm_topk(xm, rw, rsc, topk=topk)
-            for m in (8, 16, 32, 64, 128, 129, 1024, 1537):
+            for m in (8, 16, 32, 64, 128, 129, 1024, 1537, 3073):
                 if m > MAX_DECODE_M and not p10m_hopper.can_use_prefill_tma(x32, w13_m, w2_m):
                     continue
                 xm = z(m, h)
@@ -176,7 +176,7 @@ def _warmup_decode_kernels(layer) -> None:
 
 
 def _configure_tp2_allreduce() -> None:
-    """Raise FlashInfer MNNVL ONESHOT threshold to 2 MiB on TP=2 so M=64 packed [128, 2816] AR uses ONESHOT."""
+    """Force FlashInfer MNNVL TWOSHOT on TP=2 (beats ONESHOT by 8-33 us/30L at M=64..128 on H200 NVLink)."""
     try:
         from vllm.distributed import get_tensor_model_parallel_world_size
 
@@ -184,9 +184,9 @@ def _configure_tp2_allreduce() -> None:
             return
         import flashinfer.comm.trtllm_mnnvl_ar as mnnvl_ar
 
-        if getattr(mnnvl_ar, "MNNVL_ONE_SHOT_THRESHOLD", 0) < 2 * 1024 * 1024:
-            mnnvl_ar.MNNVL_ONE_SHOT_THRESHOLD = 2 * 1024 * 1024
-            halo_start_patches.say("layer raised FlashInfer MNNVL_ONE_SHOT_THRESHOLD to 2 MiB for TP=2")
+        if getattr(mnnvl_ar, "MNNVL_ONE_SHOT_THRESHOLD", 0) != 0:
+            mnnvl_ar.MNNVL_ONE_SHOT_THRESHOLD = 0
+            halo_start_patches.say("layer set FlashInfer MNNVL_ONE_SHOT_THRESHOLD=0 (TWOSHOT) for TP=2")
     except Exception:
         pass
 

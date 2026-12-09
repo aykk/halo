@@ -268,7 +268,15 @@ def run_prefill_tma(
     tw, ti = topk_weights.contiguous(), topk_ids.contiguous()
     m, k, e, n, top_k = x.shape[0], x.shape[1], w13.shape[0], w2.shape[2], ti.shape[1]
     pairs = m * top_k
-    bm, bh, nw, stages, pdl = (64, 64, 4, 4, True) if m <= 768 else ((128, 128, 8, 3, False) if (m <= 1536 and n >= 128) else (128, 64, 4, 3, False))  # fmt: skip
+    if m <= 768:
+        bm, bh, nw_gu, st_gu, bo, nw_dn, st_dn, pdl = 64, 64, 4, 4, 128, 4, 4, True
+    elif m <= 1536 and n >= 128:
+        bm, bh, nw_gu, st_gu, bo, nw_dn, st_dn, pdl = 128, 128, 8, 3, 128, 8, 3, False
+    elif n >= 128:
+        bm, bh, nw_gu, st_gu, pdl = 128, 128, 8, 4, False
+        bo, nw_dn, st_dn = (256, 8, 4) if (m > 3072 and k % 256 == 0) else (128, 4, 3)
+    else:
+        bm, bh, nw_gu, st_gu, bo, nw_dn, st_dn, pdl = 128, 64, 4, 3, 128, 4, 3, False
 
     sids, eids, npost = moe_align_block_size(ti, bm, e)
     max_m = sids.shape[0] // bm
@@ -280,12 +288,12 @@ def run_prefill_tma(
     w13_td = C.get_tma_desc(w13.view(e * 2 * n, k), (bh, 64))
     _p10m_prefill_gate_up_tma_kernel[(max_m * triton.cdiv(n, bh),)](
         x, w13_td, act, sids, eids, npost, n, k, top_k, pairs, x.stride(0), act.stride(0),
-        BM=bm, BH=bh, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc, num_warps=nw, num_stages=stages,
+        BM=bm, BH=bh, BK=64, GROUP_M=8, STAGES=st_gu, PDL=use_gdc, num_warps=nw_gu, num_stages=st_gu,
     )  # fmt: skip
-    w2_td = C.get_tma_desc(w2.view(e * k, n), (128, 64))
-    _p10m_prefill_down_tma_kernel[(max_m * (k // 128),)](
+    w2_td = C.get_tma_desc(w2.view(e * k, n), (bo, 64))
+    _p10m_prefill_down_tma_kernel[(max_m * (k // bo),)](
         act, w2_td, yb.view(pairs, k), sids, eids, npost, tw.view(-1), n, k, pairs, act.stride(0), k,
-        BM=bm, BO=128, BK=64, GROUP_M=8, STAGES=stages, PDL=use_gdc, num_warps=nw, num_stages=stages, **dep,
+        BM=bm, BO=bo, BK=64, GROUP_M=8, STAGES=st_dn, PDL=use_gdc, num_warps=nw_dn, num_stages=st_dn, **dep,
     )  # fmt: skip
     out = x.new_empty((m, k)) if out is None else out
     if top_k in (2, 3, 4, 8) and out.is_contiguous() and hasattr(torch.ops._moe_C, "moe_sum"):
