@@ -1026,7 +1026,7 @@ def launch_wb_global_d512(
     ):  # fmt: skip
         k_eq_v = k_norm_weight is not None
         use_tma = k_eq_v and backend != "cpasync" and _can_use_global_tma(kv_cache)
-        max_splits, target_work = (32 if m <= 3 else (16 if m <= 64 else 8)), (132 if m <= 8 else 264)
+        max_splits, target_work = (32 if m <= 3 else (16 if m <= 64 else 8)), (132 if m <= 8 else (396 if m >= 89 else 264))  # fmt: skip
         op, lp = ws.views(m, h_q, max_splits, d)
         ext.launch_global_d512_cuda(
             q, k_norm_weight if k_eq_v else q, kv_cache, block_table, seq_lens, out, op, lp, ws.req_nsplits,
