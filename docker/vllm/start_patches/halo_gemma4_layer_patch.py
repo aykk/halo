@@ -317,8 +317,94 @@ def _patch_shared_instance_id(module) -> None:
     halo_start_patches.say(f"layer pinned shared VllmConfig.instance_id={sid}")
 
 
+def _patch_fast_server_info(module) -> None:
+    """Share and pre-warm /server_info's ~8s collect_env() across all --api-server-count workers."""
+    if getattr(module, "_halo_fast_server_info", False):
+        return
+    import json
+    import tempfile
+    import threading
+    from pathlib import Path
+
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None  # type: ignore[assignment]
+
+    orig_fn = module._get_system_env_info_cached
+    mem_lock = threading.Lock()
+    mem_cache: dict[str, dict] = {}
+
+    def _paths() -> tuple[Path, Path]:
+        sid = os.environ.get("HALO_SHARED_INSTANCE_ID", "").strip() or "default"
+        cache_path = Path(tempfile.gettempdir()) / f"halo_vllm_sysenv_{sid}.json"
+        return cache_path, cache_path.with_suffix(".lock")
+
+    def _read_disk(cache_path: Path) -> dict | None:
+        try:
+            if cache_path.is_file():
+                data = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data:
+                    return data
+        except Exception:
+            pass
+        return None
+
+    def _write_disk(cache_path: Path, data: dict) -> None:
+        try:
+            tmp = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data, default=str), encoding="utf-8")
+            os.replace(tmp, cache_path)
+        except Exception:
+            pass
+
+    def fast_get_system_env_info() -> dict:
+        if (hit := mem_cache.get("v")) is not None:
+            return hit
+        with mem_lock:
+            if (hit := mem_cache.get("v")) is not None:
+                return hit
+            cache_path, lock_path = _paths()
+            if (disk := _read_disk(cache_path)) is not None:
+                mem_cache["v"] = disk
+                return disk
+            if fcntl is not None:
+                with open(lock_path, "a+") as lock_f:
+                    fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+                    try:
+                        if (disk := _read_disk(cache_path)) is not None:
+                            mem_cache["v"] = disk
+                            return disk
+                        data = orig_fn()
+                        mem_cache["v"] = data
+                        _write_disk(cache_path, data)
+                        return data
+                    finally:
+                        fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+            data = orig_fn()
+            mem_cache["v"] = data
+            _write_disk(cache_path, data)
+            return data
+
+    module._get_system_env_info_cached = fast_get_system_env_info
+    orig_attach = module.attach_router
+
+    def prewarming_attach_router(app):
+        res = orig_attach(app)
+        threading.Thread(target=fast_get_system_env_info, daemon=True, name="halo-sysenv-warm").start()
+        return res
+
+    module.attach_router = prewarming_attach_router
+    module._halo_fast_server_info = True
+    halo_start_patches.say(f"layer installed shared pre-warming /server_info cache ({_paths()[0].name})")
+
+
 def apply(module) -> None:
-    if hasattr(module, "VllmConfig") and not hasattr(module, "Gemma4Model"):
+    mod_name = getattr(module, "__name__", "")
+    if mod_name == "vllm.entrypoints.serve.dev.server_info.api_router":
+        _patch_fast_server_info(module)
+        return
+    if mod_name == "vllm.config.vllm":
         _patch_shared_instance_id(module)
         return
     from vllm.distributed import tensor_model_parallel_all_reduce

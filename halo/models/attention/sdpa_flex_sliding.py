@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import inspect
 import logging
-from dataclasses import dataclass, field
 
 import torch
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
@@ -35,9 +34,6 @@ from halo.models.attention.hopper_d512_attention import (
     supports_hopper_d512_attention,
     warm_hopper_d512_attention,
 )
-from halo.models.attention.prefix_tree import TreeCausalMask, get_active_tree_attention_mask
-from halo.models.attention.tree import _GatherTokens
-from halo.models.attention.tree_plan import GATHER_KEYS_PER_CALL
 from halo.models.attention.layout import (
     AttentionCall,
     attention_call,
@@ -45,6 +41,7 @@ from halo.models.attention.layout import (
     has_sliding_window_layers,
     resolve_head_dim,
 )
+from halo.models.attention.prefix_tree import TreeCausalMask, get_active_tree_attention_mask
 from halo.models.attention.selection import (
     FLASH_MAX_HEAD_DIM,
     declared_model_class,
@@ -53,6 +50,8 @@ from halo.models.attention.selection import (
     has_attention_logit_softcap,
     has_head_dim_beyond_flash,
 )
+from halo.models.attention.tree import _GatherTokens
+from halo.models.attention.tree_plan import GATHER_KEYS_PER_CALL
 
 logger = logging.getLogger(__name__)
 
@@ -116,16 +115,29 @@ _warned_unwarmed_calls: set[tuple] = set()
 _fa3_varlen_fn = None
 
 
-@dataclass
 class _PackedCausalMask:
-    """O(N) packed-document boundary metadata produced by ``_flex_sliding_mask`` on Hopper CUDA."""
+    """O(N) packed-document boundary metadata produced by ``_flex_sliding_mask`` on Hopper CUDA.
 
-    cu_seqlens: torch.Tensor
-    max_seqlen: int
-    batch_size: int
-    seq_len: int
-    local_size: int | None
-    lpt_cache: dict[tuple[bool, int], tuple[torch.Tensor, torch.Tensor]] = field(default_factory=dict)
+    Plain ``__slots__`` class (not a ``@dataclass``) so FSDP2's pytree traversal preserves ``lpt_cache`` across layers.
+    """
+
+    __slots__ = ("cu_seqlens", "max_seqlen", "batch_size", "seq_len", "local_size", "lpt_cache")
+
+    def __init__(
+        self,
+        cu_seqlens: torch.Tensor,
+        max_seqlen: int,
+        batch_size: int,
+        seq_len: int,
+        local_size: int | None,
+        lpt_cache: dict[tuple[bool, int], tuple[torch.Tensor, torch.Tensor]] | None = None,
+    ) -> None:
+        self.cu_seqlens = cu_seqlens
+        self.max_seqlen = max_seqlen
+        self.batch_size = batch_size
+        self.seq_len = seq_len
+        self.local_size = local_size
+        self.lpt_cache = {} if lpt_cache is None else lpt_cache
 
     def to_dense_bool_mask(self) -> torch.Tensor:
         device = self.cu_seqlens.device
@@ -720,9 +732,13 @@ def flex_sliding_attention(
                 out = _fa3_tree_sliding_attention(q_cast, k_cast, v_cast, tree, scale, window)
                 if out is not None:
                     return out, None
-            if sliding_window is None and tree.local_size is None:
-                if keqv_perm and supports_hopper_d512_attention(q_cast, k_cast, v_cast, keqv_perm=True):
-                    return hopper_d512_tree_causal_attention(q_cast, k_cast, v_cast, tree, scale), None
+            if (
+                sliding_window is None
+                and tree.local_size is None
+                and keqv_perm
+                and supports_hopper_d512_attention(q_cast, k_cast, v_cast, keqv_perm=True)
+            ):
+                return hopper_d512_tree_causal_attention(q_cast, k_cast, v_cast, tree, scale), None
             if _flex_widths(q_cast.shape[-1], v_cast.shape[-1]) and tree.seq_len > _TILE:
                 return _block_sparse_attention(query, key, value, [tree.to_sliding_block_mask()], scaling), None
         attention_mask = tree.to_dense_bool_mask()

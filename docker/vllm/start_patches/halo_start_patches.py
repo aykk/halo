@@ -25,6 +25,7 @@ HOOKS = {
     },  # fmt: skip
     "layer": {
         "vllm.config.vllm": "halo_gemma4_layer_patch",
+        "vllm.entrypoints.serve.dev.server_info.api_router": "halo_gemma4_layer_patch",
         "vllm.model_executor.models.gemma4": "halo_gemma4_layer_patch",
     },
 }

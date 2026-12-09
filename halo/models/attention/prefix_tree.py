@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import contextlib
 import threading
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from typing import Sequence
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 
+import numpy as np
 import torch
 from torch.nn.attention.flex_attention import BlockMask
 
@@ -137,27 +137,70 @@ def partition_prefix_tree_rows(
     return [p[0] for p in pairs], [p[1] for p in pairs]
 
 
-@dataclass
 class TreeCausalMask:
-    """DFS pre-order prefix-tree attention metadata shared across all layers of one forward pass."""
+    """DFS pre-order prefix-tree attention metadata shared across all layers of one forward pass.
 
-    seg_tin: torch.Tensor          # [S] int32
-    seg_mid: torch.Tensor          # [S] int32
-    seg_tout: torch.Tensor         # [S] int32
-    seg_depth: torch.Tensor        # [S] int32
-    anc_ofs: torch.Tensor          # [S + 1] int32 (strict ancestors CSR offsets)
-    anc_seg: torch.Tensor          # [A] int32 (strict ancestor segment ids, root-to-parent)
-    pos_i32: torch.Tensor          # [N_tree] int32 (depth per token)
-    tout_per_token: torch.Tensor   # [N_tree] int32 (subtree end per token)
-    seq_len: int
-    local_size: int | None
-    host_tin: tuple[int, ...] = ()
-    host_mid: tuple[int, ...] = ()
-    host_tout: tuple[int, ...] = ()
-    host_depth: tuple[int, ...] = ()
-    host_anc_ofs: tuple[int, ...] = ()
-    host_anc_seg: tuple[int, ...] = ()
-    cache: dict = field(default_factory=dict)
+    Plain ``__slots__`` class (not a ``@dataclass``) so FSDP2's pytree input-casting traversal treats it as an opaque
+    leaf and preserves the shared ``cache`` across all decoder layers and activation-checkpointing recomputes.
+    """
+
+    __slots__ = (
+        "seg_tin",
+        "seg_mid",
+        "seg_tout",
+        "seg_depth",
+        "anc_ofs",
+        "anc_seg",
+        "pos_i32",
+        "tout_per_token",
+        "seq_len",
+        "local_size",
+        "host_tin",
+        "host_mid",
+        "host_tout",
+        "host_depth",
+        "host_anc_ofs",
+        "host_anc_seg",
+        "cache",
+    )
+
+    def __init__(
+        self,
+        seg_tin: torch.Tensor,
+        seg_mid: torch.Tensor,
+        seg_tout: torch.Tensor,
+        seg_depth: torch.Tensor,
+        anc_ofs: torch.Tensor,
+        anc_seg: torch.Tensor,
+        pos_i32: torch.Tensor,
+        tout_per_token: torch.Tensor,
+        seq_len: int,
+        local_size: int | None,
+        host_tin: tuple[int, ...] = (),
+        host_mid: tuple[int, ...] = (),
+        host_tout: tuple[int, ...] = (),
+        host_depth: tuple[int, ...] = (),
+        host_anc_ofs: tuple[int, ...] = (),
+        host_anc_seg: tuple[int, ...] = (),
+        cache: dict | None = None,
+    ) -> None:
+        self.seg_tin = seg_tin
+        self.seg_mid = seg_mid
+        self.seg_tout = seg_tout
+        self.seg_depth = seg_depth
+        self.anc_ofs = anc_ofs
+        self.anc_seg = anc_seg
+        self.pos_i32 = pos_i32
+        self.tout_per_token = tout_per_token
+        self.seq_len = seq_len
+        self.local_size = local_size
+        self.host_tin = host_tin
+        self.host_mid = host_mid
+        self.host_tout = host_tout
+        self.host_depth = host_depth
+        self.host_anc_ofs = host_anc_ofs
+        self.host_anc_seg = host_anc_seg
+        self.cache = {} if cache is None else cache
 
     def to_sliding_fa3_plan(
         self, window: int | None = None
@@ -176,7 +219,7 @@ class TreeCausalMask:
         cu_k_list = [0]
         max_q = 0
         max_k = 0
-        k_idx_list: list[int] = []
+        k_spans: list[tuple[int, int]] = []
         has_anc = False
         for s in range(len(tin)):
             s_tin, s_mid = tin[s], mid[s]
@@ -204,28 +247,34 @@ class TreeCausalMask:
             kept.append((s_tin, s_mid))
             k_len = 0
             for lo, hi in kept:
-                k_idx_list.extend(range(lo, hi))
+                k_spans.append((lo, hi))
                 k_len += hi - lo
             cu_k_list.append(cu_k_list[-1] + k_len)
             if k_len > max_k:
                 max_k = k_len
         dev = self.seg_tin.device
-        cu_q = torch.tensor(cu_q_list, dtype=torch.int32).to(dev, non_blocking=True)
-        cu_k = torch.tensor(cu_k_list, dtype=torch.int32).to(dev, non_blocking=True)
-        k_index = torch.tensor(k_idx_list, dtype=torch.long).to(dev, non_blocking=True) if has_anc else None
+        cu_q = torch.from_numpy(np.asarray(cu_q_list, dtype=np.int32)).to(dev, non_blocking=True)
+        cu_k = torch.from_numpy(np.asarray(cu_k_list, dtype=np.int32)).to(dev, non_blocking=True)
+        k_index: torch.Tensor | None = None
         if has_anc:
-            buckets: list[list[int]] = [[] for _ in range(self.seq_len)]
-            for pos, src in enumerate(k_idx_list):
-                buckets[src].append(pos)
-            rev_ofs_list = [0]
-            rev_idx_list: list[int] = []
-            for bucket in buckets:
-                rev_idx_list.extend(bucket)
-                rev_ofs_list.append(len(rev_idx_list))
+            total_k = cu_k_list[-1]
+            k_np = np.empty(total_k, dtype=np.int32)
+            off = 0
+            for lo, hi in k_spans:
+                span = hi - lo
+                k_np[off : off + span] = np.arange(lo, hi, dtype=np.int32)
+                off += span
+            counts = np.bincount(k_np, minlength=self.seq_len)
+            rev_ofs_np = np.empty(self.seq_len + 1, dtype=np.int32)
+            rev_ofs_np[0] = 0
+            np.cumsum(counts, dtype=np.int32, out=rev_ofs_np[1:])
+            rev_idx_np = np.argsort(k_np, kind="stable").astype(np.int32, copy=False)
+            k_idx_i32 = torch.from_numpy(k_np).to(dev, non_blocking=True)
+            k_index = k_idx_i32.to(torch.long)
             self.cache[("fa3_sliding_csr", win)] = (
-                torch.tensor(k_idx_list, dtype=torch.int32).to(dev, non_blocking=True),
-                torch.tensor(rev_ofs_list, dtype=torch.int32).to(dev, non_blocking=True),
-                torch.tensor(rev_idx_list, dtype=torch.int32).to(dev, non_blocking=True),
+                k_idx_i32,
+                torch.from_numpy(rev_ofs_np).to(dev, non_blocking=True),
+                torch.from_numpy(rev_idx_np).to(dev, non_blocking=True),
             )
         plan = (cu_q, cu_k, max_q, max_k, k_index)
         self.cache[key] = plan
@@ -486,14 +535,14 @@ def build_prefix_tree(
     anc_seg_t = torch.tensor(dfs_anc_seg, dtype=torch.int32).to(device, non_blocking=True)
     hidden_t = torch.tensor(hidden_idx, dtype=torch.long).to(device, non_blocking=True)
 
-    host_meta = dict(
-        host_tin=tuple(dfs_tin),
-        host_mid=tuple(dfs_mid),
-        host_tout=tuple(dfs_tout),
-        host_depth=tuple(dfs_depth),
-        host_anc_ofs=tuple(dfs_anc_ofs),
-        host_anc_seg=tuple(dfs_anc_seg),
-    )
+    host_meta = {
+        "host_tin": tuple(dfs_tin),
+        "host_mid": tuple(dfs_mid),
+        "host_tout": tuple(dfs_tout),
+        "host_depth": tuple(dfs_depth),
+        "host_anc_ofs": tuple(dfs_anc_ofs),
+        "host_anc_seg": tuple(dfs_anc_seg),
+    }
     full_mask = TreeCausalMask(
         seg_tin=seg_tin_t,
         seg_mid=seg_mid_t,
