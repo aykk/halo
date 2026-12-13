@@ -206,3 +206,37 @@ def test_dropping_the_v_copy_of_k_is_caught(patch):
     patch._apply_events(events, SHAPES["k_proj"], idx, values, drop_last=True)
     expected.load_weights([("k_proj", updated)])
     assert not torch.equal(applied.qkv, expected.qkv)
+
+
+def test_byte_equality_tells_signed_zeros_apart(patch):
+    zeros = torch.zeros(4, dtype=torch.bfloat16)
+    assert torch.equal(zeros, -zeros) and not patch._same_bytes(zeros, -zeros)
+    assert patch._same_bytes(zeros, zeros.clone())
+
+
+def test_fan_out_events_are_disjoint_and_two_writers_of_one_parameter_overlap(patch):
+    model = ToyModel(0)
+    owners = owners_of(model)
+    k = patch._entry(model, "k_proj", SHAPES["k_proj"], torch.bfloat16, owners)
+    q = patch._entry(model, "q_proj", SHAPES["q_proj"], torch.bfloat16, owners)
+    o = patch._entry(model, "o_proj", SHAPES["o_proj"], torch.bfloat16, owners)
+    assert len(k["spans"]) == 2 and not patch._overlapping(k["spans"] + q["spans"] + o["spans"])
+    assert patch._overlapping(q["spans"] + q["spans"])
+    assert patch._overlapping(o["spans"] + [patch._tensor_span(model.o.data)])
+
+
+def test_a_tensor_past_three_dims_is_not_mapped(patch):
+    model = ToyModel(0)
+    assert patch._entry(model, "norm", (1, 1, 1, HID), torch.bfloat16, owners_of(model)) is None
+
+
+def test_a_cached_map_goes_stale_when_its_parameter_is_replaced_or_the_dtype_changes(patch):
+    model = ToyModel(0)
+    entry = patch._entry(model, "q_proj", SHAPES["q_proj"], torch.bfloat16, owners_of(model))
+    _, live = patch._live(model)
+    assert patch._fresh(entry, live, torch.bfloat16)
+    assert not patch._fresh(entry, live, torch.float16)
+    model.qkv.data.copy_(torch.ones_like(model.qkv))
+    assert patch._fresh(entry, patch._live(model)[1], torch.bfloat16)
+    model.qkv.data = torch.zeros_like(model.qkv)
+    assert not patch._fresh(entry, patch._live(model)[1], torch.bfloat16)

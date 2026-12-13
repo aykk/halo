@@ -11,13 +11,23 @@ This keeps the wire and replaces the apply:
 - the fused expert banks (90.5% of the trained elements) scatter straight into the TP-local w13/w2 parameters by index
   arithmetic mirroring the layer patch's vectorized loader, behind the same guard (unquantized, no EP, no shared or
   padded experts) plus shape checks; any tensor outside it falls back;
-- every other tensor goes through vLLM's own sparse loader, whose duplicate sort the linear check makes redundant.
+- every other tensor of at most 3 dims is mapped from a recorded meta-probe run of the model's own load_weights (copy
+  events between a strided checkpoint block and a strided view of a contiguous parameter or buffer) and all of them are
+  applied in one Triton scatter per dtype. A cached map is reused only while every parameter it writes is still live
+  with the same data pointer, dtype and size and the incoming dtype matches; otherwise it is recorded again;
+- if any two fast writes of an update could touch the same byte (bounding ranges, expert banks included), the update
+  runs in received order with one launch per event instead, as vLLM's loader would;
+- the tensors left (unmappable) go through vLLM's own sparse loader after the fast writes. Their destinations are
+  unknown, so their ordering against the fast writes is not checked.
 
-HALO_SPARSE_TIMING=1 logs receive / validate / expert / rest seconds per update. HALO_SPARSE_FAST=0 sends every tensor
-through vLLM's loader; HALO_SPARSE_NATIVE_VALIDATE=1 keeps its sort. HALO_SPARSE_VERIFY=1 also applies every fast-path
-tensor through vLLM's loader and requires identical bytes (HALO_SPARSE_VERIFY_NEGATIVE=1 drops the up half of the first
-gate_up tensor, which the check must then catch). HALO_SPARSE_MODE_FILE names a file of `key=0/1` words (fast,
-native_validate, verify, negative, timing) read at every update, so one running server can be measured in each mode.
+HALO_SPARSE_TIMING=1 logs receive / validate / fast / rest seconds per update. HALO_SPARSE_FAST=0 sends every tensor
+through vLLM's loader; HALO_SPARSE_NATIVE_VALIDATE=1 keeps its sort for those (the linear check still runs whenever a
+fast path is on); HALO_SPARSE_MAPPED=0 keeps only the expert fast path. HALO_SPARSE_VERIFY=1 applies the fast tensors
+through vLLM's loader and through the production path from the same baseline and compares the byte views of every
+touched parameter: experts per tensor (as production applies them), the mapped tensors as one production batch, or the
+whole update in the ordered case. HALO_SPARSE_VERIFY_NEGATIVE=1 (only with verify) drops the up half of the first
+gate_up tensor and the last event of the first mapped tensor, which the check must catch. HALO_SPARSE_MODE_FILE names a
+file of `key=0/1` words (fast, native_validate, mapped, verify, negative, timing) read at every update.
 """
 
 import math
@@ -325,6 +335,70 @@ def _apply_batch(items: list, device: torch.device, block: int = 1024) -> None:
         )
 
 
+def _same_bytes(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Bitwise equality: unlike torch.equal, -0.0 differs from 0.0."""
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return False
+    return torch.equal(a.reshape(-1).view(torch.uint8), b.to(a.device).reshape(-1).view(torch.uint8))
+
+
+def _event_span(event) -> tuple[int, int]:
+    """Half-open byte range bounding every element an event writes."""
+    owner, offset, dst_strides, src_shape, _ = event
+    size = owner.element_size()
+    first = owner.data_ptr() + offset * size
+    return first, first + (1 + sum((n - 1) * s for n, s in zip(src_shape, dst_strides, strict=True))) * size
+
+
+def _tensor_span(tensor: torch.Tensor) -> tuple[int, int]:
+    return tensor.data_ptr(), tensor.data_ptr() + tensor.numel() * tensor.element_size()
+
+
+def _overlapping(spans) -> bool:
+    """Whether any two half-open ranges share a byte (conservative: bounding ranges of strided writes)."""
+    end = None
+    for lo, hi in sorted(spans):
+        if end is not None and lo < end:
+            return True
+        end = hi if end is None else max(end, hi)
+    return False
+
+
+def _live(model) -> tuple[dict, set]:
+    """(storage pointer -> contiguous-candidate tensors, the (data pointer, dtype, numel) of every parameter and buffer)."""
+    owners, live = {}, set()
+    for tensor in [*model.parameters(), *model.buffers()]:
+        owners.setdefault(tensor.untyped_storage().data_ptr(), []).append(tensor.data)
+        live.add((tensor.data_ptr(), tensor.dtype, tensor.numel()))
+    return owners, live
+
+
+def _entry(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners: dict):
+    """A mapped tensor's recorded events, their scatter descriptors and write ranges; None when it cannot be mapped
+    (the descriptor holds at most 3 checkpoint dims)."""
+    if len(shape) > 3:
+        return None
+    events = _record(model, name, shape, dtype, owners)
+    if not events:
+        return None
+    return {
+        "events": events,
+        "descs": [_descriptor(e, shape) for e in events],
+        "spans": [_event_span(e) for e in events],
+        "owners": list({id(e[0]): e[0] for e in events}.values()),
+        "dtype": dtype,
+    }
+
+
+def _fresh(entry, live: set, dtype: torch.dtype) -> bool:
+    """A cached entry still points at the model's current tensors: every owner it writes is a live parameter or buffer
+    with the same data pointer, dtype and size (the entry holds its owners, so no other tensor can reuse their memory),
+    and the incoming values have the dtype the descriptors were built for."""
+    return entry["dtype"] == dtype and all(
+        o.dtype == dtype and (o.data_ptr(), o.dtype, o.numel()) in live for o in entry["owners"]
+    )
+
+
 def apply(module) -> None:
     engine_cls = module.SparseNCCLWeightTransferEngine
     if getattr(engine_cls, "_halo_sparse", False):
@@ -351,13 +425,33 @@ def apply(module) -> None:
                         out[key] = value.strip().lower() in ("1", "true", "yes", "on")
         return out
 
+    def verify_group(model, owners: list, patches: list, produce, store) -> list | None:
+        """Apply `patches` through vLLM's loader and through `produce` from the same baseline and return the indices of
+        the owners whose bytes differ. If `produce` declines (returns False) the owners keep vLLM's result and None
+        comes back."""
+        before = [o.detach().to(store, copy=True) for o in owners]
+        load_checkpoint_weight_patches(model, patches, validate_unique_indices=False)
+        refs = [o.detach().to(store, copy=True) for o in owners]
+        for o, b in zip(owners, before, strict=True):
+            o.copy_(b)
+        del before
+        if produce() is False:
+            for o, r in zip(owners, refs, strict=True):
+                o.copy_(r)
+            return None
+        return [i for i, (o, r) in enumerate(zip(owners, refs, strict=True)) if not _same_bytes(o, r)]
+
     def receive_weights(self, update_info) -> None:
         mode = modes()
         timing, fast, native_validate = mode["timing"], mode["fast"], mode["native_validate"]
-        verify, negative, mapped = mode["verify"], mode["negative"], mode["mapped"]
+        verify, mapped = mode["verify"], mode["mapped"]
+        negative = mode["negative"] and verify
+        if mode["negative"] and not verify:
+            halo_start_patches.say("sparse negative control ignored: it needs verify=1")
         if self.model_update_group is None:
             raise RuntimeError("NCCL weight transfer not initialized. Call init_transfer_engine() first.")
         device = self.model_update_group.device
+        rank = getattr(self.model_update_group, "rank", "?")
         with torch.accelerator.device_index(device.index):
             stream = torch.cuda.current_stream(device=device)
             marks = [time.perf_counter()]
@@ -381,101 +475,122 @@ def apply(module) -> None:
                     marks.append(time.perf_counter())
 
             mark()
-            if not native_validate and not _valid(received, device):
+            if (fast or not native_validate) and not _valid(received, device):
                 raise ValueError(
                     "sparse update refused: indices not strictly increasing or out of range, or values not finite"
                 )
             mark()
-            routed = getattr(self, "_halo_routed", None)
-            if routed is None:
-                routed = self._halo_routed = _routed_by_layer(self.model)
-            rest, negated, negated_events, mapped_count, batch = [], negative, negative, 0, []
-            if not hasattr(self, "_halo_maps"):
-                self._halo_maps, self._halo_descs = {}, {}
-            owner_cache: dict = {}
-
-            def owners() -> dict:
-                if not owner_cache:
-                    for tensor in [*self.model.parameters(), *self.model.buffers()]:
-                        owner_cache.setdefault(tensor.untyped_storage().data_ptr(), []).append(tensor.data)
-                return owner_cache
-
+            if getattr(self, "_halo_model", None) is not self.model:
+                self._halo_model, self._halo_routed, self._halo_maps = self.model, _routed_by_layer(self.model), {}
+            routed, maps = self._halo_routed, self._halo_maps
+            owner_map, live = _live(self.model) if fast and mapped else ({}, set())
+            steps, rest, recorded = [], [], 0
             for name, shape, dtype, indices, values in received:
                 patch = CheckpointWeightPatch(name=name, shape=shape, dtype=dtype, values=values, indices=indices)
                 hit = _EXPERT.search(name) if fast and len(shape) == 3 else None
                 target = routed.get(int(hit.group(1))) if hit else None
-                if target is None or not _eligible(target):
-                    events = self._halo_maps.get(name, False) if fast and mapped else None
-                    if events is False:
-                        events = self._halo_maps[name] = _record(self.model, name, shape, dtype, owners())
-                    if not events:
-                        rest.append(patch)
-                        continue
-                    params = list({id(e[0]): e[0] for e in events}.values())
-                    references = None
-                    if verify:
-                        before = [p.clone() for p in params]
-                        load_checkpoint_weight_patches(self.model, [patch], validate_unique_indices=False)
-                        references = [p.clone() for p in params]
-                        for p, b in zip(params, before, strict=True):
-                            p.copy_(b)
-                        del before
-                    descs = self._halo_descs.get(name)
-                    if descs is None:
-                        descs = self._halo_descs[name] = [_descriptor(e, shape) for e in events]
-                    if negated_events:
-                        descs, negated_events = descs[:-1], False
-                    mapped_count += 1
-                    if references is None:
-                        batch.append((descs, indices, values))
-                        continue
-                    _apply_batch([(descs, indices, values)], device)
-                    if references is not None:
-                        STATE["verified"] += 1
-                        if not all(torch.equal(p, r) for p, r in zip(params, references, strict=True)):
-                            STATE["mismatched"] += 1
-                            halo_start_patches.say(f"sparse VERIFY MISMATCH {name} (mapped, {len(events)} events)")
+                if target is not None and _eligible(target):
+                    gate_up = hit.group(2) == "gate_up_proj"
+                    param = target.w13_weight if gate_up else target.w2_weight
+                    steps.append(("expert", patch, [param.data], (target, gate_up, shape, indices, values)))
                     continue
-                param = target.w13_weight if hit.group(2) == "gate_up_proj" else target.w2_weight
-                reference = None
-                if verify:
-                    before = param.detach().clone()
-                    load_checkpoint_weight_patches(self.model, [patch], validate_unique_indices=False)
-                    reference = param.detach().clone()
-                    param.data.copy_(before)
-                    del before
-                if hit.group(2) == "gate_up_proj":
-                    done = _apply_gate_up(target, shape, indices, values, negated)
-                    negated = False
+                entry = None
+                if fast and mapped:
+                    key = (name, shape, dtype)
+                    entry = maps.get(key, False)
+                    if entry and not _fresh(entry, live, dtype):
+                        entry = False
+                    if entry is False:
+                        entry = maps[key] = _entry(self.model, name, shape, dtype, owner_map)
+                        recorded += 1
+                if entry is None:
+                    rest.append(patch)
+                    continue
+                steps.append(("mapped", patch, entry["owners"], [entry["descs"], indices, values], entry["spans"]))
+            first_up = None
+            if negative:
+                first_up = next((s for s in steps if s[0] == "expert" and s[3][1]), None)
+                first_mapped = next((s for s in steps if s[0] == "mapped"), None)
+                if first_mapped is not None:
+                    first_mapped[3][0] = first_mapped[3][0][:-1]
+            spans = [_tensor_span(s[2][0]) for s in steps if s[0] == "expert"]
+            spans += [span for s in steps if s[0] == "mapped" for span in s[4]]
+            ordered = _overlapping(spans)
+
+            def run_expert(step) -> bool:
+                target, gate_up, shape, indices, values = step[3]
+                if gate_up:
+                    return _apply_gate_up(target, shape, indices, values, negative and step is first_up)
+                return _apply_down(target, shape, indices, values)
+
+            def run_ordered() -> None:
+                # Overlapping writes: every step in received order, one launch per event, as vLLM's loader would.
+                for step in steps:
+                    if step[0] == "expert":
+                        if not run_expert(step):
+                            load_checkpoint_weight_patches(self.model, [step[1]], validate_unique_indices=False)
+                        continue
+                    descs, indices, values = step[3]
+                    for desc in descs:
+                        _apply_batch([([desc], indices, values)], device)
+
+            def run_batched() -> None:
+                items = [tuple(s[3]) for s in steps if s[0] == "mapped"]
+                if items:
+                    _apply_batch(items, device)
+
+            names: dict = {}
+
+            def report(bad: list, owners: list, what: str) -> None:
+                STATE["mismatched"] += len(bad)
+                if bad and not names:
+                    for n, p in [*self.model.named_parameters(), *self.model.named_buffers()]:
+                        names.setdefault(p.data_ptr(), n)
+                for i in bad:
+                    halo_start_patches.say(
+                        f"sparse VERIFY MISMATCH {names.get(owners[i].data_ptr(), '?')} ({what}) rank {rank}"
+                    )
+
+            if not verify:
+                if ordered:
+                    run_ordered()
                 else:
-                    done = _apply_down(target, shape, indices, values)
-                if not done:
-                    if reference is not None:
-                        param.data.copy_(reference)
-                    else:
-                        rest.append(patch)
-                    continue
-                if reference is not None:
-                    STATE["verified"] += 1
-                    if not torch.equal(param.data, reference):
-                        STATE["mismatched"] += 1
-                        halo_start_patches.say(
-                            f"sparse VERIFY MISMATCH {name} rank {getattr(self.model_update_group, 'rank', '?')}"
-                        )
-            if batch:
-                _apply_batch(batch, device)
+                    rest += [s[1] for s in steps if s[0] == "expert" and not run_expert(s)]
+                    run_batched()
+            elif ordered:
+                # One whole-update comparison: every fast tensor through vLLM's loader vs the ordered production path.
+                owners = list({o.data_ptr(): o for s in steps for o in s[2]}.values())
+                bad = verify_group(self.model, owners, [s[1] for s in steps], run_ordered, "cpu")
+                STATE["verified"] += len(steps)
+                report(bad or [], owners, "ordered update")
+            else:
+                # Experts per tensor, as production applies them; every mapped tensor as one batch, as production
+                # applies them, against vLLM's loader on all of them from the same baseline. The two sets write
+                # disjoint memory (no overlap), so neither comparison sees the other's writes.
+                for step in [s for s in steps if s[0] == "expert"]:
+                    bad = verify_group(self.model, step[2], [step[1]], lambda s=step: run_expert(s), device)
+                    if bad is not None:
+                        STATE["verified"] += 1
+                        report(bad, step[2], "expert")
+                mapped_steps = [s for s in steps if s[0] == "mapped"]
+                if mapped_steps:
+                    owners = list({o.data_ptr(): o for s in mapped_steps for o in s[2]}.values())
+                    bad = verify_group(self.model, owners, [s[1] for s in mapped_steps], run_batched, "cpu")
+                    STATE["verified"] += len(mapped_steps)
+                    report(bad or [], owners, "mapped batch")
             mark()
             if rest:
                 load_checkpoint_weight_patches(self.model, rest, validate_unique_indices=native_validate)
             mark()
             STATE["updates"] += 1
             if timing:
-                names = ("receive", "validate", "fast", "rest")
-                spans = {k: round(b - a, 4) for k, a, b in zip(names, marks, marks[1:], strict=False)}
+                labels = ("receive", "validate", "fast", "rest")
+                spent = {k: round(b - a, 4) for k, a, b in zip(labels, marks, marks[1:], strict=False)}
                 halo_start_patches.say(
-                    f"sparse timing rank {getattr(self.model_update_group, 'rank', '?')} update {STATE['updates']} tensors {len(received)} "
-                    f"elements {sum(r[3].numel() for r in received)} mapped {mapped_count} rest {len(rest)} {spans} "
-                    f"verified {STATE['verified']} mismatched {STATE['mismatched']}"
+                    f"sparse timing rank {rank} update {STATE['updates']} tensors {len(received)} "
+                    f"elements {sum(r[3].numel() for r in received)} "
+                    f"mapped {sum(s[0] == 'mapped' for s in steps)} recorded {recorded} ordered {int(ordered)} "
+                    f"rest {len(rest)} {spent} verified {STATE['verified']} mismatched {STATE['mismatched']}"
                 )
 
     engine_cls.receive_weights = receive_weights
