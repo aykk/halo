@@ -308,6 +308,8 @@ def _apply_batch(items: list, device: torch.device, block: int = 1024) -> None:
             for desc in descs:
                 rows.append([*desc[:2], offset, indices.numel(), *desc[4:]])
             offset += indices.numel()
+        if not rows:
+            continue
         table = torch.tensor(rows, dtype=torch.int64, device=device)
         idx = torch.cat([g[1] for g in group])
         val = torch.cat([g[2] for g in group])
