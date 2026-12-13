@@ -154,12 +154,11 @@ def describe() -> Job:
     head_flags = option("--head-server-flags", "")
     if patches and head_patches:
         raise SystemExit("refused: pass either --server-patches or --head-server-patches, not both")
-    patch_re = r"(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer)(,(fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer))*"
+    names = "fa4|vocab|vocab_tp|mlp|moe|gemm|attn|layer|specgraph"
+    patch_re = rf"({names})(,({names}))*"
     for flag_name, val in (("--server-patches", patches), ("--head-server-patches", head_patches)):
         if val and not re.fullmatch(patch_re, val):
-            raise SystemExit(
-                f"refused: {flag_name} takes comma-separated names from fa4,vocab,vocab_tp,mlp,moe,gemm,attn,layer"
-            )
+            raise SystemExit(f"refused: {flag_name} takes comma-separated names from {names.replace('|', ',')}")
     if patches:
         serve_args += f" --reasoning-parser-plugin {PLUGIN}"
     trainer_env = {
