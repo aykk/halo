@@ -246,6 +246,13 @@ def early_prefetch_submit() -> bool:
     return env_flag("HALO_EARLY_PREFETCH_SUBMIT")
 
 
+def sandbox_speculative_tests() -> int:
+    """How many of one grade's tests may run at once, each on a sandbox session of its own, ahead of the grade that
+    judges them in order (:func:`halo.environments.tasks.coding.grading.run_solution_against_tests`); unset or 1 runs
+    them one at a time, as the base does."""
+    return env_positive_int("HALO_SANDBOX_SPECULATIVE_TESTS", 1)
+
+
 def rollout_prompt_affinity() -> bool:
     """Whether ``RolloutManager`` routes identical prompts within a round to the same rollout server URL to maximize
     automatic prefix-cache hits across GRPO siblings; unset keeps per-episode round-robin as base."""

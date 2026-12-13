@@ -1,8 +1,11 @@
 """Grading a contest program against its tests, and the run's grading contract (:class:`GradingSpec`), shared by the
 environment and the offline re-grader so both score alike."""
 
+import functools
 import logging
+import queue
 import textwrap
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterator
@@ -12,11 +15,12 @@ from math import isfinite
 from typing import Any, NamedTuple
 
 from halo.config_validation import require_bool, require_int
+from halo.env import sandbox_speculative_tests
 from halo.environments.sandbox.base import SANDBOX_DEFAULT_TIMEOUT, SandboxExecutor, SandboxSession
 from halo.environments.sandbox.factory import build_sandbox
 from halo.environments.sandbox.languages import find_language
 from halo.environments.sandbox.repl import signal_description, stderr_head, stderr_tail
-from halo.environments.sandbox.results import SandboxResult, run_reporting_faults
+from halo.environments.sandbox.results import SandboxResult, host_fault_result, run_reporting_faults
 from halo.environments.tasks.coding.program_source import host_build_error
 from halo.environments.tasks.coding.verdicts import (
     VERDICT_DETAIL_FULL,
@@ -121,13 +125,152 @@ def _open_grading_session(sandbox: SandboxExecutor) -> SandboxSession | None:
         return None
 
 
+# The most tests one grade runs at once, each a thread and a session's working directory.
+_MAX_SPECULATIVE_TESTS = 16
+
+
+@functools.cache
+def _announce_speculation(width: int) -> None:
+    """Logged once per process, the first time a grade runs tests at once."""
+    logger.info(f"Grading runs up to {width} tests at once (HALO_SANDBOX_SPECULATIVE_TESTS)")
+
+
+class _SpeculativeRuns:
+    """A grade's tests run up to ``width`` at once, each on a session of its own from that session's prepared state, and
+    handed out in test order, so the grade judges what sequential runs would have given and stops at the same test.
+    :meth:`sequential_clock` is when the runs handed out so far would have ended one after another, for the grading
+    budget. A session whose reset fails takes no further test, and its test and every later one get that reset's
+    error, as :meth:`~SandboxSession.run_batch` gives them. Closing it starts no further run; the runs already started
+    finish on their workers, which then close their sessions."""
+
+    def __init__(self, sessions: list[SandboxSession], code: str, stdins: list[str], *, language: str, timeout: float):
+        self._code, self._language, self._timeout = code, language, timeout
+        self._stdins = stdins
+        self._width = len(sessions)
+        self._tasks: queue.SimpleQueue = queue.SimpleQueue()
+        self._done: dict[int, tuple[SandboxResult, SandboxResult | None, float]] = {}
+        self._ready = threading.Condition()
+        self._stopped = threading.Event()
+        self._submitted = self._next = 0
+        self._spent = 0.0
+        self._broken: SandboxResult | None = None
+        self._started = time.monotonic()
+        started = 0
+        try:
+            for session in sessions:
+                threading.Thread(target=self._work, args=(session,), name="halo-grade-test", daemon=True).start()
+                started += 1
+        except BaseException:
+            # A host out of threads: the started workers stop and close their sessions, the rest close here.
+            self._width = started
+            self.close()
+            for session in sessions[started:]:
+                session.close()
+            raise
+        for _ in range(self._width):
+            self._submit()
+
+    def _submit(self) -> None:
+        if self._submitted < len(self._stdins) and self._broken is None and not self._stopped.is_set():
+            self._tasks.put(self._submitted)
+            self._submitted += 1
+
+    def _work(self, session: SandboxSession) -> None:
+        try:
+            while True:
+                index = self._tasks.get()
+                if index is None or self._stopped.is_set():
+                    return
+                start = time.monotonic()
+                result = run_reporting_faults(
+                    session.run, self._code, stdin=self._stdins[index], timeout=self._timeout, language=self._language
+                )
+                reset_error = None
+                try:
+                    session.reset_to_prepared()
+                except Exception as exc:  # the next run would inherit this one's files
+                    reset_error = host_fault_result("reset", exc)
+                with self._ready:
+                    self._done[index] = (result, reset_error, time.monotonic() - start)
+                    self._ready.notify_all()
+                if reset_error is not None:
+                    return
+        finally:
+            try:
+                session.close()
+            except Exception:  # a workdir left behind must not fail the grade
+                logger.debug("Grading session failed to close", exc_info=True)
+
+    def __iter__(self) -> "_SpeculativeRuns":
+        return self
+
+    def __next__(self) -> SandboxResult:
+        index = self._next
+        if index >= len(self._stdins):
+            raise StopIteration
+        self._next += 1
+        if self._broken is not None:
+            return self._broken
+        with self._ready:
+            self._ready.wait_for(lambda: index in self._done)
+            result, reset_error, seconds = self._done.pop(index)
+        self._spent += seconds
+        if reset_error is not None:
+            self._broken = result = reset_error
+        else:
+            self._submit()
+        return result
+
+    def sequential_clock(self) -> float:
+        """``time.monotonic()`` as the runs handed out so far would have left it, run one after another."""
+        return self._started + self._spent
+
+    def close(self) -> None:
+        self._stopped.set()
+        for _ in range(self._width):
+            self._tasks.put(None)
+
+
+def _speculative_sessions(sandbox: SandboxExecutor, width: int) -> list[SandboxSession] | None:
+    """``width`` sessions of a backend whose sessions run each test through :meth:`SandboxSession.run` (the base
+    :meth:`~SandboxSession.run_batch`), or None where any fails to open or the backend serves a batch its own way."""
+    sessions: list[SandboxSession] = []
+    try:
+        for _ in range(width):
+            session = sandbox.open_session()
+            sessions.append(session)
+            if type(session).run_batch is not SandboxSession.run_batch:
+                raise NotImplementedError
+        return sessions
+    except Exception:
+        for session in sessions:
+            session.close()
+        return None
+
+
 @contextmanager
 def _graded_runs(
-    sandbox: SandboxExecutor, code: str, stdins: list[str], *, language: str, timeout: float
+    sandbox: SandboxExecutor, code: str, stdins: list[str], *, language: str, timeout: float, speculate: bool = False
 ) -> Iterator[Iterator[SandboxResult]]:
     """One result per stdin, each run only once the grade asks for it, through one session's
     :meth:`~SandboxSession.run_batch`: a compiled submission builds once, no test sees an earlier one's files, and a
-    backend may serve every test from one launch. Leaving the block stops the runs not yet started."""
+    backend may serve every test from one launch. Leaving the block stops the runs not yet started. With ``speculate``,
+    up to ``HALO_SANDBOX_SPECULATIVE_TESTS`` tests run at once (:class:`_SpeculativeRuns`) where the backend allows."""
+    width = min(sandbox_speculative_tests(), _MAX_SPECULATIVE_TESTS, len(stdins)) if speculate else 1
+    sessions = _speculative_sessions(sandbox, width) if width > 1 else None
+    runs = None
+    if sessions is not None:
+        try:
+            runs = _SpeculativeRuns(sessions, code, stdins, language=language, timeout=timeout)
+        except RuntimeError:
+            logger.warning(
+                "Could not start the speculative grading workers; grading one test at a time", exc_info=True
+            )
+    if runs is not None:
+        _announce_speculation(width)
+        with closing(runs):
+            yield runs
+        return
     session = _open_grading_session(sandbox)
     if session is None:
         yield (run_reporting_faults(sandbox.run, code, stdin=s, timeout=timeout, language=language) for s in stdins)
@@ -227,7 +370,10 @@ def run_solution_against_tests(
 ) -> GradeResult:
     """One sandbox run per test, each started only after the previous one is judged. ``max_grading_seconds`` bounds
     the wall clock, checked between tests (at least one runs), since a several-hundred-test problem would stall the
-    rollout round; the full pool stays the denominator, so size the budget to the pool."""
+    rollout round; the full pool stays the denominator, so size the budget to the pool. Under
+    ``HALO_SANDBOX_SPECULATIVE_TESTS`` later tests run ahead on other sessions while earlier ones are judged; the budget
+    then reads the time the runs judged so far would have taken one after another, so it stops at the test a sequential
+    grade would stop at."""
     full = require_verdict_detail(verdict_detail) == VERDICT_DETAIL_FULL
     if not test_cases:
         return GradeResult(0, 0, "No test cases provided.", 0, graded=0)
@@ -245,12 +391,21 @@ def run_solution_against_tests(
     host_build_failure = SandboxResult(stderr=build_error, compile_failed=True) if build_error else None
     # A null input is no input: the program reads end-of-file and a checker an empty input.txt.
     stdins = [case.get("input") or "" for case in test_cases]
-    with _graded_runs(sandbox, code, stdins, language=language, timeout=timeout_per_test) as runs:
+    # A compiled language builds once per session, which a sequential clock would count once.
+    resolved = find_language(language)
+    speculate = host_build_failure is None and resolved is not None and not resolved.is_compiled
+    with _graded_runs(sandbox, code, stdins, language=language, timeout=timeout_per_test, speculate=speculate) as runs:
+        clock = getattr(runs, "sequential_clock", None)
+        # The judging between runs counts toward the budget as it does in a sequential grade.
+        judging = 0.0
         for test, (case, test_input) in enumerate(zip(test_cases, stdins, strict=True), 1):
-            if deadline is not None and graded and time.monotonic() >= deadline:
-                budget_hit = True
-                break
+            if deadline is not None and graded:
+                now = time.monotonic() if clock is None else clock() + judging
+                if now >= deadline:
+                    budget_hit = True
+                    break
             result = host_build_failure or next(runs)
+            judged = time.monotonic() if clock is not None else 0.0
             if result.compile_failed:
                 shown = log.full or host_build_failure is not None or sandbox.COMPILES_WITHOUT_TEST_INPUT
                 log.notes.append(_compile_error_note(result, shown))
@@ -262,6 +417,8 @@ def run_solution_against_tests(
             passed += test_passed
             ran_ok += ran
             graded = test
+            if clock is not None:
+                judging += time.monotonic() - judged
             # A test lost to the backend is not the program's failure, so it stops nothing.
             if stop_on_first_failure and not (test_passed or lost):
                 log.notes.append(f"Stopped after first failing test ({total - test} not run).")
