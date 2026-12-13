@@ -247,6 +247,82 @@ def _apply_events(events, shape: tuple[int, ...], idx: torch.Tensor, values: tor
         owner.view(-1).index_put_((local[keep],), values[keep])
 
 
+_KERNEL: dict = {}
+
+
+def _descriptor(event, shape: tuple[int, ...]) -> list[int]:
+    """One event as 19 int64 words for the batched scatter: owner pointer, destination offset, two slots filled per
+    update (data offset, count), then per checkpoint dim (left-padded to 3) size, stride, start, extent and the
+    destination stride its source dim maps to (0 for a dim no source dim covers)."""
+    owner, offset, dst_strides, src_shape, (start, dims) = event
+    pad = 3 - len(shape)
+    sizes, strides = [1] * pad + list(shape), [0] * pad + _contiguous_strides(shape)
+    strides = [s if s else 1 for s in strides]
+    starts, extents, dsts = [0] * pad + list(start), [1] * 3, [0] * 3
+    for d, k in enumerate(dims):
+        if k is not None:
+            extents[k + pad], dsts[k + pad] = src_shape[d], dst_strides[d]
+    return [owner.data_ptr(), offset, 0, 0, *sizes, *strides, *starts, *extents, *dsts]
+
+
+def _scatter_kernel():
+    if "fn" not in _KERNEL:
+        import triton
+        import triton.language as tl
+
+        @triton.jit
+        def scatter(desc, idx, val, block_event, block_start, BLOCK: tl.constexpr):
+            pid = tl.program_id(0)
+            e = tl.load(block_event + pid)
+            first = tl.load(block_start + pid)
+            d = desc + e * 19
+            owner, dst_off, data_off, count = tl.load(d), tl.load(d + 1), tl.load(d + 2), tl.load(d + 3)
+            offs = first + tl.arange(0, BLOCK)
+            m = offs < count
+            h = tl.load(idx + data_off + offs, mask=m, other=0).to(tl.int64)
+            v = tl.load(val + data_off + offs, mask=m)
+            keep = m
+            local = dst_off + tl.zeros([BLOCK], dtype=tl.int64)
+            for k in tl.static_range(3):
+                size, stride = tl.load(d + 4 + k), tl.load(d + 7 + k)
+                start, extent, dst = tl.load(d + 10 + k), tl.load(d + 13 + k), tl.load(d + 16 + k)
+                c = (h // stride) % size - start
+                keep = keep & (c >= 0) & (c < extent)
+                local += c * dst
+            ptr = owner.to(tl.pointer_type(val.dtype.element_ty))
+            tl.store(ptr + local, v, mask=keep)
+
+        _KERNEL["fn"] = scatter
+    return _KERNEL["fn"]
+
+
+def _apply_batch(items: list, device: torch.device, block: int = 1024) -> None:
+    """Every event of every item (descriptors, indices, values) in one launch per value dtype."""
+    by_dtype: dict = {}
+    for descs, indices, values in items:
+        if indices.numel():
+            by_dtype.setdefault(values.dtype, []).append((descs, indices, values))
+    for group in by_dtype.values():
+        rows, offset = [], 0
+        for descs, indices, _ in group:
+            for desc in descs:
+                rows.append([*desc[:2], offset, indices.numel(), *desc[4:]])
+            offset += indices.numel()
+        table = torch.tensor(rows, dtype=torch.int64, device=device)
+        idx = torch.cat([g[1] for g in group])
+        val = torch.cat([g[2] for g in group])
+        counts = table[:, 3]
+        blocks = (counts + block - 1) // block
+        block_event = torch.repeat_interleave(torch.arange(len(rows), device=device), blocks)
+        block_start = (
+            torch.arange(block_event.numel(), device=device)
+            - torch.repeat_interleave(torch.cumsum(blocks, 0) - blocks, blocks)
+        ) * block
+        _scatter_kernel()[(block_event.numel(),)](
+            table, idx, val, block_event.to(torch.int32), block_start, BLOCK=block
+        )
+
+
 def apply(module) -> None:
     engine_cls = module.SparseNCCLWeightTransferEngine
     if getattr(engine_cls, "_halo_sparse", False):
@@ -311,9 +387,9 @@ def apply(module) -> None:
             routed = getattr(self, "_halo_routed", None)
             if routed is None:
                 routed = self._halo_routed = _routed_by_layer(self.model)
-            rest, negated, negated_events, mapped_count = [], negative, negative, 0
+            rest, negated, negated_events, mapped_count, batch = [], negative, negative, 0, []
             if not hasattr(self, "_halo_maps"):
-                self._halo_maps = {}
+                self._halo_maps, self._halo_descs = {}, {}
             owner_cache: dict = {}
 
             def owners() -> dict:
@@ -342,10 +418,16 @@ def apply(module) -> None:
                         for p, b in zip(params, before, strict=True):
                             p.copy_(b)
                         del before
-                    drop = negated_events and len(events) > 1
-                    negated_events = negated_events and not drop
-                    _apply_events(events, shape, indices, values, drop)
+                    descs = self._halo_descs.get(name)
+                    if descs is None:
+                        descs = self._halo_descs[name] = [_descriptor(e, shape) for e in events]
+                    if negated_events:
+                        descs, negated_events = descs[:-1], False
                     mapped_count += 1
+                    if references is None:
+                        batch.append((descs, indices, values))
+                        continue
+                    _apply_batch([(descs, indices, values)], device)
                     if references is not None:
                         STATE["verified"] += 1
                         if not all(torch.equal(p, r) for p, r in zip(params, references, strict=True)):
@@ -378,6 +460,8 @@ def apply(module) -> None:
                         halo_start_patches.say(
                             f"sparse VERIFY MISMATCH {name} rank {getattr(self.model_update_group, 'rank', '?')}"
                         )
+            if batch:
+                _apply_batch(batch, device)
             mark()
             if rest:
                 load_checkpoint_weight_patches(self.model, rest, validate_unique_indices=native_validate)
