@@ -133,6 +133,120 @@ def _valid(received: list, device: torch.device, group: int = 128) -> bool:
     return True
 
 
+def _contiguous_strides(shape: tuple[int, ...]) -> list[int]:
+    strides, step = [], 1
+    for size in reversed(shape):
+        strides.append(step)
+        step *= size
+    return strides[::-1]
+
+
+def _src_geometry(src: torch.Tensor, probe: torch.Tensor):
+    """(start coordinate per checkpoint dim, checkpoint dim per source dim) when the loader's source is a strided
+    sub-block of the checkpoint tensor (a chain of views of the probe); None for anything else."""
+    base = src
+    while base._base is not None:
+        base = base._base
+    if base is not probe:
+        return None
+    shape, strides = tuple(probe.shape), _contiguous_strides(tuple(probe.shape))
+    offset = src.storage_offset() - probe.storage_offset()
+    start = [(offset // stride) % size for size, stride in zip(shape, strides, strict=True)]
+    if sum(s * stride for s, stride in zip(start, strides, strict=True)) != offset:
+        return None
+    dims = []
+    for size, stride in zip(src.shape, src.stride(), strict=True):
+        if size == 1:
+            dims.append(None)
+            continue
+        match = [k for k, (n, s) in enumerate(zip(shape, strides, strict=True)) if s == stride and n > 1]
+        if len(match) != 1:
+            return None
+        dims.append(match[0])
+    covered = [k for k in dims if k is not None]
+    if len(set(covered)) != len(covered):
+        return None
+    if any(k is not None and start[k] + n > shape[k] for n, k in zip(src.shape, dims, strict=True)):
+        return None
+    return tuple(start), tuple(dims)
+
+
+def _owner(candidates, destination: torch.Tensor):
+    """The contiguous parameter or buffer whose elements contain every element `destination` views."""
+    if destination.numel() == 0:
+        return None
+    first = destination.storage_offset()
+    last = first + sum((n - 1) * s for n, s in zip(destination.shape, destination.stride(), strict=True))
+    for tensor in candidates:
+        start = tensor.storage_offset()
+        if (
+            tensor.is_contiguous()
+            and tensor.dtype == destination.dtype
+            and start <= first
+            and last < start + tensor.numel()
+        ):
+            return tensor
+    return None
+
+
+def _record(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners: dict):
+    """Where the model's own loader writes each element of checkpoint tensor `name`, as copy events between a strided
+    block of the checkpoint and a strided view of a parameter, recorded from a meta-device probe: nothing is written,
+    and any write path other than a plain view-to-view copy_ falls back to vLLM's sparse loader."""
+    probe = torch.empty(shape, dtype=dtype, device="meta")
+    events, failed = [], []
+    original = torch.Tensor.copy_
+
+    def recording_copy_(destination, source, non_blocking=False):
+        if source.device.type != "meta":
+            return original(destination, source, non_blocking)
+        owner = _owner(owners.get(destination.untyped_storage().data_ptr(), ()), destination)
+        geometry = _src_geometry(source, probe)
+        if (
+            owner is None
+            or geometry is None
+            or not owner.is_contiguous()
+            or destination.shape != source.shape
+            or destination.dtype != source.dtype
+        ):
+            failed.append(name)
+            return destination
+        offset = destination.storage_offset() - owner.storage_offset()
+        events.append((owner, offset, tuple(destination.stride()), tuple(source.shape), geometry))
+        return destination
+
+    torch.Tensor.copy_ = recording_copy_
+    try:
+        model.load_weights([(name, probe)])
+    except Exception:  # noqa: BLE001 - any loader that cannot take a probe stays on vLLM's path
+        failed.append(name)
+    finally:
+        torch.Tensor.copy_ = original
+    return None if failed or not events else events
+
+
+def _apply_events(events, shape: tuple[int, ...], idx: torch.Tensor, values: torch.Tensor, drop_last: bool) -> None:
+    flat = idx.long()
+    coords = [(flat // stride) % size for size, stride in zip(shape, _contiguous_strides(shape), strict=True)]
+    for n, (owner, offset, dst_strides, src_shape, (start, dims)) in enumerate(events):
+        if drop_last and n == len(events) - 1 and len(events) > 1:
+            continue
+        keep = torch.ones_like(flat, dtype=torch.bool)
+        local = torch.full_like(flat, offset)
+        covered = set()
+        for d, k in enumerate(dims):
+            if k is None:
+                continue
+            covered.add(k)
+            shift = coords[k] - start[k]
+            keep &= (shift >= 0) & (shift < src_shape[d])
+            local += shift * dst_strides[d]
+        for k in range(len(shape)):
+            if k not in covered:
+                keep &= coords[k] == start[k]
+        owner.view(-1).index_put_((local[keep],), values[keep])
+
+
 def apply(module) -> None:
     engine_cls = module.SparseNCCLWeightTransferEngine
     if getattr(engine_cls, "_halo_sparse", False):
@@ -145,7 +259,7 @@ def apply(module) -> None:
     defaults = {
         "timing": _flag("HALO_SPARSE_TIMING"), "fast": _flag("HALO_SPARSE_FAST", True),
         "native_validate": _flag("HALO_SPARSE_NATIVE_VALIDATE"), "verify": _flag("HALO_SPARSE_VERIFY"),
-        "negative": _flag("HALO_SPARSE_VERIFY_NEGATIVE"),
+        "negative": _flag("HALO_SPARSE_VERIFY_NEGATIVE"), "mapped": _flag("HALO_SPARSE_MAPPED", True),
     }  # fmt: skip
     mode_file = os.environ.get("HALO_SPARSE_MODE_FILE", "")
 
@@ -162,7 +276,7 @@ def apply(module) -> None:
     def receive_weights(self, update_info) -> None:
         mode = modes()
         timing, fast, native_validate = mode["timing"], mode["fast"], mode["native_validate"]
-        verify, negative = mode["verify"], mode["negative"]
+        verify, negative, mapped = mode["verify"], mode["negative"], mode["mapped"]
         if self.model_update_group is None:
             raise RuntimeError("NCCL weight transfer not initialized. Call init_transfer_engine() first.")
         device = self.model_update_group.device
@@ -197,13 +311,46 @@ def apply(module) -> None:
             routed = getattr(self, "_halo_routed", None)
             if routed is None:
                 routed = self._halo_routed = _routed_by_layer(self.model)
-            rest, negated = [], negative
+            rest, negated, negated_events, mapped_count = [], negative, negative, 0
+            if not hasattr(self, "_halo_maps"):
+                self._halo_maps = {}
+            owner_cache: dict = {}
+
+            def owners() -> dict:
+                if not owner_cache:
+                    for tensor in [*self.model.parameters(), *self.model.buffers()]:
+                        owner_cache.setdefault(tensor.untyped_storage().data_ptr(), []).append(tensor.data)
+                return owner_cache
+
             for name, shape, dtype, indices, values in received:
                 patch = CheckpointWeightPatch(name=name, shape=shape, dtype=dtype, values=values, indices=indices)
                 hit = _EXPERT.search(name) if fast and len(shape) == 3 else None
                 target = routed.get(int(hit.group(1))) if hit else None
                 if target is None or not _eligible(target):
-                    rest.append(patch)
+                    events = self._halo_maps.get(name, False) if fast and mapped else None
+                    if events is False:
+                        events = self._halo_maps[name] = _record(self.model, name, shape, dtype, owners())
+                    if not events:
+                        rest.append(patch)
+                        continue
+                    params = list({id(e[0]): e[0] for e in events}.values())
+                    references = None
+                    if verify:
+                        before = [p.clone() for p in params]
+                        load_checkpoint_weight_patches(self.model, [patch], validate_unique_indices=False)
+                        references = [p.clone() for p in params]
+                        for p, b in zip(params, before, strict=True):
+                            p.copy_(b)
+                        del before
+                    drop = negated_events and len(events) > 1
+                    negated_events = negated_events and not drop
+                    _apply_events(events, shape, indices, values, drop)
+                    mapped_count += 1
+                    if references is not None:
+                        STATE["verified"] += 1
+                        if not all(torch.equal(p, r) for p, r in zip(params, references, strict=True)):
+                            STATE["mismatched"] += 1
+                            halo_start_patches.say(f"sparse VERIFY MISMATCH {name} (mapped, {len(events)} events)")
                     continue
                 param = target.w13_weight if hit.group(2) == "gate_up_proj" else target.w2_weight
                 reference = None
@@ -237,11 +384,11 @@ def apply(module) -> None:
             mark()
             STATE["updates"] += 1
             if timing:
-                names = ("receive", "validate", "experts", "rest")
+                names = ("receive", "validate", "fast", "rest")
                 spans = {k: round(b - a, 4) for k, a, b in zip(names, marks, marks[1:], strict=False)}
                 halo_start_patches.say(
                     f"sparse timing rank {getattr(self.model_update_group, 'rank', '?')} update {STATE['updates']} tensors {len(received)} "
-                    f"elements {sum(r[3].numel() for r in received)} rest {len(rest)} {spans} "
+                    f"elements {sum(r[3].numel() for r in received)} mapped {mapped_count} rest {len(rest)} {spans} "
                     f"verified {STATE['verified']} mismatched {STATE['mismatched']}"
                 )
 

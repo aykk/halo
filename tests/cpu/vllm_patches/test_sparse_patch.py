@@ -117,3 +117,92 @@ def test_validation_refuses_each_bad_tensor_wherever_it_sits(patch, bad):
     batch = received(((4,), [0, 3], [1.0, 1.0]), bad, ((5,), [0], [1.0]))
     assert not patch._valid(batch, torch.device("cpu"), group=2)
     assert not patch._valid(batch, torch.device("cpu"), group=128)
+
+
+D, HID, VOC = 4, 6, 10
+
+
+class ToyModel(torch.nn.Module):
+    """vLLM-style loaders on one TP rank of two: a stacked qkv with full-attention k loading both K and V, row- and
+    column-parallel slices, vocab-parallel rows, a transposed view, and a loader that copies (not a view)."""
+
+    def __init__(self, rank: int):
+        super().__init__()
+        self.rank = rank
+        z = lambda *s: torch.nn.Parameter(torch.zeros(*s, dtype=torch.bfloat16), requires_grad=False)  # noqa: E731
+        self.qkv, self.o, self.emb, self.norm = z(3 * D, HID), z(HID, D), z(VOC // 2, HID), z(HID)
+        self.t, self.c = z(HID, D), z(D, HID)
+
+    def load_weights(self, weights):
+        for name, w in weights:
+            r = self.rank
+            if name == "q_proj":
+                self.qkv.data[:D].copy_(w.narrow(0, r * D, D))
+            elif name == "k_proj":
+                self.qkv.data[D : 2 * D].copy_(w.narrow(0, r * D, D))
+                self.qkv.data[2 * D :].copy_(w.narrow(0, r * D, D))
+            elif name == "o_proj":
+                self.o.data.copy_(w.narrow(1, r * D, D))
+            elif name == "embed":
+                self.emb.data.copy_(w.narrow(0, r * (VOC // 2), VOC // 2))
+            elif name == "norm":
+                self.norm.data.copy_(w)
+            elif name == "transposed":
+                self.t.data.copy_(w.t())
+            elif name == "copied":
+                self.c.data.copy_(w.contiguous().t().contiguous().t())
+        return set()
+
+
+SHAPES = {"q_proj": (2 * D, HID), "k_proj": (2 * D, HID), "o_proj": (HID, 2 * D), "embed": (VOC, HID), "norm": (HID,),
+          "transposed": (D, HID), "copied": (D, HID)}  # fmt: skip
+
+
+def owners_of(model):
+    out = {}
+    for p in model.parameters():
+        out.setdefault(p.untyped_storage().data_ptr(), []).append(p.data)
+    return out
+
+
+@pytest.mark.parametrize("rank", [0, 1])
+def test_recorded_events_apply_like_the_loader_itself(patch, rank):
+    g = torch.Generator().manual_seed(rank)
+    base = {n: torch.randn(*s, generator=g).to(torch.bfloat16) for n, s in SHAPES.items()}
+    applied, expected = ToyModel(rank), ToyModel(rank)
+    applied.load_weights(base.items())
+    for n, s in SHAPES.items():
+        events = patch._record(applied, n, s, torch.bfloat16, owners_of(applied))
+        if n == "copied":
+            assert events is None
+            continue
+        assert events and (len(events) == 2) == (n == "k_proj")
+        idx, values, updated = sparse_update(base[n], 0.4, 7)
+        patch._apply_events(events, s, idx, values, drop_last=False)
+        base[n] = updated
+    expected.load_weights(base.items())
+    for p, q, n in zip(
+        applied.parameters(), expected.parameters(), ("qkv", "o", "emb", "norm", "t", "c"), strict=True
+    ):
+        if n != "c":
+            assert torch.equal(p, q), n
+
+
+def test_recording_writes_nothing(patch):
+    model = ToyModel(0)
+    model.load_weights((n, torch.ones(*s, dtype=torch.bfloat16)) for n, s in SHAPES.items())
+    before = [p.clone() for p in model.parameters()]
+    for n, s in SHAPES.items():
+        patch._record(model, n, s, torch.bfloat16, owners_of(model))
+    assert all(torch.equal(a, b) for a, b in zip(before, model.parameters(), strict=True))
+
+
+def test_dropping_the_v_copy_of_k_is_caught(patch):
+    applied, expected = ToyModel(1), ToyModel(1)
+    k = torch.randn(*SHAPES["k_proj"]).to(torch.bfloat16)
+    applied.load_weights([("k_proj", k)])
+    events = patch._record(applied, "k_proj", SHAPES["k_proj"], torch.bfloat16, owners_of(applied))
+    idx, values, updated = sparse_update(k, 0.5, 9)
+    patch._apply_events(events, SHAPES["k_proj"], idx, values, drop_last=True)
+    expected.load_weights([("k_proj", updated)])
+    assert not torch.equal(applied.qkv, expected.qkv)
