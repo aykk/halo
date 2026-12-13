@@ -1,0 +1,220 @@
+"""Faster sparse weight updates for Gemma 4 on vLLM 0.32's sparse_nccl backend (opt-in: HALO_START_PATCHES=...,sparse).
+
+vLLM's SparseNCCLWeightTransferEngine.receive_weights receives each tensor's (indices, values) and hands them to
+load_checkpoint_weight_patches, which sorts every index array to reject duplicates, fills a NaN tensor the full size of
+every checkpoint tensor and runs model.load_weights per 512 MiB chunk with Tensor.copy_ swapped for a NaN-masked
+torch.where. For Gemma 4 26B-A4B that is ~0.55 s a push however few elements changed (wave16/README.md).
+
+This keeps the wire and replaces the apply:
+- validation is linear and synchronizes once: each tensor's indices strictly increasing (the sender sends them sorted
+  and distinct) and in range, its values finite;
+- the fused expert banks (90.5% of the trained elements) scatter straight into the TP-local w13/w2 parameters by index
+  arithmetic mirroring the layer patch's vectorized loader, behind the same guard (unquantized, no EP, no shared or
+  padded experts) plus shape checks; any tensor outside it falls back;
+- every other tensor goes through vLLM's own sparse loader, whose duplicate sort the linear check makes redundant.
+
+HALO_SPARSE_TIMING=1 logs receive / validate / expert / rest seconds per update. HALO_SPARSE_FAST=0 sends every tensor
+through vLLM's loader; HALO_SPARSE_NATIVE_VALIDATE=1 keeps its sort. HALO_SPARSE_VERIFY=1 also applies every fast-path
+tensor through vLLM's loader and requires identical bytes (HALO_SPARSE_VERIFY_NEGATIVE=1 drops the up half of the first
+gate_up tensor, which the check must then catch).
+"""
+
+import math
+import os
+import re
+import time
+
+import halo_start_patches
+import torch
+
+_EXPERT = re.compile(r"layers\.(\d+)\.experts\.(gate_up_proj|down_proj)$")
+STATE = {"updates": 0, "verified": 0, "mismatched": 0}
+
+
+def _flag(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    return default if raw is None else raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _routed_by_layer(model) -> dict:
+    out = {}
+    for module in model.modules():
+        routed = getattr(getattr(module, "experts", None), "routed_experts", None)
+        if routed is not None and getattr(module, "layer_idx", None) is not None:
+            out[int(module.layer_idx)] = routed
+    return out
+
+
+def _eligible(routed) -> bool:
+    """The layer patch's vectorized-loader guard (halo_gemma4_layer_patch.py:211-221)."""
+    cfg = getattr(routed, "moe_config", None)
+    return (
+        cfg is not None
+        and getattr(routed, "quant_config", None) is None
+        and type(getattr(routed, "quant_method", None)).__name__ == "UnquantizedFusedMoEMethod"
+        and not cfg.use_ep
+        and cfg.num_experts == cfg.num_logical_experts
+        and routed.expert_map_manager.num_fused_shared_experts == 0
+        and cfg.is_act_and_mul
+    )
+
+
+def _split(idx: torch.Tensor, shape: tuple[int, ...], transposed: bool) -> tuple[torch.Tensor, ...]:
+    """(expert, row, col) in vLLM's oriented [E, rows, cols] layout from flat checkpoint indices."""
+    e_dim, a_dim, b_dim = shape
+    flat = idx.long()
+    e, rem = flat // (a_dim * b_dim), flat % (a_dim * b_dim)
+    a, b = rem // b_dim, rem % b_dim
+    return (e, b, a) if transposed else (e, a, b)
+
+
+def _scatter(param: torch.Tensor, local: torch.Tensor, values: torch.Tensor, keep: torch.Tensor) -> None:
+    param.data.view(-1).index_put_((local[keep],), values[keep])
+
+
+def _apply_gate_up(routed, shape, idx, values, negative: bool) -> bool:
+    p = routed.w13_weight
+    tp, rank = routed.moe_config.tp_size, routed.moe_config.tp_rank
+    transposed = bool(routed.is_fused_checkpoint_transposed)
+    e_dim, rows, cols = (shape[0], shape[2], shape[1]) if transposed else shape
+    if getattr(p, "is_transposed", False) or not p.is_contiguous() or p.dim() != 3:
+        return False
+    if e_dim != p.shape[0] or cols != p.shape[2] or rows != p.shape[1] * tp or rows % 2:
+        return False
+    e, r, c = _split(idx, shape, transposed)
+    full, n_tp = rows // 2, p.shape[1] // 2
+    off = rank * n_tp
+    gate = r < full
+    shifted = torch.where(gate, r, r - full) - off
+    keep = (shifted >= 0) & (shifted < n_tp)
+    if negative:
+        keep &= gate
+    local_row = torch.where(gate, shifted, shifted + n_tp)
+    _scatter(p, (e * p.shape[1] + local_row) * p.shape[2] + c, values, keep)
+    return True
+
+
+def _apply_down(routed, shape, idx, values) -> bool:
+    p = routed.w2_weight
+    tp, rank = routed.moe_config.tp_size, routed.moe_config.tp_rank
+    transposed = bool(routed.is_fused_checkpoint_transposed)
+    e_dim, rows, cols = (shape[0], shape[2], shape[1]) if transposed else shape
+    if getattr(p, "is_transposed", False) or not p.is_contiguous() or p.dim() != 3:
+        return False
+    if e_dim != p.shape[0] or rows != p.shape[1] or cols != p.shape[2] * tp:
+        return False
+    e, h, c = _split(idx, shape, transposed)
+    local_col = c - rank * p.shape[2]
+    keep = (local_col >= 0) & (local_col < p.shape[2])
+    _scatter(p, (e * p.shape[1] + h) * p.shape[2] + local_col, values, keep)
+    return True
+
+
+def apply(module) -> None:
+    engine_cls = module.SparseNCCLWeightTransferEngine
+    if getattr(engine_cls, "_halo_sparse", False):
+        return
+    from vllm.model_executor.model_loader.checkpoint_weight_patch import (
+        CheckpointWeightPatch,
+        load_checkpoint_weight_patches,
+    )
+
+    timing, fast = _flag("HALO_SPARSE_TIMING"), _flag("HALO_SPARSE_FAST", True)
+    native_validate, verify = _flag("HALO_SPARSE_NATIVE_VALIDATE"), _flag("HALO_SPARSE_VERIFY")
+    negative = _flag("HALO_SPARSE_VERIFY_NEGATIVE")
+
+    def receive_weights(self, update_info) -> None:
+        if self.model_update_group is None:
+            raise RuntimeError("NCCL weight transfer not initialized. Call init_transfer_engine() first.")
+        device = self.model_update_group.device
+        with torch.accelerator.device_index(device.index):
+            stream = torch.cuda.current_stream(device=device)
+            marks = [time.perf_counter()]
+            received = []
+            for name, dtype_name, shape, count in zip(
+                update_info.names,
+                update_info.dtype_names,
+                update_info.shapes,
+                update_info.num_updates_list,
+                strict=True,
+            ):
+                indices = torch.empty(count, dtype=torch.int32, device=device)
+                values = torch.empty(count, dtype=getattr(torch, dtype_name), device=device)
+                self.model_update_group.broadcast(indices, src=0, stream=stream)
+                self.model_update_group.broadcast(values, src=0, stream=stream)
+                received.append((name, tuple(shape), values.dtype, indices, values))
+
+            def mark() -> None:
+                if timing:
+                    torch.cuda.synchronize(device)
+                    marks.append(time.perf_counter())
+
+            mark()
+            if not native_validate:
+                checks = []
+                for _, shape, _, indices, values in received:
+                    if indices.numel():
+                        checks += [indices[0] < 0, indices[-1] >= math.prod(shape), ~torch.isfinite(values).all()]
+                        if indices.numel() > 1:
+                            checks.append((indices[1:] <= indices[:-1]).any())
+                if checks and torch.stack([c.reshape(()) for c in checks]).any().item():
+                    raise ValueError(
+                        "sparse update refused: indices not strictly increasing or out of range, or values not finite"
+                    )
+            mark()
+            routed = getattr(self, "_halo_routed", None)
+            if routed is None:
+                routed = self._halo_routed = _routed_by_layer(self.model)
+            rest, negated = [], negative
+            for name, shape, dtype, indices, values in received:
+                patch = CheckpointWeightPatch(name=name, shape=shape, dtype=dtype, values=values, indices=indices)
+                hit = _EXPERT.search(name) if fast and len(shape) == 3 else None
+                target = routed.get(int(hit.group(1))) if hit else None
+                if target is None or not _eligible(target):
+                    rest.append(patch)
+                    continue
+                param = target.w13_weight if hit.group(2) == "gate_up_proj" else target.w2_weight
+                reference = None
+                if verify:
+                    before = param.detach().clone()
+                    load_checkpoint_weight_patches(self.model, [patch], validate_unique_indices=False)
+                    reference = param.detach().clone()
+                    param.data.copy_(before)
+                    del before
+                if hit.group(2) == "gate_up_proj":
+                    done = _apply_gate_up(target, shape, indices, values, negated)
+                    negated = False
+                else:
+                    done = _apply_down(target, shape, indices, values)
+                if not done:
+                    if reference is not None:
+                        param.data.copy_(reference)
+                    else:
+                        rest.append(patch)
+                    continue
+                if reference is not None:
+                    STATE["verified"] += 1
+                    if not torch.equal(param.data, reference):
+                        STATE["mismatched"] += 1
+                        halo_start_patches.say(
+                            f"sparse VERIFY MISMATCH {name} rank {getattr(self.model_update_group, 'rank', '?')}"
+                        )
+            mark()
+            if rest:
+                load_checkpoint_weight_patches(self.model, rest, validate_unique_indices=native_validate)
+            mark()
+            STATE["updates"] += 1
+            if timing:
+                names = ("receive", "validate", "experts", "rest")
+                spans = {k: round(b - a, 4) for k, a, b in zip(names, marks, marks[1:], strict=False)}
+                halo_start_patches.say(
+                    f"sparse timing rank {getattr(self.model_update_group, 'rank', '?')} update {STATE['updates']} tensors {len(received)} "
+                    f"elements {sum(r[3].numel() for r in received)} rest {len(rest)} {spans} "
+                    f"verified {STATE['verified']} mismatched {STATE['mismatched']}"
+                )
+
+    engine_cls.receive_weights = receive_weights
+    engine_cls._halo_sparse = True
+    halo_start_patches.say(
+        f"sparse receive installed (fast={fast}, verify={verify}, native_validate={native_validate})"
+    )

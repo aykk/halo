@@ -10,7 +10,7 @@ import traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ALL = ("fa4", "vocab", "vocab_tp", "mlp", "moe", "gemm", "attn", "layer", "specgraph")
+ALL = ("fa4", "vocab", "vocab_tp", "mlp", "moe", "gemm", "attn", "layer", "specgraph", "sparse")
 DEFAULT_PATCHES = ("fa4", "vocab", "vocab_tp", "gemm", "attn", "layer")
 FA4_ANCHOR = "qhead_per_kvhead_packgqa=self.qhead_per_kvhead if const_expr(self.pack_gqa) else 1,"
 HOOKS = {
@@ -24,6 +24,7 @@ HOOKS = {
         "vllm.v1.attention.backends.flash_attn": "halo_attn_patch",
     },  # fmt: skip
     "specgraph": {"vllm.v1.attention.backends.composite": "halo_specgraph_patch"},
+    "sparse": {"vllm.distributed.weight_transfer.sparse_nccl_engine": "halo_sparse_patch"},
     "layer": {
         "vllm.config.vllm": "halo_gemma4_layer_patch",
         "vllm.entrypoints.serve.dev.server_info.api_router": "halo_gemma4_layer_patch",
