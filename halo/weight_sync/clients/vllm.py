@@ -28,6 +28,7 @@ from halo.weight_sync.clients.base import (
     unservable_bailing_model_types,
 )
 from halo.weight_sync.clients.server_calls import AsyncCall, announced_wait
+from halo.weight_sync.sparse_delta import SparsePatch, sparse_update_info
 from halo.weight_sync.staging import PackedChunkStager, StagedChunk
 from halo.weight_sync.transport.bounded_waits import CHUNK_SYNC_TIMEOUT_S
 from halo.weight_sync.transport.packed_broadcast import PACKED_BUFFER_BYTES, PACKED_NUM_BUFFERS, broadcast_packed
@@ -64,6 +65,8 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
     GROUP_HOST_ENV = "VLLM_GROUP_HOST"
     REPORTS_INSTANCE_ID = True
     CHUNK_STAGER = PackedChunkStager
+    # A server started with --weight-transfer-config '{"backend":"sparse_nccl"}' (HALO_WEIGHT_SYNC_SPARSE=1).
+    SPARSE_WIRE = True
     PAUSE_ENDPOINT = "/pause"
     # mode=keep resumes in-flight generations under the new weights (the staleness the IS ratio corrects);
     # vLLM's default abort returns each as a fragment with an ordinary stop reason.
@@ -157,6 +160,7 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
         "max_lora_rank": ("lora_config", "max_lora_rank"),
         "max_loras_per_batch": ("lora_config", "max_loras"),
         "max_loaded_loras": ("lora_config", "max_cpu_loras"),
+        "weight_transfer_backend": ("weight_transfer_config", "backend"),
     }
     _INIT_LOG = "NCCL init: inference_ws={engine_ws}, master={master}:{port}, listening on {bind}"
     _READY_LOG = "NCCL weight transfer initialized"
@@ -376,6 +380,28 @@ class VLLMWeightSyncClient(WeightSyncClientBase):
     def send_staged(self, staged: StagedChunk) -> None:
         broadcast_packed(staged.wire, group=self._transport, streams=self._packed_streams, ready=staged.ready)
         logger.debug(f"Streamed {len(staged.wire)} packed buffers to vLLM")
+
+    def weight_transfer_backend(self) -> str | None:
+        backend = self.read_server_flags().extras.get("weight_transfer_backend")
+        return None if backend is None else str(backend)
+
+    def _declare_sparse(self, update: list[SparsePatch]) -> AsyncCall:
+        """sparse_nccl's wire (vllm/distributed/weight_transfer/sparse_nccl_engine.py:150-185 receives it): one
+        ``/update_weights`` declaring every patch, answered once the engine applied them."""
+        device = torch.device(self._require_communicator().device)
+        misplaced = [p.name for p in update if p.indices.device != device or p.values.device != device]
+        if misplaced:
+            raise RuntimeError(f"Sparse weight-sync patches {misplaced} are not on the sync device {device}.")
+        return self._start_collective_rpc(
+            "/update_weights", timeout=CHUNK_SYNC_TIMEOUT_S, json={"update_info": sparse_update_info(update)}
+        )
+
+    def enqueue_sparse_update(self, update: list[SparsePatch]) -> None:
+        """Per patch its int32 indices then its values, from rank 0, in the declared order."""
+        communicator = self._require_communicator()
+        for patch in update:
+            communicator.broadcast(patch.indices)
+            communicator.broadcast(patch.values)
 
     def _fail_chunk(self, error: Exception, declared: AsyncCall) -> NoReturn:
         self._raise_if_server_failed(error, declared)

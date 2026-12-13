@@ -360,3 +360,14 @@ def test_crossing_finds_any_shared_byte(patch):
     assert (
         patch._crossing(spans, [(-5, 1)]) and patch._crossing(spans, [(15, 16)]) and not patch._crossing([], [(0, 1)])
     )
+
+
+def test_validation_groups_bound_the_elements_they_hold(patch):
+    batch = received(*[((40,), list(range(n)), [1.0] * n) for n in (10, 10, 30, 0, 5, 25)])
+    parts = [[item[0] for item in part] for part in patch._groups(batch, group=128, entries=25)]
+    assert parts == [["t0", "t1"], ["t2"], ["t4"], ["t5"]], (
+        "a tensor past the bound goes alone; empty ones are skipped"
+    )
+    assert patch._valid(batch, torch.device("cpu"), entries=25)
+    bad = received(((40,), list(range(10)), [1.0] * 10), ((40,), [3, 3], [1.0, 1.0]))
+    assert not patch._valid(bad, torch.device("cpu"), entries=10)

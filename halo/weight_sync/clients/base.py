@@ -21,6 +21,7 @@ from urllib3.util.retry import Retry
 from halo.env import env_positive_float
 from halo.weight_sync.chunking import WEIGHT_SYNC_CHUNK_BYTES, resolve_sync_device, snapshot_to_sync_device
 from halo.weight_sync.clients.server_calls import AsyncCall, announced_wait, wait_announced, wait_for_calls
+from halo.weight_sync.sparse_delta import SparsePatch
 from halo.weight_sync.staging import ChunkStager, StagedChunk
 from halo.weight_sync.transport.bounded_waits import CHUNK_SYNC_TIMEOUT_S
 from halo.weight_sync.transport.rendezvous import RendezvousListener, open_group_rendezvous
@@ -211,6 +212,8 @@ class WeightSyncClientBase(UpdateStream, ABC):
     CHUNK_STAGER: type[ChunkStager]
     # Route that flushes the engine's caches of the old weights where its final chunk carries no flag for it.
     CACHE_FLUSH_ENDPOINT: str | None = None
+    # Whether the client speaks a sparse wire (send_sparse_update): flat indices and values against what the engine holds.
+    SPARSE_WIRE = False
     # What an update interrupted mid-stream leaves the engine holding, quoted in the refusal.
     INTERRUPTED_UPDATE_STATE = "a model that is part old weights and part new"
     # The launch flags a preflight refusal names as the remedy.
@@ -920,3 +923,51 @@ class WeightSyncClientBase(UpdateStream, ABC):
             self.end_engine_update(flushed=bool(tail))
         finally:
             self.abandon_update_session()
+
+    def weight_transfer_backend(self) -> str | None:
+        """The weight-transfer backend the server reports (``nccl``, ``sparse_nccl``), or ``None`` where it reports none."""
+        return None
+
+    def open_sparse_update(self) -> None:
+        """Pause the engine and open its update session for a sparse push, after the identity and transport checks, as a
+        chunked update opens (vLLM's worker refuses update_weights outside a session, though the sparse engine's own
+        start and finish do nothing). HTTP only."""
+        if not self.SPARSE_WIRE:
+            raise RuntimeError(f"The {self.BACKEND_NAME} weight-sync client has no sparse wire.")
+        self._open_update()
+
+    def declare_sparse_update(self, update: list[SparsePatch]) -> AsyncCall:
+        """Start declaring one sparse update into the open session, answered once the engine applied it. From here on
+        the engine may hold part of the update, so an abort leaves it paused and unusable."""
+        if not self._update_open:
+            raise RuntimeError(f"A sparse update to {self.base_url} was declared outside an open update.")
+        self._chunks_sent += 1
+        return self._declare_sparse(update)
+
+    def _declare_sparse(self, update: list[SparsePatch]) -> AsyncCall:
+        raise NotImplementedError(f"The {self.BACKEND_NAME} weight-sync client has no sparse wire.")
+
+    def enqueue_sparse_update(self, update: list[SparsePatch]) -> None:
+        """Launch the declared update's broadcasts on the current stream. NCCL is not safe from several threads on one
+        device, so the pool's one thread launches every client's, in turn."""
+        raise NotImplementedError(f"The {self.BACKEND_NAME} weight-sync client has no sparse wire.")
+
+    def finish_sparse_session(self) -> None:
+        """Close the update session once every update of the push landed; the pool closes every server's before it
+        resumes any."""
+        if not self._update_open:
+            return
+        try:
+            self.end_engine_update(flushed=False)
+        except BaseException:
+            self._mark_unusable()
+            raise
+
+    def resume_sparse(self) -> None:
+        """Lift the pause after the session closed; raises if it stayed."""
+        if not self._update_open:
+            return
+        self._update_open = False
+        self.resume_engine()
+        self._chunks_sent = 0
+        self.require_resumed()

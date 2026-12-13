@@ -145,6 +145,23 @@ def weight_sync_skip_unchanged_media() -> bool:
     return env_flag("HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA")
 
 
+def weight_sync_sparse() -> bool:
+    """Whether RL weight sync pushes only the elements whose bits changed since the last acknowledged push, over vLLM's
+    sparse_nccl wire (halo/weight_sync/sparse_delta.py); unset streams every parameter densely as the base does."""
+    return env_flag("HALO_WEIGHT_SYNC_SPARSE")
+
+
+def weight_sync_sparse_update_mb() -> int:
+    """Budget in MiB (indices plus values) of one declared sparse update; a push's changed elements usually fit one."""
+    return env_positive_int("HALO_WEIGHT_SYNC_SPARSE_UPDATE_MB", 2048)
+
+
+def weight_sync_sparse_rebase_mb() -> int:
+    """Budget in MiB of one declared update of a sparse rebase (every element of a tensor the servers hold no
+    acknowledged copy of), kept small as each one sets the server's transient memory."""
+    return env_positive_int("HALO_WEIGHT_SYNC_SPARSE_REBASE_MB", 512)
+
+
 _VALID_SYNC_TOPOLOGIES = frozenset({"auto", "single_group", "per_server"})
 
 

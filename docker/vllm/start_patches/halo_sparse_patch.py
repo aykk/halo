@@ -131,13 +131,27 @@ def _apply_down(routed, shape, idx, values) -> bool:
     return True
 
 
-def _valid(received: list, device: torch.device, group: int = 128) -> bool:
-    """Every tensor's indices strictly increasing inside [0, numel) and its values finite, in a few launches per group of
-    tensors: offset each tensor's indices into one global range and check the concatenation once."""
-    for start in range(0, len(received), group):
-        part = [r for r in received[start : start + group] if r[3].numel()]
-        if not part:
+def _groups(received: list, group: int, entries: int):
+    """Consecutive received tensors with entries, at most ``group`` tensors and (past the first) ``entries`` elements."""
+    part, count = [], 0
+    for item in received:
+        n = item[3].numel()
+        if not n:
             continue
+        if part and (len(part) == group or count + n > entries):
+            yield part
+            part, count = [], 0
+        part.append(item)
+        count += n
+    if part:
+        yield part
+
+
+def _valid(received: list, device: torch.device, group: int = 128, entries: int = 1 << 26) -> bool:
+    """Every tensor's indices strictly increasing inside [0, numel) and its values finite, in a few launches per group of
+    tensors: offset each tensor's indices into one global range and check the concatenation once. A group holds at most
+    ``entries`` elements (past its first tensor), which bounds the int64 temporaries (~28 bytes an element)."""
+    for part in _groups(received, group, entries):
         numels = torch.tensor([math.prod(r[1]) for r in part], dtype=torch.int64, device=device)
         counts = torch.tensor([r[3].numel() for r in part], dtype=torch.int64, device=device)
         bases = torch.cumsum(numels, 0) - numels
@@ -222,8 +236,8 @@ def _record(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners
 
     Returns (events, destinations). events: copy events between a strided block of the checkpoint and a strided view of
     a contiguous parameter or buffer, or None when any write is not such a view-to-view copy_ (the tensor then stays on
-    vLLM's loader). destinations: (owner, byte range) of every copy_ the loader made, or None when the probe raised or a
-    copy_ went to memory no parameter or buffer owns. vLLM's sparse loader masks only Tensor.copy_, so a loader that
+    vLLM's loader). destinations: (owner, byte range) of every copy_ the loader made, or None when the probe raised, made
+    no copy_, or a copy_ went to memory no parameter or buffer owns. vLLM's sparse loader masks only Tensor.copy_, so a loader that
     wrote any other way would already write its NaN fill through vLLM's own path: under that same assumption the
     destinations are all the memory the tensor can touch."""
     probe = torch.empty(shape, dtype=dtype, device="meta")
@@ -255,7 +269,8 @@ def _record(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners
         unknown.append(name)
     finally:
         torch.Tensor.copy_ = original
-    return (None if failed or not events else events), (None if unknown else dests)
+    # A loader that wrote nothing for the tensor alone (one waiting for a partner, say) has unknown destinations.
+    return (None if failed or not events else events), (None if unknown or not dests else dests)
 
 
 def _apply_events(events, shape: tuple[int, ...], idx: torch.Tensor, values: torch.Tensor, drop_last: bool) -> None:
