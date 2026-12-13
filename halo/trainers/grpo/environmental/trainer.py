@@ -58,6 +58,7 @@ from halo.trainers.grpo.on_policy import GenerationRoundMixin, OnPolicyGRPOInitM
 from halo.trainers.grpo.phase_timing import PhaseTimedMixin
 from halo.trainers.grpo.rollout.completions_logging import DecoupledCompletionsLogMixin, unbounded_completion_logs
 from halo.trainers.grpo.row_span_stash import RowSpanStashMixin
+from halo.trainers.loop.distinct_rows import DistinctRowFetchMixin
 from halo.trainers.metrics.world_metrics import WorldMetrics
 
 
@@ -83,6 +84,7 @@ def placeholder_reward_func(prompts, _completions, **_kwargs) -> list[float]:
 
 
 class DistributedAsyncEnvironmentalGRPOTrainer(
+    DistinctRowFetchMixin,
     OnPolicyGRPOInitMixin,
     StepBatchMixin,
     PackedMicrobatchMixin,

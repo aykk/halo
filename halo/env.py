@@ -246,6 +246,14 @@ def early_prefetch_submit() -> bool:
     return env_flag("HALO_EARLY_PREFETCH_SUBMIT")
 
 
+def distinct_row_fetch() -> bool:
+    """Whether the environmental GRPO train loader decodes each distinct dataset row of a fetch once and reuses the
+    previous fetch's rows (:mod:`halo.trainers.loop.distinct_rows`). TRL's sampler gives every micro-batch of a step the
+    same rows, so a step otherwise decodes each prompt row ``num_generations x steps_per_generation`` times; unset decodes
+    every index, as the base does."""
+    return env_flag("HALO_DISTINCT_ROW_FETCH")
+
+
 def sandbox_speculative_tests() -> int:
     """How many of one grade's tests may run at once, each on a sandbox session of its own, ahead of the grade that
     judges them in order (:func:`halo.environments.tasks.coding.grading.run_solution_against_tests`); unset or 1 runs
