@@ -75,6 +75,16 @@ def test_each_index_gets_a_row_of_its_own():
     assert again["tags"] == ["tag5", "dp"] and "extra" not in again
 
 
+def test_a_nested_edit_reaches_no_sibling_and_no_later_fetch():
+    plain = datasets.Dataset.from_dict({"messages": [[{"role": "user", "content": f"q{i}"}] for i in range(4)]})
+    wrapped = DistinctRowFetch(plain)
+    rows = wrapped.__getitems__([2, 2])
+    rows[0]["messages"][0]["content"] = "edited"
+    rows[0]["messages"].append({"role": "assistant", "content": "x"})
+    assert rows[1]["messages"] == [{"role": "user", "content": "q2"}]
+    assert wrapped.__getitems__([2])[0]["messages"] == [{"role": "user", "content": "q2"}]
+
+
 def test_the_large_values_are_shared_not_copied():
     rows = DistinctRowFetch(_dataset()).__getitems__([30, 30])
     assert rows[0]["answer"] is rows[1]["answer"]
@@ -103,6 +113,18 @@ def test_the_flag_wraps_the_training_split_alone(monkeypatch, description):
     plain = _dataset()
     assert isinstance(_Host()._remove_unused_columns(plain, description=description), DistinctRowFetch)
     assert _Host()._remove_unused_columns(plain, description="Evaluation") is plain
+
+
+def test_a_transformed_or_tensor_formatted_split_stays_unwrapped(monkeypatch):
+    monkeypatch.setenv("HALO_DISTINCT_ROW_FETCH", "1")
+    calls = []
+
+    def batch_dependent(batch):
+        calls.append(len(batch["id"]))
+        return {"id": [f"{i}/{len(batch['id'])}" for i in batch["id"]]}
+
+    for dataset in (_dataset().with_transform(batch_dependent), _dataset().with_format("torch", columns=["id"])):
+        assert _Host()._remove_unused_columns(dataset, description="Training") is dataset
 
 
 def test_unset_leaves_the_loader_as_the_base_builds_it(monkeypatch):
