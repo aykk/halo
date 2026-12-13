@@ -17,6 +17,11 @@ P10D_CONFIG, P10D_OVERLAP_CONFIG, P10M_CONFIG = p10d_hopper.CONFIGS[0], p10d_hop
 LAYER_TOLERANCE = 2e-2
 _DISABLE_OVERLAP = C.env_flag("HALO_DISABLE_MOE_OVERLAP")
 _DISABLE_FAST_RELOAD = C.env_flag("HALO_DISABLE_FAST_RELOAD")
+# Bisect switches for the layer's numerics, each keeping the patch's reload, instance-id pin, /server_info cache and
+# all-reduce setup: the stock Gemma4DecoderLayer.forward (no fused norms, packed MLP+MoE or next-norm fusion) and the
+# stock Gemma4Attention.forward (no fused qkv norm/rope/cache write).
+_STOCK_LAYER = C.env_flag("HALO_LAYER_STOCK_LAYER")
+_STOCK_ATTN = C.env_flag("HALO_LAYER_STOCK_ATTN")
 _FAST_RELOAD_APPLIED = False
 STATE: dict = {"fused": 0, "attn_fused": 0, "stock": 0}
 _SHADOW = C.Shadow("layer", STATE, tol=LAYER_TOLERANCE, first=300, every=20, report_every=100, extra_fn=lambda: f" attn {STATE['attn_fused']}")  # fmt: skip
@@ -569,5 +574,9 @@ def apply(module) -> None:
         return out, next_normed
 
     module.Gemma4Model.__init__ = patched_model_init
-    module.Gemma4Attention.forward = fused_attn_forward
-    module.Gemma4DecoderLayer.forward = fused_layer_forward
+    if not _STOCK_ATTN:
+        module.Gemma4Attention.forward = fused_attn_forward
+    if not _STOCK_LAYER:
+        module.Gemma4DecoderLayer.forward = fused_layer_forward
+    if _STOCK_ATTN or _STOCK_LAYER:
+        halo_start_patches.say(f"layer math bisect: stock attention={_STOCK_ATTN}, stock decoder layer={_STOCK_LAYER}")
