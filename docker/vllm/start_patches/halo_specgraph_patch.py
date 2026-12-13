@@ -8,11 +8,25 @@ PIECEWISE graphs (vllm/config/compilation.py:1414-1459), so every verify step ru
 
 Graphs are captured on the causal variant (capture_variant = 1), and a text-only rollout never routes to the image
 variant, so the causal FlashAttention bound (UNIFORM_BATCH under FA4) is the composite's real one. This patch reports
-it, and refuses at dispatch any batch that would need the image variant instead of replaying a graph captured for the
-other one. Opt-in (HALO_START_PATCHES=...,specgraph); never for multimodal rollouts.
+it only where that holds, a Gemma 4 target with speculative decoding on FlashAttention 4, and keeps stock's answer
+everywhere else; the routing then refuses at dispatch (the per-step metadata build, outside any captured region) any
+batch that would need the image variant instead of replaying a graph captured for the other one. Opt-in
+(HALO_START_PATCHES=...,specgraph); never for multimodal rollouts.
 """
 
 import halo_start_patches
+
+
+def _qualifies(vllm_config) -> bool:
+    """A Gemma 4 target with a speculative config, served on FlashAttention 4: the case the bound above was read for."""
+    from vllm.v1.attention.backends.fa_utils import get_flash_attn_version
+
+    model_type = str(getattr(getattr(vllm_config.model_config, "hf_config", None), "model_type", ""))
+    return (
+        model_type.startswith("gemma4")
+        and vllm_config.speculative_config is not None
+        and get_flash_attn_version() == 4
+    )
 
 
 def apply(module) -> None:
@@ -22,8 +36,11 @@ def apply(module) -> None:
     if getattr(routing, "_halo_specgraph", False):
         return
     original_select = routing.select
+    original_support = routing.get_cudagraph_support
 
     def get_cudagraph_support(vllm_config, kv_cache_spec):
+        if not _qualifies(vllm_config):
+            return original_support(vllm_config, kv_cache_spec)
         return AttentionCGSupport.UNIFORM_BATCH
 
     def select(self, metadata):
