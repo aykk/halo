@@ -4,6 +4,7 @@ updated checkpoint tensor through the layer patch's dense slicing, on every TP r
 with untouched elements unchanged; dropping the up half (the negative control) is caught."""
 
 import importlib
+import math
 import types
 from pathlib import Path
 
@@ -149,6 +150,8 @@ class ToyModel(torch.nn.Module):
                 self.norm.data.copy_(w)
             elif name == "transposed":
                 self.t.data.copy_(w.t())
+            elif name == "q_alias":  # writes q's rows from a copy of the source: unmappable, aliases q_proj
+                self.qkv.data[:D].copy_(w.narrow(0, r * D, D).clone())
             elif name == "copied":
                 self.c.data.copy_(w.contiguous().t().contiguous().t())
         return set()
@@ -240,3 +243,83 @@ def test_a_cached_map_goes_stale_when_its_parameter_is_replaced_or_the_dtype_cha
     assert patch._fresh(entry, patch._live(model)[1], torch.bfloat16)
     model.qkv.data = torch.zeros_like(model.qkv)
     assert not patch._fresh(entry, patch._live(model)[1], torch.bfloat16)
+
+
+def native_load(model, patches):
+    """vLLM's sparse loader semantics on CPU: each update as a NaN tensor holding its values, loaded through the model's
+    own loader with copy_ masked to the finite elements."""
+    fulls = []
+    for name, shape, idx, values in patches:
+        full = torch.full(shape, float("nan"), dtype=values.dtype)
+        full.view(-1)[idx.long()] = values
+        fulls.append((name, full))
+    original = torch.Tensor.copy_
+
+    def masked(destination, source, non_blocking=False):
+        return original(destination, torch.where(torch.isnan(source), destination, source))
+
+    torch.Tensor.copy_ = masked
+    try:
+        model.load_weights(fulls)
+    finally:
+        torch.Tensor.copy_ = original
+
+
+@pytest.mark.parametrize("native_first", [False, True])
+def test_a_native_tensor_aliasing_a_mapped_one_lands_in_received_order(patch, native_first):
+    shape = SHAPES["q_proj"]
+    base = torch.randn(*shape).to(torch.bfloat16)
+    model, expected, natives_last = ToyModel(0), ToyModel(0), ToyModel(0)
+    for m in (model, expected, natives_last):
+        m.load_weights([("q_proj", base)])
+    assert patch._entry(model, "q_alias", shape, torch.bfloat16, owners_of(model)) is None
+    entry = patch._entry(model, "q_proj", shape, torch.bfloat16, owners_of(model))
+    idx = torch.arange(0, math.prod(shape), 3, dtype=torch.int32)
+    q = ("q_proj", shape, idx, torch.full((idx.numel(),), 1.0, dtype=torch.bfloat16))
+    alias = ("q_alias", shape, idx, torch.full((idx.numel(),), 2.0, dtype=torch.bfloat16))
+    order = [alias, q] if native_first else [q, alias]
+    steps = [
+        ("native", p, [], None, []) if p is alias else ("mapped", p, entry["owners"], entry, entry["spans"])
+        for p in order
+    ]
+
+    def fast(batch):
+        for step in batch:
+            patch._apply_events(step[3]["events"], *step[1][1:], drop_last=False)
+
+    assert patch._run_steps(steps, False, None, fast, lambda patches: native_load(model, patches)) == 1
+    native_load(expected, order)
+    assert torch.equal(model.qkv, expected.qkv)
+    patch._apply_events(entry_for(natives_last, patch)["events"], *q[1:], drop_last=False)
+    native_load(natives_last, [alias])
+    assert torch.equal(natives_last.qkv, expected.qkv) == (not native_first)
+
+
+def entry_for(model, patch):
+    return patch._entry(model, "q_proj", SHAPES["q_proj"], torch.bfloat16, owners_of(model))
+
+
+def test_native_runs_split_the_fast_batches_in_received_order(patch):
+    log = []
+    steps = [("mapped", "a"), ("mapped", "b"), ("native", "n1"), ("native", "n2"), ("expert", "e"), ("mapped", "c"),
+             ("expert", "x"), ("native", "n3")]  # fmt: skip
+
+    def expert(step):
+        log.append(("expert", step[1]))
+        return step[1] != "x"
+
+    calls = patch._run_steps(
+        steps, False, expert, lambda b: log.append(("fast", [s[1] for s in b])), lambda p: log.append(("native", p))
+    )
+    assert calls == 2
+    assert log == [("fast", ["a", "b"]), ("native", ["n1", "n2"]), ("expert", "e"), ("expert", "x"), ("fast", ["c"]),
+                   ("native", ["x", "n3"])]  # fmt: skip
+
+
+def test_ordered_steps_go_one_tensor_per_call(patch):
+    log = []
+    steps = [("mapped", "a"), ("mapped", "b"), ("native", "n"), ("mapped", "c")]
+    calls = patch._run_steps(
+        steps, True, None, lambda b: log.append([s[1] for s in b]), lambda p: log.append(("native", p))
+    )
+    assert calls == 3 and log == [["a"], ["b"], ("native", ["n"]), ["c"]]
