@@ -175,7 +175,8 @@ def test_recorded_events_apply_like_the_loader_itself(patch, rank):
     applied, expected = ToyModel(rank), ToyModel(rank)
     applied.load_weights(base.items())
     for n, s in SHAPES.items():
-        events = patch._record(applied, n, s, torch.bfloat16, owners_of(applied))
+        events, dests = patch._record(applied, n, s, torch.bfloat16, owners_of(applied))
+        assert dests and {o.data_ptr() for o, _ in dests} <= {p.data_ptr() for p in applied.parameters()}
         if n == "copied":
             assert events is None
             continue
@@ -204,7 +205,7 @@ def test_dropping_the_v_copy_of_k_is_caught(patch):
     applied, expected = ToyModel(1), ToyModel(1)
     k = torch.randn(*SHAPES["k_proj"]).to(torch.bfloat16)
     applied.load_weights([("k_proj", k)])
-    events = patch._record(applied, "k_proj", SHAPES["k_proj"], torch.bfloat16, owners_of(applied))
+    events, _ = patch._record(applied, "k_proj", SHAPES["k_proj"], torch.bfloat16, owners_of(applied))
     idx, values, updated = sparse_update(k, 0.5, 9)
     patch._apply_events(events, SHAPES["k_proj"], idx, values, drop_last=True)
     expected.load_weights([("k_proj", updated)])
@@ -230,7 +231,8 @@ def test_fan_out_events_are_disjoint_and_two_writers_of_one_parameter_overlap(pa
 
 def test_a_tensor_past_three_dims_is_not_mapped(patch):
     model = ToyModel(0)
-    assert patch._entry(model, "norm", (1, 1, 1, HID), torch.bfloat16, owners_of(model)) is None
+    entry = patch._entry(model, "norm", (1, 1, 1, HID), torch.bfloat16, owners_of(model))
+    assert entry["events"] is None and entry["spans"] == [patch._tensor_span(model.norm.data)]
 
 
 def test_a_cached_map_goes_stale_when_its_parameter_is_replaced_or_the_dtype_changes(patch):
@@ -272,14 +274,18 @@ def test_a_native_tensor_aliasing_a_mapped_one_lands_in_received_order(patch, na
     model, expected, natives_last = ToyModel(0), ToyModel(0), ToyModel(0)
     for m in (model, expected, natives_last):
         m.load_weights([("q_proj", base)])
-    assert patch._entry(model, "q_alias", shape, torch.bfloat16, owners_of(model)) is None
+    alias_entry = patch._entry(model, "q_alias", shape, torch.bfloat16, owners_of(model))
+    assert alias_entry["events"] is None and alias_entry["spans"] == [patch._view_span(model.qkv.data[:D])]
     entry = patch._entry(model, "q_proj", shape, torch.bfloat16, owners_of(model))
+    assert patch._crossing(entry["spans"], alias_entry["spans"])
     idx = torch.arange(0, math.prod(shape), 3, dtype=torch.int32)
     q = ("q_proj", shape, idx, torch.full((idx.numel(),), 1.0, dtype=torch.bfloat16))
     alias = ("q_alias", shape, idx, torch.full((idx.numel(),), 2.0, dtype=torch.bfloat16))
     order = [alias, q] if native_first else [q, alias]
     steps = [
-        ("native", p, [], None, []) if p is alias else ("mapped", p, entry["owners"], entry, entry["spans"])
+        ("native", p, [], None, alias_entry["spans"])
+        if p is alias
+        else ("mapped", p, entry["owners"], entry, entry["spans"])
         for p in order
     ]
 
@@ -299,10 +305,14 @@ def entry_for(model, patch):
     return patch._entry(model, "q_proj", SHAPES["q_proj"], torch.bfloat16, owners_of(model))
 
 
-def test_native_runs_split_the_fast_batches_in_received_order(patch):
+def st(kind: str, name: str, spans=()):
+    return kind, name, [], None, None if spans is None else list(spans)
+
+
+def test_native_runs_of_unknown_reach_split_the_fast_batches_in_received_order(patch):
     log = []
-    steps = [("mapped", "a"), ("mapped", "b"), ("native", "n1"), ("native", "n2"), ("expert", "e"), ("mapped", "c"),
-             ("expert", "x"), ("native", "n3")]  # fmt: skip
+    steps = [st("mapped", "a"), st("mapped", "b"), st("native", "n1", None), st("native", "n2", None), st("expert", "e"),
+             st("mapped", "c"), st("expert", "x"), st("native", "n3", [(0, 8)])]  # fmt: skip
 
     def expert(step):
         log.append(("expert", step[1]))
@@ -313,13 +323,40 @@ def test_native_runs_split_the_fast_batches_in_received_order(patch):
     )
     assert calls == 2
     assert log == [("fast", ["a", "b"]), ("native", ["n1", "n2"]), ("expert", "e"), ("expert", "x"), ("fast", ["c"]),
-                   ("native", ["x", "n3"])]  # fmt: skip
+                   ("native", ["x"]), ("native", ["n3"])]  # fmt: skip
+
+
+def test_natives_known_to_miss_every_fast_write_go_last_in_one_call(patch):
+    log = []
+    steps = [st("native", "n1", [(100, 108)]), st("mapped", "a", [(0, 16)]), st("native", "n2", [(16, 32)]),
+             st("expert", "e", [(32, 64)]), st("mapped", "b", [(64, 80)])]  # fmt: skip
+    record = lambda tag: lambda x: log.append((tag, [s[1] for s in x] if tag == "fast" else x))  # noqa: E731
+    calls = patch._run_steps(
+        steps, False, lambda s: log.append(("expert", s[1])) or True, record("fast"), record("native")
+    )
+    assert calls == 1 and log == [("expert", "e"), ("fast", ["a", "b"]), ("native", ["n1", "n2"])]
+    log.clear()
+    steps[2] = st("native", "n2", [(15, 32)])  # one byte into a's range: barriers again
+    calls = patch._run_steps(
+        steps, False, lambda s: log.append(("expert", s[1])) or True, record("fast"), record("native")
+    )
+    assert calls == 2
+    assert log == [("native", ["n1"]), ("fast", ["a"]), ("native", ["n2"]), ("expert", "e"), ("fast", ["b"])]
 
 
 def test_ordered_steps_go_one_tensor_per_call(patch):
     log = []
-    steps = [("mapped", "a"), ("mapped", "b"), ("native", "n"), ("mapped", "c")]
+    steps = [st("mapped", "a"), st("mapped", "b"), st("native", "n", None), st("mapped", "c")]
     calls = patch._run_steps(
         steps, True, None, lambda b: log.append([s[1] for s in b]), lambda p: log.append(("native", p))
     )
     assert calls == 3 and log == [["a"], ["b"], ("native", ["n"]), ["c"]]
+
+
+def test_crossing_finds_any_shared_byte(patch):
+    spans = [(0, 10), (10, 20), (40, 50)]
+    assert not patch._crossing(spans, [(20, 40), (50, 60)])
+    assert patch._crossing(spans, [(39, 40)]) is False and patch._crossing(spans, [(39, 41)])
+    assert (
+        patch._crossing(spans, [(-5, 1)]) and patch._crossing(spans, [(15, 16)]) and not patch._crossing([], [(0, 1)])
+    )

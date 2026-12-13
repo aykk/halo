@@ -17,8 +17,10 @@ This keeps the wire and replaces the apply:
   with the same data pointer, dtype and size and the incoming dtype matches; otherwise it is recorded again;
 - if any two fast writes of an update could touch the same byte (bounding ranges, expert banks included), the update
   runs in received order with one launch per event instead, as vLLM's loader would;
-- the tensors left (unmappable) go through vLLM's own sparse loader in received order: each run of them is a barrier,
-  so fast writes before it land first and fast writes after it wait (at most one more batch per run).
+- the tensors left (unmappable) go through vLLM's own sparse loader in received order. The probe also records every
+  range their copy_ calls write (vLLM's loader masks only copy_, so that is all they can touch); when all are known and
+  none crosses a fast write they go in one call at the end, else each run of them is a barrier (fast writes before it
+  land first, fast writes after it wait).
 
 HALO_SPARSE_TIMING=1 logs receive / validate / fast / rest seconds per update. HALO_SPARSE_FAST=0 sends every tensor
 through vLLM's loader; HALO_SPARSE_NATIVE_VALIDATE=1 keeps its sort for those (the linear check still runs whenever a
@@ -30,6 +32,7 @@ gate_up tensor and the last event of the first mapped tensor, which the check mu
 file of `key=0/1` words (fast, native_validate, mapped, verify, negative, timing) read at every update.
 """
 
+import bisect
 import math
 import os
 import re
@@ -206,26 +209,38 @@ def _owner(candidates, destination: torch.Tensor):
     return None
 
 
+def _view_span(view: torch.Tensor) -> tuple[int, int]:
+    """Half-open byte range bounding every element a strided view covers."""
+    first = view.data_ptr()
+    return first, first + (
+        1 + sum((n - 1) * s for n, s in zip(view.shape, view.stride(), strict=True))
+    ) * view.element_size()
+
+
 def _record(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners: dict):
-    """Where the model's own loader writes each element of checkpoint tensor `name`, as copy events between a strided
-    block of the checkpoint and a strided view of a parameter, recorded from a meta-device probe: nothing is written,
-    and any write path other than a plain view-to-view copy_ falls back to vLLM's sparse loader."""
+    """Where the model's own loader writes checkpoint tensor `name`, from a meta-device probe (nothing is written).
+
+    Returns (events, destinations). events: copy events between a strided block of the checkpoint and a strided view of
+    a contiguous parameter or buffer, or None when any write is not such a view-to-view copy_ (the tensor then stays on
+    vLLM's loader). destinations: (owner, byte range) of every copy_ the loader made, or None when the probe raised or a
+    copy_ went to memory no parameter or buffer owns. vLLM's sparse loader masks only Tensor.copy_, so a loader that
+    wrote any other way would already write its NaN fill through vLLM's own path: under that same assumption the
+    destinations are all the memory the tensor can touch."""
     probe = torch.empty(shape, dtype=dtype, device="meta")
-    events, failed = [], []
+    events, dests, failed, unknown = [], [], [], []
     original = torch.Tensor.copy_
 
     def recording_copy_(destination, source, non_blocking=False):
         if source.device.type != "meta":
             return original(destination, source, non_blocking)
         owner = _owner(owners.get(destination.untyped_storage().data_ptr(), ()), destination)
+        if owner is None:
+            unknown.append(name)
+            failed.append(name)
+            return destination
+        dests.append((owner, _view_span(destination)))
         geometry = _src_geometry(source, probe)
-        if (
-            owner is None
-            or geometry is None
-            or not owner.is_contiguous()
-            or destination.shape != source.shape
-            or destination.dtype != source.dtype
-        ):
+        if geometry is None or destination.shape != source.shape or destination.dtype != source.dtype:
             failed.append(name)
             return destination
         offset = destination.storage_offset() - owner.storage_offset()
@@ -237,9 +252,10 @@ def _record(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners
         model.load_weights([(name, probe)])
     except Exception:  # noqa: BLE001 - any loader that cannot take a probe stays on vLLM's path
         failed.append(name)
+        unknown.append(name)
     finally:
         torch.Tensor.copy_ = original
-    return None if failed or not events else events
+    return (None if failed or not events else events), (None if unknown else dests)
 
 
 def _apply_events(events, shape: tuple[int, ...], idx: torch.Tensor, values: torch.Tensor, drop_last: bool) -> None:
@@ -380,19 +396,23 @@ def _live(model) -> tuple[dict, set]:
     return owners, live
 
 
-def _entry(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners: dict):
-    """A mapped tensor's recorded events, their scatter descriptors and write ranges; None when it cannot be mapped
-    (the descriptor holds at most 3 checkpoint dims)."""
-    if len(shape) > 3:
-        return None
-    events = _record(model, name, shape, dtype, owners)
-    if not events:
-        return None
+def _entry(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners: dict) -> dict:
+    """A tensor's recorded map. Mapped (`events` set, at most 3 checkpoint dims for the descriptor): events, scatter
+    descriptors and write ranges. Otherwise `events` is None and `spans` holds the ranges vLLM's loader can write for
+    it, or None when unknown."""
+    events, dests = _record(model, name, shape, dtype, owners)
+    if events and len(shape) <= 3:
+        return {
+            "events": events,
+            "descs": [_descriptor(e, shape) for e in events],
+            "spans": [_event_span(e) for e in events],
+            "owners": list({id(e[0]): e[0] for e in events}.values()),
+            "dtype": dtype,
+        }
     return {
-        "events": events,
-        "descs": [_descriptor(e, shape) for e in events],
-        "spans": [_event_span(e) for e in events],
-        "owners": list({id(e[0]): e[0] for e in events}.values()),
+        "events": None,
+        "spans": None if dests is None else [span for _, span in dests],
+        "owners": list({id(o): o for o, _ in dests or ()}.values()),
         "dtype": dtype,
     }
 
@@ -400,17 +420,43 @@ def _entry(model, name: str, shape: tuple[int, ...], dtype: torch.dtype, owners:
 def _fresh(entry, live: set, dtype: torch.dtype) -> bool:
     """A cached entry still points at the model's current tensors: every owner it writes is a live parameter or buffer
     with the same data pointer, dtype and size (the entry holds its owners, so no other tensor can reuse their memory),
-    and the incoming values have the dtype the descriptors were built for."""
-    return entry["dtype"] == dtype and all(
-        o.dtype == dtype and (o.data_ptr(), o.dtype, o.numel()) in live for o in entry["owners"]
+    and the incoming values have the dtype the map was recorded for (and the descriptors cast to)."""
+    return (
+        entry["dtype"] == dtype
+        and all((o.data_ptr(), o.dtype, o.numel()) in live for o in entry["owners"])
+        and (entry["events"] is None or all(o.dtype == dtype for o in entry["owners"]))
     )
 
 
+def _crossing(spans, others) -> bool:
+    """Whether any range of `others` shares a byte with any range of `spans` (half-open byte ranges)."""
+    merged: list[list[int]] = []
+    for lo, hi in sorted(spans):
+        if merged and lo <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    starts = [m[0] for m in merged]
+    for lo, hi in others:
+        i = bisect.bisect_right(starts, lo) - 1
+        if (i >= 0 and merged[i][1] > lo) or (i + 1 < len(merged) and merged[i + 1][0] < hi):
+            return True
+    return False
+
+
 def _run_steps(steps: list, ordered: bool, expert, fast, native) -> int:
-    """Apply an update's steps with vLLM's received-order semantics. A native step (destinations unknown) is a barrier:
-    pending fast writes go first and later fast writes wait for it. Mapped tensors between barriers go to `fast` as one
-    batch, or one tensor per call when `ordered`. Expert banks are disjoint from every mapped write unless `ordered`,
-    so they apply at once; a bank `expert` declines becomes a native step in place. Returns the number of fast calls."""
+    """Apply an update's steps (kind, patch, owners, payload, write ranges) with vLLM's received-order semantics.
+
+    When every native step's write ranges are known and none crosses a fast write, the native steps keep their order
+    among themselves and go in one call at the end. Otherwise each run of native steps is a barrier: pending fast writes
+    go first and later fast writes wait for it. Mapped tensors between barriers go to `fast` as one batch, or one tensor
+    per call when `ordered`. Expert banks are disjoint from every mapped write unless `ordered`, so they apply at once;
+    a bank `expert` declines is applied natively in place after the fast writes before it. Returns the number of fast
+    calls."""
+    native_spans = [s[4] for s in steps if s[0] == "native"]
+    defer = all(spans is not None for spans in native_spans) and not _crossing(
+        [span for s in steps if s[0] != "native" for span in s[4]], [span for spans in native_spans for span in spans]
+    )
     pending, natives, calls = [], [], 0
 
     def flush_fast() -> None:
@@ -427,14 +473,17 @@ def _run_steps(steps: list, ordered: bool, expert, fast, native) -> int:
 
     for step in steps:
         if step[0] == "native":
-            flush_fast()
+            if not defer:
+                flush_fast()
             natives.append(step[1])
             continue
-        flush_native()
+        if not defer:
+            flush_native()
         if step[0] == "expert":
             if not expert(step):
                 flush_fast()
                 natives.append(step[1])
+                flush_native()
             continue
         pending.append(step)
         if ordered:
@@ -537,7 +586,8 @@ def apply(module) -> None:
                 gate_up = bool(hit) and hit.group(2) == "gate_up_proj"
                 if target is not None and _eligible(target) and _expert_fits(target, shape, gate_up):
                     param = target.w13_weight if gate_up else target.w2_weight
-                    steps.append(("expert", patch, [param.data], (target, gate_up, shape, indices, values), []))
+                    span = [_tensor_span(param.data)]
+                    steps.append(("expert", patch, [param.data], (target, gate_up, shape, indices, values), span))
                     continue
                 entry = None
                 if fast and mapped:
@@ -548,8 +598,8 @@ def apply(module) -> None:
                     if entry is False:
                         entry = maps[key] = _entry(self.model, name, shape, dtype, owner_map)
                         recorded += 1
-                if entry is None:
-                    steps.append(("native", patch, [], None, []))
+                if entry is None or entry["events"] is None:
+                    steps.append(("native", patch, [], None, None if entry is None else entry["spans"]))
                     continue
                 steps.append(("mapped", patch, entry["owners"], [entry["descs"], indices, values], entry["spans"]))
             first_up = None
@@ -558,9 +608,10 @@ def apply(module) -> None:
                 first_mapped = next((s for s in steps if s[0] == "mapped"), None)
                 if first_mapped is not None:
                     first_mapped[3][0] = first_mapped[3][0][:-1]
-            spans = [_tensor_span(s[2][0]) for s in steps if s[0] == "expert"]
-            spans += [span for s in steps if s[0] == "mapped" for span in s[4]]
-            ordered = _overlapping(spans)
+            ordered = _overlapping([span for s in steps if s[0] != "native" for span in s[4]])
+            if recorded:
+                unmapped = [(s[1].name, s[4] is not None) for s in steps if s[0] == "native"]
+                halo_start_patches.say(f"sparse rank {rank} left on vLLM's loader (name, ranges known): {unmapped}")
             names: dict = {}
             native_s = [0.0, 0]
 
