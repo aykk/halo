@@ -16,7 +16,8 @@ This keeps the wire and replaces the apply:
 HALO_SPARSE_TIMING=1 logs receive / validate / expert / rest seconds per update. HALO_SPARSE_FAST=0 sends every tensor
 through vLLM's loader; HALO_SPARSE_NATIVE_VALIDATE=1 keeps its sort. HALO_SPARSE_VERIFY=1 also applies every fast-path
 tensor through vLLM's loader and requires identical bytes (HALO_SPARSE_VERIFY_NEGATIVE=1 drops the up half of the first
-gate_up tensor, which the check must then catch).
+gate_up tensor, which the check must then catch). HALO_SPARSE_MODE_FILE names a file of `key=0/1` words (fast,
+native_validate, verify, negative, timing) read at every update, so one running server can be measured in each mode.
 """
 
 import math
@@ -119,11 +120,27 @@ def apply(module) -> None:
         load_checkpoint_weight_patches,
     )
 
-    timing, fast = _flag("HALO_SPARSE_TIMING"), _flag("HALO_SPARSE_FAST", True)
-    native_validate, verify = _flag("HALO_SPARSE_NATIVE_VALIDATE"), _flag("HALO_SPARSE_VERIFY")
-    negative = _flag("HALO_SPARSE_VERIFY_NEGATIVE")
+    defaults = {
+        "timing": _flag("HALO_SPARSE_TIMING"), "fast": _flag("HALO_SPARSE_FAST", True),
+        "native_validate": _flag("HALO_SPARSE_NATIVE_VALIDATE"), "verify": _flag("HALO_SPARSE_VERIFY"),
+        "negative": _flag("HALO_SPARSE_VERIFY_NEGATIVE"),
+    }  # fmt: skip
+    mode_file = os.environ.get("HALO_SPARSE_MODE_FILE", "")
+
+    def modes() -> dict:
+        out = dict(defaults)
+        if mode_file and os.path.isfile(mode_file):
+            with open(mode_file, encoding="utf-8") as handle:
+                for word in handle.read().split():
+                    key, _, value = word.partition("=")
+                    if key in out:
+                        out[key] = value.strip().lower() in ("1", "true", "yes", "on")
+        return out
 
     def receive_weights(self, update_info) -> None:
+        mode = modes()
+        timing, fast, native_validate = mode["timing"], mode["fast"], mode["native_validate"]
+        verify, negative = mode["verify"], mode["negative"]
         if self.model_update_group is None:
             raise RuntimeError("NCCL weight transfer not initialized. Call init_transfer_engine() first.")
         device = self.model_update_group.device
@@ -215,6 +232,4 @@ def apply(module) -> None:
 
     engine_cls.receive_weights = receive_weights
     engine_cls._halo_sparse = True
-    halo_start_patches.say(
-        f"sparse receive installed (fast={fast}, verify={verify}, native_validate={native_validate})"
-    )
+    halo_start_patches.say(f"sparse receive installed ({defaults}, mode file {mode_file or 'none'})")
