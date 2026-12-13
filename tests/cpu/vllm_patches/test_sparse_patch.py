@@ -90,3 +90,30 @@ def test_a_shape_the_guard_does_not_know_falls_back(patch):
         target, (E, 2 * I_FULL + 2, H), torch.zeros(1, dtype=torch.int32), torch.zeros(1), False
     )
     assert not patch._apply_down(target, (E, H + 1, I_FULL), torch.zeros(1, dtype=torch.int32), torch.zeros(1))
+
+
+def received(*tensors):
+    return [(f"t{i}", shape, torch.bfloat16, torch.tensor(idx, dtype=torch.int32), torch.tensor(vals, dtype=torch.bfloat16))
+            for i, (shape, idx, vals) in enumerate(tensors)]  # fmt: skip
+
+
+def test_validation_accepts_ordered_distinct_in_range_finite(patch):
+    ok = received(((2, 3), [0, 2, 5], [1.0, 2.0, 3.0]), ((4,), [], []), ((3,), [1, 2], [0.5, -0.5]))
+    assert patch._valid(ok, torch.device("cpu"), group=2)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        ((6,), [0, 2, 2], [1.0, 1.0, 1.0]),  # duplicate
+        ((6,), [3, 1], [1.0, 1.0]),  # not increasing
+        ((6,), [-1, 1], [1.0, 1.0]),  # negative
+        ((6,), [1, 6], [1.0, 1.0]),  # past the end, though below the next tensor's offset range
+        ((6,), [1, 2], [1.0, float("nan")]),  # NaN, the unchanged sentinel
+        ((6,), [1, 2], [1.0, float("inf")]),
+    ],
+)
+def test_validation_refuses_each_bad_tensor_wherever_it_sits(patch, bad):
+    batch = received(((4,), [0, 3], [1.0, 1.0]), bad, ((5,), [0], [1.0]))
+    assert not patch._valid(batch, torch.device("cpu"), group=2)
+    assert not patch._valid(batch, torch.device("cpu"), group=128)

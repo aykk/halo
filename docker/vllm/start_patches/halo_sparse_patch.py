@@ -111,6 +111,28 @@ def _apply_down(routed, shape, idx, values) -> bool:
     return True
 
 
+def _valid(received: list, device: torch.device, group: int = 128) -> bool:
+    """Every tensor's indices strictly increasing inside [0, numel) and its values finite, in a few launches per group of
+    tensors: offset each tensor's indices into one global range and check the concatenation once."""
+    for start in range(0, len(received), group):
+        part = [r for r in received[start : start + group] if r[3].numel()]
+        if not part:
+            continue
+        numels = torch.tensor([math.prod(r[1]) for r in part], dtype=torch.int64, device=device)
+        counts = torch.tensor([r[3].numel() for r in part], dtype=torch.int64, device=device)
+        bases = torch.cumsum(numels, 0) - numels
+        base = torch.repeat_interleave(bases, counts)
+        local = torch.cat([r[3] for r in part]).long()
+        index = local + base
+        bad = (local < 0).any() | (index >= base + torch.repeat_interleave(numels, counts)).any()
+        if index.numel() > 1:
+            bad |= (index[1:] <= index[:-1]).any()
+        bad |= ~torch.isfinite(torch.cat([r[4].float() if r[4].dtype != torch.float32 else r[4] for r in part])).all()
+        if bad.item():
+            return False
+    return True
+
+
 def apply(module) -> None:
     engine_cls = module.SparseNCCLWeightTransferEngine
     if getattr(engine_cls, "_halo_sparse", False):
@@ -167,17 +189,10 @@ def apply(module) -> None:
                     marks.append(time.perf_counter())
 
             mark()
-            if not native_validate:
-                checks = []
-                for _, shape, _, indices, values in received:
-                    if indices.numel():
-                        checks += [indices[0] < 0, indices[-1] >= math.prod(shape), ~torch.isfinite(values).all()]
-                        if indices.numel() > 1:
-                            checks.append((indices[1:] <= indices[:-1]).any())
-                if checks and torch.stack([c.reshape(()) for c in checks]).any().item():
-                    raise ValueError(
-                        "sparse update refused: indices not strictly increasing or out of range, or values not finite"
-                    )
+            if not native_validate and not _valid(received, device):
+                raise ValueError(
+                    "sparse update refused: indices not strictly increasing or out of range, or values not finite"
+                )
             mark()
             routed = getattr(self, "_halo_routed", None)
             if routed is None:
