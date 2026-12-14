@@ -1,6 +1,6 @@
-"""Sparse weight pushes (HALO_WEIGHT_SYNC_SPARSE): the tracker's diff and rebase reproduce the trainer's weights bit for
-bit on a server that applies each update, the vLLM client speaks sparse_nccl's wire inside one update session, and the pool
-pushes to every server, commits only a push every server closed, and forgets on any failure or reconnect."""
+"""The sparse weight-push wire (HALO_WEIGHT_SYNC_SPARSE): the bitwise diff, the vLLM client's sparse_nccl wire inside one
+update session, and the pool's sparse session, which pushes every update to every server from one thread, closes every
+server before resuming any, and on any failure aborts every server and moves its generation so the trainer rebases."""
 
 import threading
 from types import SimpleNamespace
@@ -9,130 +9,30 @@ import pytest
 import requests
 import torch
 
-from halo.weight_sync import sparse_delta
 from halo.weight_sync.clients.sglang import SGLangWeightSyncClient
 from halo.weight_sync.clients.vllm import VLLMWeightSyncClient
 from halo.weight_sync.pool import WeightSyncPool
-from halo.weight_sync.sparse_delta import SparseDeltaTracker, SparsePatch, sparse_update_info
+from halo.weight_sync.sparse_delta import SparsePatch, changed_elements, sparse_update_info
 from tests.common.weight_sync import offline_client
 
 CPU = torch.device("cpu")
 
 
-def tracker(update_bytes: int = 1 << 20, rebase_bytes: int = 1 << 20) -> SparseDeltaTracker:
-    return SparseDeltaTracker(update_bytes=update_bytes, rebase_bytes=rebase_bytes)
+def apply(server: dict, update) -> None:
+    """What a sparse_nccl server does with an update: set every listed element, in declared order."""
+    assert len({p.name for p in update}) == len(update), "one patch of a tensor per update"
+    for patch in update:
+        target = server.setdefault(patch.name, torch.zeros(patch.shape, dtype=patch.values.dtype))
+        target.view(-1)[patch.indices.long()] = patch.values
 
 
-def apply(server: dict, updates) -> None:
-    """What a sparse_nccl server does with each update: set every listed element, in declared order."""
-    for update in updates:
-        assert len({p.name for p in update}) == len(update), "one patch of a tensor per update"
-        for patch in update:
-            assert patch.indices.dtype == torch.int32
-            if patch.indices.numel() > 1:
-                assert bool((patch.indices[1:] > patch.indices[:-1]).all()), "strictly increasing"
-            target = server.setdefault(patch.name, torch.zeros(patch.shape, dtype=patch.values.dtype))
-            target.view(-1)[patch.indices.long()] = patch.values
-
-
-def same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
-    return a.dtype == b.dtype and torch.equal(a.reshape(-1).view(torch.int16), b.reshape(-1).view(torch.int16))
-
-
-def weights(seed: int = 0) -> dict[str, torch.Tensor]:
-    g = torch.Generator().manual_seed(seed)
-    return {
-        "a": torch.randn(64, 48, generator=g).to(torch.bfloat16),
-        "b": torch.randn(3, 40, 32, generator=g).to(torch.bfloat16),
-        "c": torch.zeros(17, dtype=torch.bfloat16),
-    }
-
-
-def step(model: dict[str, torch.Tensor], seed: int, density: float = 0.05) -> None:
-    """An optimizer step in place: a few elements move one bf16 ulp, as stochastic rounding does."""
-    g = torch.Generator().manual_seed(seed)
-    for t in model.values():
-        bits = t.view(-1).view(torch.int16)
-        hit = torch.rand(bits.numel(), generator=g) < density
-        bits[hit] += torch.where(torch.rand(int(hit.sum()), generator=g) < 0.5, 1, -1).to(torch.int16)
-
-
-def push(t: SparseDeltaTracker, model: dict, server: dict, budget_check: int | None = None) -> list:
-    for name, tensor in model.items():
-        t.stage(name, tensor, device=CPU)
-    updates = list(t.updates())
-    if budget_check is not None:
-        assert all(sum(p.nbytes for p in u) <= budget_check or len(u) == 1 for u in updates)
-    apply(server, updates)
-    t.commit()
-    return updates
-
-
-def test_a_rebase_then_diffs_keep_the_server_bit_identical():
-    t, model, server = tracker(rebase_bytes=600), weights(), {}
-    first = push(t, model, server, budget_check=600)
-    assert len(first) > 3, "the rebase goes in ranges"
-    assert all(same_bits(server[n], model[n]) for n in model)
-    for seed in range(1, 6):
-        step(model, seed)
-        updates = push(t, model, server)
-        assert len(updates) == 1
-        assert all(same_bits(server[n], model[n]) for n in model)
-
-
-def test_only_changed_bits_are_sent_and_signed_zeros_count():
-    t, model, server = tracker(), weights(), {}
-    push(t, model, server)
-    model["c"][3] = -0.0
-    model["a"][5, 7] = model["a"][5, 7] * 2
-    updates = push(t, model, server)
-    sent = {p.name: p.indices.tolist() for u in updates for p in u}
-    assert sent == {"a": [5 * 48 + 7], "c": [3]}
-    assert same_bits(server["c"], model["c"])
-    assert not push(t, model, server), "nothing changed, nothing sent"
-
-
-def test_the_diff_reads_the_live_tensor_and_keeps_no_reference_to_it():
-    t, model = tracker(), weights()
-    t.stage("a", model["a"], device=CPU)
-    model["a"].add_(1)  # the trainer steps after the sync handed it over
-    (update,) = list(t.updates())
-    assert not same_bits(update[0].values.view(64, 48), model["a"])
-    t.commit()
-    t.stage("a", model["a"], device=CPU)
-    (update,) = list(t.updates())
-    assert update[0].indices.numel() > 0
-
-
-def test_discard_keeps_the_acknowledged_copy_and_forget_rebases_everything():
-    t, model, server = tracker(), weights(), {}
-    push(t, model, server)
-    step(model, 1)
-    for name, tensor in model.items():
-        t.stage(name, tensor, device=CPU)
-    t.discard()
-    assert t.acknowledged == frozenset(model)
-    t.forget()
-    for name, tensor in model.items():
-        t.stage(name, tensor, device=CPU)
-    rebased = {p.name for u in t.updates() for p in u}
-    assert rebased == set(model) and t.staged_bytes() == sum(x.numel() * 6 for x in model.values())
-
-
-def test_a_changed_shape_rebases_that_tensor_and_a_repeat_is_refused():
-    t, model, server = tracker(), weights(), {}
-    push(t, model, server)
-    t.stage("a", torch.zeros(10, dtype=torch.bfloat16), device=CPU)
-    (update,) = list(t.updates())
-    assert update[0].indices.tolist() == list(range(10))
-    with pytest.raises(RuntimeError, match="twice"):
-        t.stage("a", torch.zeros(10, dtype=torch.bfloat16), device=CPU)
-
-
-def test_a_tensor_past_int32_indices_is_refused(monkeypatch):
-    monkeypatch.setattr(sparse_delta, "MAX_SPARSE_ELEMENTS", 16)
-    with pytest.raises(ValueError, match="int32"):
-        tracker().stage("big", torch.zeros(17, dtype=torch.bfloat16), device=CPU)
+def test_the_diff_is_bitwise_so_signed_zeros_and_nan_payloads_count():
+    acked = torch.tensor([0.0, 1.0, float("nan"), 2.0], dtype=torch.bfloat16)
+    live = acked.clone()
+    live[0] = -0.0
+    live.view(torch.int16)[2] += 1  # another NaN payload
+    assert changed_elements(live, acked).tolist() == [0, 2]
+    assert changed_elements(acked, acked.clone()).tolist() == []
 
 
 # ---- the vLLM client's wire ----------------------------------------------------------------------------------------
@@ -263,6 +163,7 @@ class Server:
         self.restarted = False
 
     def verify_engine_identity(self):
+        self.log.append("identity")
         if self.restarted:
             raise RuntimeError("restarted after this client's group formed")
 
@@ -289,7 +190,7 @@ class Server:
             raise RuntimeError("NCCL launch failed")
         self.threads.add(threading.get_ident())
         if not self.fail_declare:
-            apply(self.state, [update])
+            apply(self.state, update)
 
     def finish_sparse_session(self):
         self.log.append("finish")
@@ -325,59 +226,55 @@ def sparse_pool(monkeypatch, servers: list[Server], topology: str = "per_server"
     return pool
 
 
-def sync(pool: WeightSyncPool, model: dict) -> None:
+def updates() -> list[list[SparsePatch]]:
+    a = SparsePatch("a", torch.tensor([0, 3], dtype=torch.int32), torch.tensor([1.0, 2.0], dtype=torch.bfloat16), (4,))
+    b = SparsePatch("b", torch.tensor([1], dtype=torch.int32), torch.tensor([3.0], dtype=torch.bfloat16), (2,))
+    return [[a, b], [SparsePatch("a", torch.tensor([1], dtype=torch.int32), b.values, (4,))]]
+
+
+def push(pool: WeightSyncPool, sent: list[list[SparsePatch]]) -> None:
+    session = pool.sparse_session()
     try:
-        for name, tensor in model.items():
-            pool.update_named_param(name, tensor)
-        pool.finish_weight_update()
+        for update in sent:
+            session.send(update)
+        session.finish()
     except BaseException:
-        pool.abort_weight_update()
+        session.abort()
         raise
 
 
-def test_the_pool_keeps_every_server_identical_from_one_thread_and_closes_all_before_resuming_any(monkeypatch):
+def test_the_session_sends_from_one_thread_and_closes_every_server_before_resuming_any(monkeypatch):
     servers = [Server("http://s0"), Server("http://s1")]
-    pool, model = sparse_pool(monkeypatch, servers), weights()
-    for seed in range(4):
-        if seed:
-            step(model, seed)
-        ORDER.clear()
-        sync(pool, model)
-        for server in servers:
-            assert all(same_bits(server.state[n], model[n]) for n in model)
-            assert server.log[-4:] == ["open", "update", "finish", "resume"]
-        assert [kind for kind, _ in ORDER] == ["finish", "finish", "resume", "resume"]
-        assert pool.last_sparse_stats["elements"] > 0 and pool.last_sparse_stats["updates"] == 1
+    pool = sparse_pool(monkeypatch, servers)
+    ORDER.clear()
+    push(pool, updates())
+    for server in servers:
+        assert server.log == ["open", "update", "update", "finish", "resume"]
+        assert server.state["a"].tolist() == [1.0, 3.0, 0.0, 2.0] and server.state["b"].tolist() == [0.0, 3.0]
+    assert [kind for kind, _ in ORDER] == ["finish", "finish", "resume", "resume"]
     assert {t for s in servers for t in s.threads} == {threading.get_ident()}, "one thread launches every broadcast"
-    log = list(servers[0].log)
-    sync(pool, model)
-    assert servers[0].log == log, "an unchanged model pauses no server"
-    assert pool.last_sparse_stats["elements"] == 0
+    assert pool.sparse_generation == 0
 
 
-def test_an_unchanged_push_still_refuses_a_restarted_server(monkeypatch):
+def test_a_push_that_sends_nothing_pauses_nothing_but_refuses_a_restarted_server(monkeypatch):
     servers = [Server()]
-    pool, model = sparse_pool(monkeypatch, servers), weights()
-    sync(pool, model)
+    pool = sparse_pool(monkeypatch, servers)
+    push(pool, [])
+    assert servers[0].log == ["identity"]
     servers[0].restarted = True
     with pytest.raises(RuntimeError, match="identity check"):
-        sync(pool, model)
-    assert pool._sparse.acknowledged == frozenset()
+        push(pool, [])
+    assert servers[0].log[-1] == "abort" and pool.sparse_generation == 1
 
 
-def test_a_failed_server_aborts_every_server_and_the_next_push_rebases(monkeypatch):
-    good, bad = Server("http://good"), Server("http://bad")
-    pool, model = sparse_pool(monkeypatch, [good, bad]), weights()
-    sync(pool, model)
-    step(model, 1)
-    bad.fail_declare = True
+def test_a_failed_server_aborts_every_server_resumes_none_and_moves_the_generation(monkeypatch):
+    good, bad = Server("http://good"), Server("http://bad", fail_declare=True)
+    pool = sparse_pool(monkeypatch, [good, bad])
     with pytest.raises(RuntimeError, match="engine died"):
-        sync(pool, model)
-    assert pool._sparse.acknowledged == frozenset()
-    assert good.log[-1] == "abort" and bad.log[-1] == "abort" and "resume" not in good.log[-3:]
-    bad.fail_declare = False
-    sync(pool, model)
-    assert all(same_bits(bad.state[n], model[n]) and same_bits(good.state[n], model[n]) for n in model)
+        push(pool, updates())
+    assert good.log[-1] == "abort" and bad.log[-1] == "abort"
+    assert "resume" not in good.log and "finish" not in good.log
+    assert pool.sparse_generation == 1
 
 
 @pytest.mark.parametrize("where", ["declare", "enqueue"])
@@ -385,55 +282,40 @@ def test_a_second_server_failing_locally_aborts_every_transport_joins_the_first_
     monkeypatch, where
 ):
     first, second = Server("http://s0"), Server("http://s1")
-    pool, model = sparse_pool(monkeypatch, [first, second]), weights()
-    sync(pool, model)
-    step(model, 1)
+    pool = sparse_pool(monkeypatch, [first, second])
     setattr(second, f"raise_on_{where}", True)
     with pytest.raises(RuntimeError, match="refused locally" if where == "declare" else "launch failed"):
-        sync(pool, model)
+        push(pool, updates())
     for server in (first, second):
-        tail = server.log[server.log.index("open", len(server.log) - 6) :]
-        assert "abort transport" in tail and tail[-1] == "abort" and "resume" not in tail and "finish" not in tail
+        assert "abort transport" in server.log and server.log[-1] == "abort"
+        assert "resume" not in server.log and "finish" not in server.log
     assert first.joined == 1, "the first server's declare is joined, not lost"
-    assert pool._sparse.acknowledged == frozenset()
 
 
 def test_a_server_marked_restarted_or_unusable_is_refused_before_any_pause(monkeypatch):
     servers = [Server("http://s0"), Server("http://s1")]
-    pool, model = sparse_pool(monkeypatch, servers), weights()
+    pool = sparse_pool(monkeypatch, servers)
     pool.mark_servers_restarted(["http://s1"])
     with pytest.raises(RuntimeError, match="marked restarted"):
-        sync(pool, model)
+        push(pool, updates())
     assert "open" not in servers[0].log
 
 
-def test_a_reconnect_or_a_close_forgets_what_the_servers_held(monkeypatch):
+def test_a_reconnect_or_a_close_moves_the_generation(monkeypatch):
     servers = [Server()]
-    pool, model = sparse_pool(monkeypatch, servers), weights()
-    sync(pool, model)
+    pool = sparse_pool(monkeypatch, servers)
     monkeypatch.undo()
     monkeypatch.setattr(pool, "_connect_client", lambda index, device: Server())
     pool._reconnect(0, peer_gone=True)
-    assert pool._sparse.acknowledged == frozenset() and servers[0].log[-1] == "dropped"
-    sync(pool, model)
-    assert pool._sparse.acknowledged == frozenset(model)
+    assert pool.sparse_generation == 1 and servers[0].log[-1] == "dropped"
     pool.close_communicator()
-    assert pool._sparse.acknowledged == frozenset()
+    assert pool.sparse_generation == 2
 
 
-def test_a_rebase_never_aliases_a_live_parameter_even_when_marked_owned(monkeypatch):
-    """Zero-copy hands ``param.data`` over as owned; it is the parameter's own storage."""
-    servers = [Server()]
-    pool = sparse_pool(monkeypatch, servers)
-    layer = torch.nn.Linear(8, 4, bias=False).to(torch.bfloat16)
-    pool.update_named_param("w", layer.weight.data, owned=True)
-    pool.finish_weight_update()
-    with torch.no_grad():
-        layer.weight.mul_(1 + 2**-4)
-    pool.update_named_param("w", layer.weight.data, owned=True)
-    pool.finish_weight_update()
-    assert servers[0].log == ["open", "update", "finish", "resume"] * 2
-    assert same_bits(servers[0].state["w"], layer.weight.data)
+def test_a_sparse_pool_takes_no_dense_parameter(monkeypatch):
+    pool = sparse_pool(monkeypatch, [Server()])
+    with pytest.raises(RuntimeError, match="sparse_session"):
+        pool.update_named_param("w", torch.zeros(2))
 
 
 def test_sparse_refuses_one_group_and_a_backend_without_the_wire(monkeypatch):
@@ -461,16 +343,3 @@ def test_a_server_on_the_other_backend_is_refused_at_connect(monkeypatch, sparse
         assert client.closed
     else:
         pool._check_transfer_backend(client)
-
-
-def test_a_large_diff_goes_in_rebase_sized_updates():
-    t, model, server = tracker(update_bytes=4000, rebase_bytes=1000), weights(), {}
-    push(t, model, server)
-    for seed in range(1, 4):
-        step(model, seed, density=0.3)
-    for name, tensor in model.items():
-        t.stage(name, tensor, device=CPU)
-    updates = list(t.updates())
-    assert t.staged_bytes() > 4000 and all(sum(p.nbytes for p in u) <= 1000 or len(u) == 1 for u in updates)
-    apply(server, updates)
-    assert all(same_bits(server[n], model[n]) for n in model)

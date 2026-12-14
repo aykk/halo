@@ -25,6 +25,7 @@ from halo.env import (
     weight_sync_dense_gather_ahead,
     weight_sync_gather_ahead,
     weight_sync_skip_unchanged_media,
+    weight_sync_sparse,
     weight_sync_zero_copy,
 )
 from halo.model_loading.dtype import has_packed_quantized_params
@@ -722,8 +723,20 @@ def sync_weights_to_client(
     precision: RolloutWeightPrecision = "bf16",
 ) -> None:
     """COLLECTIVE. Only the forwarding rank (global main, TP rank 0) sends; its missing ``client`` is refused on every
-    rank at the close's verdict."""
+    rank at the close's verdict. Under ``HALO_WEIGHT_SYNC_SPARSE=1`` every rank stages its own shard's changes instead
+    (sparse_push.py), and the forwarding rank sends them through its pool's sparse session."""
     forwarding = is_main and is_tp_main
+    if weight_sync_sparse():
+        from halo.trainers.grpo.rollout.sparse_push import sparse_push  # noqa: PLC0415 - it imports this module
+
+        if not fold_adapters and is_peft_model(model):
+            raise ValueError("HALO_WEIGHT_SYNC_SPARSE=1 pushes the trained weights; it serves no adapter apart")
+        sparse_push(model, client if forwarding else None, forwarding=forwarding, precision=precision)
+        return
+    from halo.trainers.grpo.rollout.sparse_push import forget_sparse_state  # noqa: PLC0415 - it imports this module
+
+    # A dense push changes the servers outside the sparse bookkeeping: a later sparse push must rebase.
+    forget_sparse_state(model)
     sender = client if forwarding else None
     flush = DeferredRankFailure("weight-sync flush to the rollout engine")
     if forwarding and client is None:

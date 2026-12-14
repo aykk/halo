@@ -1,17 +1,17 @@
 """Weight-sync clients for several rollout servers, replicas of one policy, kept in step: they share one snapshot
 per parameter and one chunk decision, and either each form a group of their own or all form one."""
 
-import itertools
 import logging
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterable
 from functools import partial
 from typing import Any
 
 import torch
 
-from halo.env import weight_sync_sparse, weight_sync_sparse_rebase_mb, weight_sync_sparse_update_mb
+from halo.env import weight_sync_sparse
 from halo.weight_sync.chunking import WEIGHT_SYNC_CHUNK_BYTES, resolve_sync_device, snapshot_to_sync_device
 from halo.weight_sync.clients.base import WeightSyncClientBase
 from halo.weight_sync.clients.server_calls import map_concurrently
@@ -23,7 +23,6 @@ from halo.weight_sync.group_layout import (
     resolve_node_label,
     validate_sync_topology,
 )
-from halo.weight_sync.sparse_delta import SparseDeltaTracker
 from halo.weight_sync.staging import ChunkStager
 from halo.weight_sync.transport.bounded_waits import CHUNK_SYNC_TIMEOUT_S
 from halo.weight_sync.transport.rendezvous import is_local_address
@@ -71,9 +70,10 @@ class WeightSyncPool:
         # Servers known to have restarted whose client still holds the old peer's communicator.
         self._restarted_urls: set[str] = set()
         self._client_cls = client_cls
-        # HALO_WEIGHT_SYNC_SPARSE: pushes go as changes against what every server acknowledged (sparse_delta.py).
-        self._sparse: SparseDeltaTracker | None = None
-        if weight_sync_sparse():
+        # HALO_WEIGHT_SYNC_SPARSE: pushes go as changes against what every server acknowledged, staged on every training
+        # rank (halo/trainers/grpo/rollout/sparse_push.py) and sent through sparse_session().
+        self._sparse = weight_sync_sparse()
+        if self._sparse:
             if not client_cls.SPARSE_WIRE:
                 raise ValueError(
                     f"HALO_WEIGHT_SYNC_SPARSE=1, but the {client_cls.BACKEND_NAME} client has no sparse wire."
@@ -82,9 +82,11 @@ class WeightSyncPool:
                 raise ValueError(
                     "HALO_WEIGHT_SYNC_SPARSE=1 pushes per server; set rollout_sync_topology to per_server."
                 )
-            self._sparse = SparseDeltaTracker(
-                update_bytes=weight_sync_sparse_update_mb() << 20, rebase_bytes=weight_sync_sparse_rebase_mb() << 20
-            )
+        # Bumped whenever a server may no longer hold the weights the trainer acknowledged (a failed or aborted push, a
+        # reconnect, a close): the trainer's ranks forget their acknowledged copies when it moves, and rebase.
+        self.sparse_generation = 0
+        # Unique to this pool: acknowledged copies made through another pool never count here.
+        self.sparse_token = uuid.uuid4().hex
         self._sparse_stream: torch.cuda.Stream | None = None
         # Fences of failed sparse updates whose stream never drained, kept so nothing they read is freed.
         self._sparse_parked: list = []
@@ -107,7 +109,7 @@ class WeightSyncPool:
             return
 
         device = resolve_sync_device(device)
-        if self._sparse is not None and self._topology == "auto":
+        if self._sparse and self._topology == "auto":
             # A sparse push goes per server, and auto would settle into one group where it can.
             logger.info("Weight-sync topology per_server: HALO_WEIGHT_SYNC_SPARSE=1 pushes per server")
             self._topology = "per_server"
@@ -181,10 +183,11 @@ class WeightSyncPool:
             raise RuntimeError("WeightSyncPool not initialized. Call init_communicator() first.")
         if not self._clients:
             return
-        if self._sparse is not None:
-            # Diffed now, before any server is paused; the push goes at finish_weight_update.
-            self._sparse.stage(name, weights, device=self._device)
-            return
+        if self._sparse:
+            raise RuntimeError(
+                "HALO_WEIGHT_SYNC_SPARSE=1: a push stages on every training rank and goes through sparse_session(); "
+                "this pool takes no dense parameter."
+            )
         snapshot = snapshot_to_sync_device(
             name,
             weights,
@@ -203,61 +206,21 @@ class WeightSyncPool:
         shares the forwarding rank's GPU and NICs, so it costs the sum of the pushes, not the slowest one."""
         if not self._initialized or not self._clients:
             return
-        if self._sparse is not None:
-            self._finish_sparse_update()
-            return
+        if self._sparse:
+            return  # nothing is buffered: a sparse push closes through its session
         try:
             self._run_on_every_client(lambda index: self._clients[index].finish_weight_update(), "final flush")
         finally:
             self._stager.release()
         self._buffered_bytes = 0
 
-    def _finish_sparse_update(self) -> None:
-        """Push the staged changes to every server and commit them once every server holds them.
-
-        Pause and open every server's session (HTTP, concurrently), then per update start every declare and launch every
-        server's broadcasts from this one thread on one stream (NCCL is not safe from several threads on one device;
-        server A applies while B receives), wait for them and for every declare; then close every session before
-        resuming any. Any failure aborts every server here (one that may hold part of the push stays paused and
-        unusable, as after a failed chunk) and forgets the acknowledged copy, so the next push rebases."""
-        tracker = self._sparse
-        assert tracker is not None
-        stats: dict[str, Any] = {"elements": tracker.staged_elements(), "bytes": tracker.staged_bytes(),
-                                 "rebased": tracker.staged_rebases(), "updates": 0, **self._sparse_memory("before")}  # fmt: skip
-        started = time.monotonic()
-        stats["stage_s"] = round(started - tracker.first_staged_at, 4) if tracker.first_staged_at else 0.0
-        try:
-            self._reject_unservable_clients()
-            updates = tracker.updates()
-            first = next(updates, None)
-            if first is None:
-                # Nothing changed, so nothing pauses; a server restarted since the last push would still hold base
-                # weights, so every one must still be the launch that acknowledged them.
-                self._on_every_sparse_client(lambda client: client.verify_engine_identity(), "identity check")
-            else:
-                self._on_every_sparse_client(lambda client: client.open_sparse_update(), "sparse open")
-                stats["open_s"] = round(time.monotonic() - started, 4)
-                for update in itertools.chain([first], updates):
-                    self._send_sparse(update)
-                    stats["updates"] += 1
-                stats["send_s"] = round(time.monotonic() - started - stats["open_s"], 4)
-                mark = time.monotonic()
-                self._on_every_sparse_client(lambda client: client.finish_sparse_session(), "sparse session close")
-                stats["close_s"] = round(time.monotonic() - mark, 4)
-                mark = time.monotonic()
-                self._on_every_sparse_client(lambda client: client.resume_sparse(), "sparse resume")
-                stats["resume_s"] = round(time.monotonic() - mark, 4)
-            mark = time.monotonic()
-            tracker.commit()
-            stats["commit_s"] = round(time.monotonic() - mark, 4)
-        except BaseException:
-            tracker.forget()
-            self.abort_weight_update()
-            raise
-        finally:
-            stats["total_s"] = round(time.monotonic() - started, 4)
-            self.last_sparse_stats = stats | self._sparse_memory("after")
-        logger.info(f"Sparse weight push: {self.last_sparse_stats}")
+    def sparse_session(self) -> "SparsePushSession":
+        """One sparse push to every server, update by update (forwarding rank only)."""
+        if not self._sparse:
+            raise RuntimeError("sparse_session() needs HALO_WEIGHT_SYNC_SPARSE=1 when the pool is built.")
+        if not self._initialized or not self._clients:
+            raise RuntimeError("WeightSyncPool not initialized. Call init_communicator() first.")
+        return SparsePushSession(self)
 
     def _send_sparse(self, update: list) -> None:
         device = self._device
@@ -371,21 +334,11 @@ class WeightSyncPool:
                 f"hold the acknowledged weights; reconnect them (the next push then rebases) first."
             )
 
-    def _sparse_memory(self, when: str) -> dict[str, float]:
-        if self._device is None or self._device.type != "cuda":
-            return {}
-        free, _ = torch.cuda.mem_get_info(self._device)
-        gib = 2**30
-        return {
-            f"{when}_free_gib": round(free / gib, 2),
-            f"{when}_reserved_gib": round(torch.cuda.memory_reserved(self._device) / gib, 2),
-            f"{when}_peak_allocated_gib": round(torch.cuda.max_memory_allocated(self._device) / gib, 2),
-        }
-
     def abort_weight_update(self) -> None:
         """Close the open update on every server after a failed sync; never raises."""
-        if self._sparse is not None:
-            self._sparse.discard()
+        if self._sparse:
+            # A server may hold part of the push: the trainer must rebase.
+            self.sparse_generation += 1
         for index, client in enumerate(self._clients):
             if self._is_marked_restarted(index):
                 client.close_communicator_of_restarted_server()
@@ -396,9 +349,8 @@ class WeightSyncPool:
 
     def close_communicator(self) -> None:
         """Close every client; one marked restarted is released without contacting its old peer, which is gone."""
-        if self._sparse is not None:
-            # A pool initialized again may face servers that never held the acknowledged weights.
-            self._sparse.forget()
+        # A pool initialized again may face servers that never held the acknowledged weights.
+        self.sparse_generation += 1
         self._sparse_stream = None
         for index, client in enumerate(self._clients):
             try:
@@ -537,7 +489,7 @@ class WeightSyncPool:
         """A sparse pool needs servers on a sparse backend (a dense pool's first declare already fails loudly on a sparse
         server, so it costs no extra request); a server that does not report its backend is let through, and a mismatch
         then fails at the first declare."""
-        if self._sparse is None:
+        if not self._sparse:
             return
         reported = client.weight_transfer_backend()
         if reported is None:
@@ -585,7 +537,7 @@ class WeightSyncPool:
             return None
         except Exception as e:
             first_error = e
-        if self._sparse is not None:
+        if self._sparse:
             # A replacement client serves whatever its server holds, not the acknowledged weights a sparse push assumes.
             client.drain_param_buffer()
             return (
@@ -621,9 +573,8 @@ class WeightSyncPool:
             f"full re-sync required before rollouts"
         )
         buffered = old.drain_param_buffer()
-        if self._sparse is not None:
-            # The replacement's server holds base weights, or whatever a failed push left: the next push rebases.
-            self._sparse.forget()
+        # The replacement's server holds base weights, or whatever a failed push left: a sparse push must rebase.
+        self.sparse_generation += 1
         try:
             if peer_gone:
                 old.close_communicator_of_restarted_server()
@@ -635,3 +586,49 @@ class WeightSyncPool:
         for name, snapshot in buffered:
             client.buffer_param(name, snapshot)
         self._clients[index] = client
+
+
+class SparsePushSession:
+    """One sparse push to every server of a pool, opened by the first update (forwarding rank only).
+
+    ``send`` pauses and opens every server's update session at the first update (HTTP, concurrently), then starts every
+    declare and launches every server's broadcasts from this one thread on one stream (NCCL is not safe from several
+    threads on one device; server A applies while B receives). ``finish`` closes every session before resuming any; a
+    push that sent nothing pauses nothing, but every server must still be the launch that acknowledged the weights.
+    After any failure call ``abort``: it leaves a server that may hold part of the push paused and unusable, as after a
+    failed chunk, and moves the pool's ``sparse_generation``, so the trainer rebases."""
+
+    def __init__(self, pool: WeightSyncPool):
+        self._pool = pool
+        self._opened = False
+        self.stats: dict[str, Any] = {"updates": 0, "open_s": 0.0, "send_s": 0.0, "close_s": 0.0, "resume_s": 0.0}
+
+    def send(self, update: list) -> None:
+        pool = self._pool
+        if not self._opened:
+            started = time.monotonic()
+            pool._reject_unservable_clients()
+            pool._on_every_sparse_client(lambda client: client.open_sparse_update(), "sparse open")
+            self._opened = True
+            self.stats["open_s"] = round(time.monotonic() - started, 4)
+        started = time.monotonic()
+        pool._send_sparse(update)
+        self.stats["updates"] += 1
+        self.stats["send_s"] = round(self.stats["send_s"] + time.monotonic() - started, 4)
+
+    def finish(self) -> None:
+        pool = self._pool
+        if not self._opened:
+            pool._reject_unservable_clients()
+            pool._on_every_sparse_client(lambda client: client.verify_engine_identity(), "identity check")
+            return
+        started = time.monotonic()
+        pool._on_every_sparse_client(lambda client: client.finish_sparse_session(), "sparse session close")
+        self.stats["close_s"] = round(time.monotonic() - started, 4)
+        started = time.monotonic()
+        pool._on_every_sparse_client(lambda client: client.resume_sparse(), "sparse resume")
+        self.stats["resume_s"] = round(time.monotonic() - started, 4)
+
+    def abort(self) -> None:
+        """Never raises."""
+        self._pool.abort_weight_update()

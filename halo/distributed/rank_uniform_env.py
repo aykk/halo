@@ -32,6 +32,9 @@ from halo.env import (
     weight_sync_dense_gather_ahead,
     weight_sync_gather_ahead,
     weight_sync_skip_unchanged_media,
+    weight_sync_sparse,
+    weight_sync_sparse_rebase_mb,
+    weight_sync_sparse_update_mb,
     weight_sync_zero_copy,
 )
 from halo.model_loading.dtype import resolved_float32_matmul_precision
@@ -78,6 +81,10 @@ def rank_uniform_settings() -> dict[str, object]:
         "HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD": weight_sync_dense_gather_ahead(),
         "HALO_WEIGHT_SYNC_ZERO_COPY": weight_sync_zero_copy(),
         "HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA": weight_sync_skip_unchanged_media(),
+        # The sparse push runs other collectives, sized by these budgets, on every rank.
+        "HALO_WEIGHT_SYNC_SPARSE": weight_sync_sparse(),
+        "HALO_WEIGHT_SYNC_SPARSE_UPDATE_MB": weight_sync_sparse_update_mb(),
+        "HALO_WEIGHT_SYNC_SPARSE_REBASE_MB": weight_sync_sparse_rebase_mb(),
         "HALO_WEIGHT_SYNC_PARITY_PROBE": resolve_parity_probe_mode(),
     }
 
