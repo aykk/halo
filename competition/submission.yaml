@@ -31,25 +31,26 @@ track: "opt-gemma"
 partner_tracks: ["modal"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Packed rounds and fused Hopper kernels for Gemma 4's async GRPO trainer"
+title: "Packed updates, sparse weight sync and speculative decoding for asynchronous GRPO on Gemma 4"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
 description: >-
-  Halo's on-policy GRPO trainers can pack a round's rows into bins of up to a token budget and run one backbone call
-  per bin (packed_microbatch_tokens). They refused Gemma 4, whose attention builds a dense mask. Gemma 4's mask keeps
-  every query of a flattened row inside its own document, so a family-spec flag admits it
-  (halo/models/moe/family_specs.py, halo/trainers/grpo/rounds/), held by a packed-row test.
-  HALO_PACKED_MICROBATCH_TOKENS offers a budget to a config that declares none. The trainer takes it where every
-  packing refusal passes and otherwise stays per row, as the base runs, so the base commit runs per row and ours
-  packed under one command. Rows with no loss token leave the loss bins and stay in the scoring passes
-  (halo/trainers/grpo/environmental/step_batch.py). On Hopper the packed backbone runs its causal and sliding attention
-  on FlashAttention 3's varlen kernel, with document boundaries read off the mask. Its head-dim-512 global layers run
-  on a native CUDA kernel compiled at model load (halo/models/attention/sdpa_flex_sliding.py,
-  hopper_d512_attention.py). Gemma 4's
-  RMSNorms, QK/V-norm with RoPE, sandwich norms, router pre-norm and GeGLU run fused (halo/kernels/gemma4_norms.py,
-  halo/models/families/gemma4.py; HALO_GEMMA4_KERNELS=0 leaves them stock). The head's log-probs come straight from the
-  hidden states, never materializing the logits (halo/kernels/head_logprobs.py), and the MoE token gather is one
-  kernel (halo/kernels/moe_permute.py).
+  Three groups of change, measured together on one node of 8 H200: the trainer on 4 GPUs, two vLLM servers at
+  tensor-parallel 2 on the other 4. Trainer, switched on by HALO_ variables the base does not read: Gemma 4 enters
+  Halo's packed micro-batches (bins of 131,072 tokens, a 2,048-token slot left out of activation checkpointing,
+  prefix-tree packing so a group's shared prompt is computed once) with the no-grad and loss passes fused into one bin
+  and rows with no loss token skipped; Hopper kernels run the packed attention (FlashAttention 3 varlen and a CUDA
+  head-dim-512 kernel), Gemma 4's norms, RoPE and GeGLU, the head's log-probs straight from the hidden states and the
+  MoE token gather (halo/kernels/, halo/models/attention/, halo/models/families/gemma4.py, halo/trainers/grpo/).
+  Rollouts: the next round is submitted early, a group's episodes go to one server for prefix-cache hits, grading runs 8
+  tests at once, and each distinct dataset row is decoded once. Weight push: each rank compares its own FSDP2 shard with
+  what the servers hold and sends only the changed elements over vLLM 0.32's sparse_nccl transfer
+  (halo/trainers/grpo/rollout/sparse_push.py, halo/weight_sync/sparse_delta.py): 0.43 s a push against the base's 1.89
+  s. Servers, ours only: start-time patches loaded as a vLLM reasoning-parser plugin from docker/vllm/start_patches/
+  (Hopper decode kernels for attention, MoE, dense GEMM and the vocabulary head; full CUDA graphs on speculative verify
+  batches; an applier for sparse updates), MTP speculative decoding with 3 draft tokens from Google's public Gemma 4
+  assistant drafter, and async scheduling. The base's steady step takes 107 s and is bound by its update; ours takes 9.7
+  to 10.9 s and is bound by generation.
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -59,7 +60,8 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # ------------------------------------------------------------------------------------------------------------
 # 2. How we run it                                                                              (every track)
 # ------------------------------------------------------------------------------------------------------------
-# We run this from a clean checkout on the public Halo image, on a single node, and compare with what you
+# We run this from a clean checkout on the public Halo image of the release base_commit is on (1.3.0 before the
+# branch moved to 1.3.1, 1.3.1 after), on a single node, and compare with what you
 # report in section 3. Apart from retraining and evaluating a model, the whole rerun has 30 minutes. In that
 # time your command runs at least twice on the base commit and twice on yours, so keep it to a few minutes.
 # The same command runs on the base commit, so use only scripts and config keys that exist there: Halo refuses
@@ -69,11 +71,11 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "HALO_PACKED_MICROBATCH_TOKENS=16384 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --nproc_per_node=4 scripts/training/grpo/environmental.py scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml --output_dir=/tmp/halo-rerun"
-  config: "scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml"
+  command: "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True DIST_NCCL_TIMEOUT_MINUTES=60 HALO_PACKED_MICROBATCH_TOKENS=131072 HALO_UNCHECKPOINTED_BIN_TOKENS=2048 HALO_PREFIX_TREE_PACKING=1 HALO_SINGLE_BIN_FUSED_LOSS=1 HALO_SKIP_ZERO_LOSS_NO_GRAD=1 HALO_FSDP_PREFETCH_DEPTH=1 HALO_WEIGHT_SYNC_ZERO_COPY=1 HALO_WEIGHT_SYNC_PACKED_BUFFER_MB=400 HALO_WEIGHT_SYNC_SKIP_UNCHANGED_MEDIA=1 HALO_WEIGHT_SYNC_GATHER_AHEAD=2 HALO_WEIGHT_SYNC_DENSE_GATHER_AHEAD=2 HALO_ROLLOUT_PROMPT_AFFINITY=1 HALO_EARLY_PREFETCH_SUBMIT=1 HALO_SANDBOX_SPECULATIVE_TESTS=8 HALO_DISTINCT_ROW_FETCH=1 HALO_WEIGHT_SYNC_CHUNK_MB=1536 HALO_WEIGHT_SYNC_SPARSE=1 HALO_WEIGHT_SYNC_MEM_LOG=1 CUDA_VISIBLE_DEVICES=0,1,2,3 torchrun --nproc_per_node=4 scripts/training/grpo/environmental.py scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml --output_dir=/tmp/halo-rerun 2>&1 | tee /tmp/halo-rerun.log"       # ONE command that reproduces your result
+  config: "scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml"        # path of the configuration it uses, if any
   gpus: 8           # GPUs it needs, 1 to 8, on one node
-  hardware: "H200"  # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 19       # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -83,18 +85,29 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "samples per second per GPU (rl_metrics.py grpo-environmental, steps 5 to 8)"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "samples/s/GPU"
+  baseline: 0.112267    # headline number WITHOUT your change (base commit, or the base model)
+  value: 1.213936       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: >-
+    One node of 8 H200 on Modal: trainer on GPUs 0-3 (FSDP2, 4 ranks), two vLLM 0.32.0 servers at tensor-parallel 2 on
+    GPUs 4-7 (stock on the base, start-time patches and MTP on ours). google/gemma-4-26B-A4B-it at revision
+    4d7ae4984b7db7de8f8457170b3f1a419ee76d52, config
+    scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml (the judged run's
+    gemma4-26b-codeforces-short-pd2.yaml with its two servers named): 96 episodes a step, 8 steps, 3,072-token episodes,
+    prefetch depth 2, seed 42, data_seed 42. One job, launch order head base base head head base, fresh servers before
+    every launch. Each launch scored by the base commit's rl_metrics.py grpo-environmental --from-step 5; the medians
+    judged by the base kit's judge_rl_point at its own floor of 3 repeats: speedup 10.813x, noise margin 4.4%, the
+    workload, reward, logprob-gap and generation-length checks pass. Per launch: head 1.213936, 1.102527 and 1.235132,
+    base 0.112267, 0.112774 and 0.112038. An earlier 2+2 job on the same commit, judged with the floor at 2, measured
+    9.634x.
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: [{label: "steps 5 to 8, 96 episodes a step, 8 H200", baseline: 0.112267, value: 1.213936}]        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -137,12 +150,13 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  # which partner platforms you used, and for what
   used: >-
-    Modal: every Gemma base-against-head comparison from Dec 4 on, each in one container of 8 H200
-    (scripts/benchmarks/async_rl/hf_jobs/modal_aa.py), the rollout-server screens on 2 H200
-    (hf_jobs/modal_spec_bench.py), and on Dec 7 the kernel rounds, trainer kernel benchmarks and rollout-server
-    comparisons of the H200 kernel work (competition/HILLCLIMB_LOG.md).
+    Modal: every 8x H200 base-against-head comparison from Dec 4 on, the judged runs of Dec 14 included (one container
+    of 8 H200 each: the 2+2 in 72 minutes for about $50, the 3+3 in 102 minutes), the live rollout replays and server
+    comparisons on 2 to 5 H200 (Dec 8 to 13), CPU test runs, and the Dec 7 kernel rounds. Modal's billing summary read
+    $994.77 metered before the judged run. Hugging Face Jobs ran the development runs, test gates, first Gemma profiles
+    and first kernel rounds (about $146 of $150 in credits, estimated from our run log), and Hugging Face holds the
+    dataset, the run artifacts and the writeup.
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -160,7 +174,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -171,26 +185,39 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: ["FlashAttention 3 (Dao-AILab/flash-attention, hopper): its varlen kernel runs the packed causal and sliding attention on Hopper", "Milakov and Gimelshein, Online normalizer calculation for softmax (arXiv:1805.02867): the single-pass softmax of the head log-prob kernel"]  # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+builds_on: ["FlashAttention 3 (Dao-AILab/flash-attention, hopper): its varlen kernel runs the packed causal and sliding attention", "FlashAttention 4 as bundled in vLLM 0.32.0: the fa4 start patch changes the tiling of its Hopper forward kernel", "vLLM 0.32.0: MTP speculative decoding, the sparse_nccl weight transfer engine, async scheduling", "Google's google/gemma-4-26B-A4B-it-assistant, revision 6e5aaaf4c42b98394530b8fda2e95cadd65c151c: the MTP drafter", "Milakov and Gimelshein, Online normalizer calculation for softmax (arXiv:1805.02867): the single-pass softmax of the head log-prob kernel"]       # anyone else's published work you reused. You only get credit for what you add on top.
+writeup: "https://huggingface.co/spaces/4yk/halo-gemma-async-rl"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: [{name: "Claude Code", model: "claude-fable-5-2"}, {name: "Claude Code", model: "claude-opus-5-5"}, {name: "Empryo", model: "claude-opus-5-5"}, {name: "Empryo", model: "Claude Mythos 5.2"}, {name: "Empryo", model: "GPT 6.2 Astra"}, {name: "Gemini", model: "Gemini neon"}]  # coding agents used: - {name: "Claude Code", model: "..."}
+artifacts: ["https://huggingface.co/datasets/42dotzip/halo-async-rl-artifacts/tree/main/wave18", "https://huggingface.co/datasets/42dotzip/halo-async-rl-artifacts/tree/main/wave17", "https://huggingface.co/datasets/42dotzip/halo-async-rl-artifacts/tree/main/wave16", "https://huggingface.co/datasets/42dotzip/halo-async-rl-artifacts/tree/main/wave14", "https://huggingface.co/datasets/42dotzip/halo-async-rl-artifacts/tree/main/wave11"]       # paths with logs, traces or profiles
+agents: [{name: "Claude Code", model: "claude-fable-5-2"}, {name: "Claude Code", model: "claude-opus-5-5"}, {name: "Empryo", model: "claude-opus-5-5"}, {name: "Empryo", model: "Claude Mythos 5.2"}, {name: "Empryo", model: "GPT 6.2 Astra"}, {name: "Gemini", model: "Gemini neon"}]          # coding agents used: - {name: "Claude Code", model: "..."}
 notes: >-
-  No reference row covers Gemma 4 async RL, so this is a benchmark of our own: the harness is
-  scripts/benchmarks/async_rl/, and the base commit's scripts/benchmarks/reference/rl_metrics.py scores both sides.
-  run.command is the trainer's launch line; competition/SUBMISSION.md gives the two rollout-server lines it expects on
-  GPUs 4 to 7. At the benchmark's token caps the model solves nothing, so the reward check compares failed episodes.
+  No reference row covers Gemma 4 async RL, so this is a benchmark of our own; the base commit's
+  scripts/benchmarks/reference/rl_metrics.py scores both sides with --from-step 5 and its judge_rl_point judges them.
+  The base commit has no scripts/benchmarks/async_rl/: copy
+  scripts/benchmarks/async_rl/configs/gemma4-26b-codeforces-rerun.yaml from this branch to the same path in the base
+  checkout, as the judged run gave both sides that one file. run.command is the trainer's launch line;
+  competition/SUBMISSION.md gives the server lines it expects on GPUs 4 to 7, stock on the base, patched on ours.
+  Repeats: 3 a side, judged at the kit's own floor (0-verdict.json records relaxed_floor: false); per our team's
+  exchange with the organizers, the rerun itself runs one launch a side. An earlier 2+2 job on the same commit, judged
+  with the floor at 2, measured 9.634x. Both sides get the same environment; the base reads two of its variables too
+  (HALO_WEIGHT_SYNC_CHUNK_MB, HALO_WEIGHT_SYNC_GATHER_AHEAD) and ignores the rest. report_to stays [tensorboard], local
+  files only: the scorer reads the event file. Launch times in the 3+3 on 8 H200, server start excluded: base about 1,090 to
+  1,120 s, ours about 280 to 290 s warm and 550 s cold, so `minutes` is the base side's. A patched server's first start takes 424 s to healthy
+  against the base's 317 s, from its extra CUDA graphs. vLLM logs and goes on when the start plugin fails to load: a
+  patched server prints HALO_START_PATCH lines on stderr, and one without them runs stock.
 limitations: >-
-  One model, one config and one node measured. Generation bounds the step on our side, so the gain moves with the
-  rollout servers' speed. Rounds that can carry images are refused under packing for Gemma 4. The packed attention
-  kernels run on Hopper only; elsewhere the model keeps Halo's existing attention. The head log-prob kernel runs on
-  Hopper for a bf16 head with one target a row and no bias, logit scale or LoRA; other heads keep the chunked path.
-  Its parity was measured on Gemma 4's softcapped head on an H200 only.
+  One model, one config and one node of 8 H200 measured, 8 steps a launch; a longer run's memory is not shown (peak
+  114.8 of the H200's 140.4 GiB on the worst trainer rank, measured in the 2+2 job). The step is bound by generation on our side, so the gain
+  moves with the servers' speed. The server patches target Hopper, Gemma 4's text path and the vLLM 0.32.0 image; MTP
+  needs the public drafter google/gemma-4-26B-A4B-it-assistant. The per-shard sparse push covers FSDP2 Shard(0) with
+  expert parallel size 1, fused experts and no PEFT or fp8, and keeps a full copy of each rank's shard (about 12 GiB
+  at 4 ranks); outside that scope it refuses on every rank and the dense push runs. Rounds that can carry images are
+  refused under packing for Gemma 4. The trainer's attention and log-prob kernels run on Hopper only; elsewhere the
+  model keeps Halo's existing paths.
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {model: "google/gemma-4-26B-A4B-it"}  # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "google/gemma-4-26B-A4B-it"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

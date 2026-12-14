@@ -1,9 +1,22 @@
-# the coding benchmark sized for the rerun as first read: four launches with fresh servers inside 30 minutes (since
-# answered: two launches, launch time left out where possible). every token cap of gemma4-26b-codeforces.yaml halved,
-# 64 episodes a step, 2 steps. model, parallelism, environment and loss keys from
+# gemma4-26b-codeforces-short.yaml with max_steps: 8 and prefetch_depth: 2; its control is
+# gemma4-26b-codeforces-short-steps8.yaml (depth 1). two rounds roll out on the engines at once, so the next round's
+# episodes fill them while one drains. a run opens with two cold rounds: steps 1 and 2 collect their own prompts and
+# submit them too, and steps 3 and 4 train those second rollouts, so the depth first shows at step 3, where the
+# scorer's default window starts; step 3's round also had step 2's collection to finish in, so the steady state is
+# read from step 5 (--from-step 5).
+# no other key moves with the depth, here or in the control: each round in flight holds its own
+# max_concurrent_rollouts (50, above a rank's 24 rows a round), rollout_actor_budget sizes actors, not episodes (8
+# async actors a rank), there is no adapter to version, and two rounds put about 96 episodes on each server, under the
+# image's default of 1024 sequences, where a server holding 32 used at most 3.8% of its kv cache.
+#
+# the coding benchmark of gemma4-26b-codeforces.yaml with every token cap halved, sized for four launches
+# inside the rerun's 30 minutes. model, parallelism, environment and loss keys from
 # examples/grpo/environmental/gemma4/vllm/gemma4-26b-a4b-code-contests-full-ep1.yaml. changed from the recipe: the
-# dataset, no audit judge, capped turns and episodes, a short grade, fewer episodes a step, no eval, tensorboard.
-# launch as the recipe: 2 vllm servers on gpus 4-7 at ports 8000 and 8001, the trainer on gpus 0-3.
+# dataset, no audit judge, capped turns and episodes, a short grade, no eval, tensorboard.
+# the judged config: gemma4-26b-codeforces-short-pd2.yaml with the two servers its launcher appended, named here so
+# the trainer's launch line runs with no script around it. launch as the recipe: 2 vllm servers on gpus 4-7 at
+# ports 8000 and 8001, the trainer on gpus 0-3. the base commit has no scripts/benchmarks/async_rl/: the rerun copies
+# this one file to the same path in the base checkout, as the judged run did for both sides.
 
 model_name_or_path: google/gemma-4-26B-A4B-it
 model_revision: 4d7ae4984b7db7de8f8457170b3f1a419ee76d52
@@ -48,6 +61,11 @@ rewards:
 rollout_actor_budget: 32
 max_concurrent_rollouts: 50
 
+rollout_connection_timeout: 180.0
+request_timeout: 1200.0
+max_retries: 1
+episode_timeout: 2700
+
 # the recipe's two servers, by address: two launches naming localhost ran out of threads before their first round,
 # and the group ports sit below the ephemeral range, where a default one was once taken
 rollout_server_configs:
@@ -55,11 +73,6 @@ rollout_server_configs:
   group_port: 29600
 - url: "http://127.0.0.1:8001"
   group_port: 29601
-
-rollout_connection_timeout: 180.0
-request_timeout: 1200.0
-max_retries: 1
-episode_timeout: 2700
 
 rollout_temperature: 1.0
 rollout_top_p: 1.0
@@ -73,6 +86,8 @@ reasoning_price_cap: 0.28
 
 # halo's own overlap is part of the base
 enable_prefetch: true
+# two rounds on the engines at once; each round trains two steps stale, which the is ratio corrects
+prefetch_depth: 2
 
 dataset:
 - 4yk/code-contests-codeforces-verifiable-rl:r1500-2600
@@ -98,11 +113,11 @@ balance_token_mass: true
 top_entropy_quantile: 1.0
 mask_truncated_completions: false
 
-# 4 ranks x 16 = 64 episodes a step, two groups a rank (the recipe trains 96, which did not fit four launches)
+# the recipe's 4 ranks x 24 = 96 episodes a step, three groups a rank
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
-gradient_accumulation_steps: 16
-max_steps: 2
+gradient_accumulation_steps: 24
+max_steps: 8
 # the recipe's rate: the policy must not drift inside a measured window
 learning_rate: 2.0e-07
 lr_scheduler_type: constant
